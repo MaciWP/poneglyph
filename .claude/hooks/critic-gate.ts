@@ -22,7 +22,12 @@ import { learnedLog } from "./lib/paths";
 import { isHeadlessSession } from "./lib/session-kind";
 
 const ROW = "one row `| H1 | ✅ aceptado / ❌ en disputa | fix or evidence |`.";
-const HOW = `Launch the \`critic\` agent (Agent tool, subagent_type \`critic\`, no \`model\` parameter) with the brief from dev-workflow references/03-critic-loop.md, wait for its result, then answer every finding with ${ROW}`;
+// The mode is named: a close that asked for "a review" got four `doubt` ones, which never count for it.
+const HOW = (events: Event[], mode: CriticMode) => {
+  const last = criticReviews(events).at(-1);
+  const other = last && last.mode !== mode ? ` The last review ran as \`MODE: ${last.mode}\`, which does not count for this gate.` : "";
+  return `Launch the \`critic\` agent (Agent tool, subagent_type \`critic\`, no \`model\` parameter) with a \`MODE: ${mode}\` brief from dev-workflow references/03-critic-loop.md, wait for its result, then answer every finding with ${ROW}${other}`;
+};
 
 // Observed, not proven: in 14 days, 3 of 3 plan exits whose only rows shared the calling message
 // were denied, and PreToolUse has no `last_assistant_message`; `main` re-reads once to cover it.
@@ -108,7 +113,7 @@ export function judgePlanExit(events: Event[], plan = ""): Verdict {
   if (gap.capped) return CAPPED(gap.why);
   // H# ids restart in every review, so a terse row can repeat an earlier review's word for word.
   const stale = gap.rows && repeated.length ? ` The plan's rows for ${repeated.join(", ")} repeat rows written before this review was delivered; write this review's fix or evidence in them.` : "";
-  return { allow: false, reason: `Critic gate (plan): ${gap.why}.${stale} ${gap.rows ? ANSWER : HOW} ${PLAN_ROWS}` };
+  return { allow: false, reason: `Critic gate (plan): ${gap.why}.${stale} ${gap.rows ? ANSWER : HOW(events, "plan")} ${PLAN_ROWS}` };
 }
 
 export function judgeStop(events: Event[], stopHookActive: boolean): Verdict {
@@ -123,7 +128,7 @@ export function judgeStop(events: Event[], stopHookActive: boolean): Verdict {
   if (gap.small) return { allow: true, small: true };
   // One retry only: a second block would trap the user in a loop they did not ask for.
   if (stopHookActive) return { allow: true, note: gap.rows ? `Cierre con hallazgos sin responder (${gap.why}).` : `Cierre sin revisar: el crítico no revisó los cambios de este turno (${gap.why}).` };
-  return { allow: false, reason: `Critic gate (close): ${gap.why}. ${gap.rows ? ANSWER : HOW}` };
+  return { allow: false, reason: `Critic gate (close): ${gap.why}. ${gap.rows ? ANSWER : HOW(events, "feature")}` };
 }
 
 export function gateEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

@@ -26,7 +26,7 @@ import { dirname, resolve } from "node:path";
 import { factoryGrant, type Grant } from "./factory-grant";
 import { foldText } from "./language";
 import { learnedLog } from "./paths";
-import { isHumanOrigin, questionAnswers, readTranscriptTail, userPromptOf } from "./transcript";
+import { isHumanOrigin, questionAnswers, queuedPromptOf, readTranscriptTail, tag, userPromptOf } from "./transcript";
 
 export type RemoteAction = "push" | "push-force" | "pr-create" | "pr-merge";
 
@@ -160,6 +160,18 @@ const FORCE_WORD = /^(?:--force(?:-with-lease|-if-includes)?(?:=.*)?|--mirror|--
 // `git -c remote.origin.push=+refs/heads/*:refs/heads/*` or `remote.x.mirror=true` rewrite history.
 const FORCE_CONFIG = /^remote\..+\.(?:push=\+|mirror=)/i;
 
+// The git at `words[i]`: where its subcommand sits, after the global options, and its `-c` values.
+function gitSubcommand(words: Word[], i: number): { j: number; configs: string[] } {
+  const configs: string[] = [];
+  let j = i + 1;
+  for (; j < words.length && words[j].text.startsWith("-"); j++) {
+    if (!GIT_VALUE_OPTIONS.has(words[j].text)) continue;
+    if (words[j].text === "-c") configs.push(words[j + 1]?.text ?? "");
+    j++;
+  }
+  return { j, configs };
+}
+
 // The actions of one statement, reading from every word that runs git or gh. The subcommand is
 // the first non-option word after the global options, so a quoted `"push"` still counts and
 // `git commit -m 'push the button'` does not.
@@ -167,14 +179,8 @@ function statementActions(words: Word[], found: Set<RemoteAction>): void {
   for (let i = 0; i < words.length; i++) {
     const name = commandName(words[i].text);
     if (name === "git") {
-      let force = false;
-      let j = i + 1;
-      for (; j < words.length && words[j].text.startsWith("-"); j++) {
-        if (GIT_VALUE_OPTIONS.has(words[j].text)) {
-          if (words[j].text === "-c" && FORCE_CONFIG.test(words[j + 1]?.text ?? "")) force = true;
-          j++;
-        }
-      }
+      const { j, configs } = gitSubcommand(words, i);
+      const force = configs.some((c) => FORCE_CONFIG.test(c));
       let sub: string | undefined = words[j]?.text;
       if (sub === "subtree") sub = words.slice(j + 1).find((w) => !w.text.startsWith("-"))?.text;
       if (sub !== "push") continue;
@@ -198,12 +204,10 @@ const aliasBody = (tool: string, value: string) => (value.startsWith("!") ? valu
 // Commands git itself runs: alias definitions (`-c alias.x=…`, `git config alias.x …`),
 // `submodule foreach`, `rebase --exec` and `bisect run`.
 function gitNested(words: Word[], i: number, nested: string[]): void {
-  let j = i + 1;
-  for (; j < words.length && words[j].text.startsWith("-"); j++) {
-    if (!GIT_VALUE_OPTIONS.has(words[j].text)) continue;
-    const alias = words[j].text === "-c" ? /^alias\.[^=]+=([\s\S]*)$/i.exec(words[j + 1]?.text ?? "") : null;
+  const { j, configs } = gitSubcommand(words, i);
+  for (const c of configs) {
+    const alias = /^alias\.[^=]+=([\s\S]*)$/i.exec(c);
     if (alias) nested.push(aliasBody("git", alias[1]));
-    j++;
   }
   const sub = words[j]?.text;
   const rest = words.slice(j + 1).map((w) => w.text);
@@ -260,6 +264,68 @@ export function remoteActions(command: string, depth = 0): RemoteAction[] {
     if (!inner.length && REMOTE_HINT.test(body)) found.add("push-force");
   }
   return [...found];
+}
+
+// A git hook is never skipped, asked or not (CLAUDE.md §Hard rules). The shapes read here:
+// `--no-verify` on the git commands that run hooks, `git commit -n`, a hook manager's off switch
+// (`SKIP=…`, `HUSKY=0`, `HUSKY_SKIP_HOOKS=…`, `LEFTHOOK=0`) that reaches one of those commands, a
+// `core.hooksPath` override, `pre-commit uninstall` and a hook file removed, moved or made
+// non-executable, through the same nesting as `remoteActions`. A guard against the honest
+// shortcut, not a boundary: what it cannot see is listed in rules/paths/hooks.md (3).
+const HOOKED = new Set(["commit", "push", "merge", "rebase", "cherry-pick", "am"]);
+// Their next word is a value («-m "--no-verify"» is a message), never a flag.
+const MESSAGE_OPTIONS = new Set(["-m", "--message", "-F", "--file", "-C", "-c", "-t", "--template", "--author", "--date", "--trailer"]);
+const BYPASS_ENV = /^(?:\$env:)?(?:SKIP=.+|HUSKY=0|HUSKY_SKIP_HOOKS=.+|LEFTHOOK=0)$/i;
+// They set it for every later statement; a prefix or `env` only for its own.
+const EXPORTERS = new Set(["export", "declare", "typeset"]);
+const HOOK_FILE = /(?:^|\/)\.git\/hooks(?:\/|$)/;
+const DROPS_EXEC = /^(?:[ugoa]*-[a-zA-Z]*x|0?[0246]{3})$/;
+
+function statementBypass(words: Word[], seen: { env: boolean; hooked: boolean }, depth: number): boolean {
+  const first = commandIndex(words);
+  const name = commandName(words[first]?.text ?? "");
+  const texts = words.map((w) => w.text);
+  // A reader only prints its words: `echo git commit -n` runs nothing.
+  if (name !== "git" && DATA_COMMANDS.has(name)) return false;
+  if (texts.some((w, k) => /^pre[-_]commit(?:\.exe)?$/i.test(commandName(w)) && texts.slice(k + 1).includes("uninstall"))) return true;
+  if (texts.some((w) => HOOK_FILE.test(w)) && (name === "rm" || name === "mv" || name === "unlink" || (name === "chmod" && texts.some((w) => DROPS_EXEC.test(w))))) return true;
+  const sets = texts.some((w) => BYPASS_ENV.test(w));
+  const own = sets && ((first > 0 && first < words.length) || name === "env");
+  if (sets && (EXPORTERS.has(name) || texts.some((w) => /^\$env:/i.test(w)))) seen.env = true;
+  let hooked = false;
+  for (let i = 0; i < words.length; i++) {
+    if (commandName(words[i].text) !== "git") continue;
+    const { j, configs } = gitSubcommand(words, i);
+    if (configs.some((c) => /^core\.hookspath=/i.test(c)) || /--config-env[= ]core\.hookspath=/i.test(texts.slice(i + 1, j).join(" "))) return true;
+    const sub = words[j]?.text ?? "";
+    const rest = texts.slice(j + 1);
+    // With no value after the key, `git config [--get|--unset] core.hooksPath` only reads or resets.
+    const key = rest.findIndex((w) => /^core\.hookspath$/i.test(w));
+    if (sub === "config" && key !== -1 && rest[key + 1] !== undefined) return true;
+    if (!HOOKED.has(sub)) continue;
+    hooked = seen.hooked = true;
+    for (let k = 0; k < rest.length; k++) {
+      if (MESSAGE_OPTIONS.has(rest[k])) k++;
+      // Git takes a unique prefix of a long option; in a short group, an option with a value ends it (`-mn`).
+      else if (/^--no-veri(?:fy?)?$/.test(rest[k]) || (sub === "commit" && /^-[^-mCcFtSu]*n/.test(rest[k]))) return true;
+    }
+  }
+  if (!own) return false;
+  if (hooked) return true;
+  // `SKIP=tests bash -c 'git commit'`: the prefix reaches what its own statement runs.
+  const bodies: string[] = [];
+  nestedOf(words, bodies);
+  return depth < 3 && bodies.some((body) => hookBypasses(body, depth + 1, { env: true, hooked: false }));
+}
+
+// Pure. Does this shell command skip a git hook?
+export function hookBypasses(command: string, depth = 0, seen = { env: false, hooked: false }): boolean {
+  const { statements, nested } = tokenize(command);
+  for (const words of statements) {
+    if (statementBypass(words, seen, depth)) return true;
+    nestedOf(words, nested);
+  }
+  return (depth < 3 && nested.some((body) => hookBypasses(body, depth + 1, seen))) || (seen.env && seen.hooked);
 }
 
 // Plan 045, the factory grant (spec D6). Under a grant only two exact shapes publish, each as the
@@ -698,7 +764,7 @@ const INTENT: Record<RemoteAction, RegExp> = {
   "push-force": /\b(?:force[- ]push|push\s+(?:--)?force\w*|push\s+forzad[oa]|forza\w*\s+(?:el\s+)?push|fuerza\s+(?:el\s+)?push)\b|--force(?:-with-lease)?\b|\bborra\w*\s+(?:la\s+)?rama\s+remota\b|\bdelete\s+(?:the\s+)?remote\s+branch\b/giu,
   "pr-create": new RegExp(
     [
-      String.raw`\b(?:crea|abre|haz|monta|create|open|make)\w*\s+(?:(?:la|una|el|the|a)\s+)?(?:pr|pull request)\b`,
+      String.raw`\b(?:crea|abre|haz|monta|create|open|make)\w*\s+(?:(?:la|las|una|unas|el|los|the|a)\s+)?(?:prs?|pull requests?)\b`,
       String.raw`(?:,\s*|\b(?:y|e|and|luego)\s+|\bvamos\s+a\s+)(?:abrir|crear|montar)\w*\s+(?:(?:la|una|el)\s+)?(?:pr|pull request)\b`,
     ].join("|"),
     "giu",
@@ -706,7 +772,7 @@ const INTENT: Record<RemoteAction, RegExp> = {
   "pr-merge": new RegExp(
     [
       String.raw`\b(?:mergea|fusiona|merge)\w*\s+(?:(?:la|el|esta|the|this)\s+)?(?:pr|pull request)\b`,
-      String.raw`\bmergea(?:la|lo)?\b|\bmergear(?:la|lo)\b`,
+      String.raw`\bmergea(?:la|lo|las|los)?\b|\bmergear(?:la|lo|las|los)\b`,
       String.raw`\b(?:haz|hacer|hazme|do)\s+(?:(?:el|un|the|a)\s+)?merge\b`,
       String.raw`\bmerge\s+it\b`,
       String.raw`\b(?:y|e|and|then|luego)\s+merge\b`,
@@ -735,7 +801,8 @@ const NAMES: Record<Exclude<RemoteAction, "push-force">, RegExp> = {
   "pr-create": /\b(?:pr|pull request)\b/giu,
   "pr-merge": /\b(?:merg\w*|fusion\w*)\b/giu,
 };
-// An AskUserQuestion answer made only of action words («Push y PR», «Mergear») names its choice.
+// An AskUserQuestion answer made only of action words («Push y PR», «Mergear») names its choice;
+// one that opens with assent is read by ANSWER_ASSENT below.
 const ANSWER_WORD = /^(?:push\w*|pus|sub\w*|abr\w*|cre\w*|pr|pull|request|merg\w*|fusion\w*|haz|hacer|y|e|and|then|luego|la|el|una|un|the|a|si|yes|ok|rama|cambios|ya|now)$/u;
 const NEGATION_BEFORE = /\b(?:no|sin|nunca|ni|don'?t|do not|never|without|antes\s+de|todavia\s+no|aun\s+no|before|not\s+yet)\b(?:\s+\S+){0,3}\s*$/i;
 const CLAUSE_START = /[\s\S]*(?:[,;.!\n]|\bpero\b|\bbut\b)/i;
@@ -752,6 +819,13 @@ const AFFIRMATIVE = String.raw`(?:si|yes|dale|adelante|venga|vale|ok|okay|hazlo|
 const ASSENT = new RegExp(String.raw`^[\s¡!]*${AFFIRMATIVE}(?:[\s,!]+${AFFIRMATIVE})*[\s,!]*(?:$|[.;\n]|\b(?:pero|but)\b)`, "iu");
 // «pero antes revisa…» defers everything; «pero antes de mergear» only negates the merge.
 const DEFERS = /\b(?:pero|but)\s+(?:antes|primero|first)\b(?!\s+de\b)/i;
+// An AskUserQuestion answer that opens with assent and names the action chooses it («Sí, push
+// ahora»): no word list to keep up, unlike ANSWER_WORD. The assent is its own clause or sits right
+// before the action, because folded «si pasan los tests, push» (if) reads like «sí». What follows
+// it may put the action off or tie it to a condition («Sí, push después de revisar», «Sí, push si
+// pasa el CI»); a final «luego» defers on both paths («push y luego PR» does not).
+const ANSWER_ASSENT = new RegExp(String.raw`^[\s¡!]*${AFFIRMATIVE}(?:[\s,!]+${AFFIRMATIVE})*(?:\s*[,.;:!]|\s+(?=push|sub|pr\b|pull|merg|fusion))`, "iu");
+const ANSWER_LATER = /\b(?:despues|mas\s+tarde|manana|cuando|luego\s+de|tras|en\s+cuanto|hasta|si|if|unless|until|later|tomorrow|when|after|once)\b/i;
 
 function negated(text: string, index: number): boolean {
   const before = text.slice(Math.max(0, index - 80), index);
@@ -780,7 +854,16 @@ function orders(text: string, action: RemoteAction): boolean {
   return matches(text, INTENT[action]) || (action !== "push-force" && listed(text, action));
 }
 
-const ordersIn = (prompt: string) => foldText(prompt).replace(QUOTED, " ").replace(QUESTIONS, " ");
+// A tag question («haz un push y luego vemos qué cambiar, no?») is still an order, but only through
+// a form that is nothing but an imperative: «hacer push sería un error, no?», «eso lanza un push,
+// verdad?» and «has hecho commit y push, no?» ask. So such a sentence keeps its un-negated
+// imperatives and loses the rest, the `y push` continuation and the order lists included.
+const TAG_QUESTION = /[\s,](?:no|vale|ok|verdad)\s*\?$/;
+const TAG_ORDER = new RegExp(String.raw`\b(?:haz|hazme)\s+(?:(?:el|un)\s+)?(?:git\s+)?${PUSH_WORD}\b|\bpushe(?:ame|alo|ala|alos|alas)\b`, "giu");
+const questionOrders = (q: string) =>
+  q.includes("¿") || !TAG_QUESTION.test(q) ? " " : ` ${[...q.matchAll(TAG_ORDER)].filter((m) => !negated(q, m.index)).map((m) => m[0]).join(". ")} `;
+
+const ordersIn = (prompt: string) => foldText(prompt).replace(QUOTED, " ").replace(QUESTIONS, questionOrders);
 
 export interface Turn {
   prompt: string;
@@ -790,9 +873,31 @@ export interface Turn {
   answers?: string[];
 }
 
+const mainThread = (e: unknown) => !(e as { isSidechain?: boolean })?.isSidechain;
+
+// The index of the human prompt whose turn launched the background command that `notification`
+// reports, or -1. «haz commit y push» with a pre-commit that runs for minutes ends its turn before
+// the push: the notification's turn carries that order on. Only for a command that succeeded, and
+// only while the user typed nothing since: a failed hook or a later «espera» hands the decision
+// back to them. A command launched from a notification's turn inherits nothing (no chains).
+function launcherOf(events: unknown[], i: number, notification: string): number {
+  const id = tag(notification, "tool-use-id");
+  if (!id || tag(notification, "status") !== "completed" || !/\(exit code 0\)\s*$/.test(tag(notification, "summary") ?? "")) return -1;
+  const call = events.findLastIndex((e, j) => {
+    const a = e as { type?: string; message?: { content?: unknown } };
+    return j < i && a?.type === "assistant" && mainThread(e) && Array.isArray(a.message?.content) && (a.message.content as Array<{ type?: string; id?: string }>).some((b) => b?.type === "tool_use" && b.id === id);
+  });
+  const from = events.findLastIndex((e, j) => j < call && mainThread(e) && userPromptOf(e) !== null);
+  if (from === -1 || !isHumanOrigin(events[from])) return -1;
+  const typedSince = events.slice(from + 1, i).some((e) => mainThread(e) && ((userPromptOf(e) !== null && isHumanOrigin(e)) || queuedPromptOf(e) !== null));
+  return typedSince ? -1 : from;
+}
+
 // The prompt whose promptId is `promptId` in the main thread, the assistant text right before it,
 // and the AskUserQuestion answers given since. A turn started by a task notification or an agent
 // keeps its answers (a human gave them) but its prompt is "": that text never counts as an order.
+// The one exception is `launcherOf`: then the prompt, the text before it and the answers given in
+// it are the launching turn's too.
 // Null when that prompt is not (yet) in the transcript.
 export function extractTurn(jsonl: string, promptId: string): Turn | null {
   const events: unknown[] = [];
@@ -808,18 +913,21 @@ export function extractTurn(jsonl: string, promptId: string): Turn | null {
     if (e?.promptId !== promptId || e.isSidechain) continue;
     const typed = userPromptOf(events[i]);
     if (typed === null) continue;
-    const prompt = isHumanOrigin(events[i]) ? typed : "";
+    const launcher = isHumanOrigin(events[i]) ? -1 : launcherOf(events, i, typed);
+    const from = launcher === -1 ? i : launcher;
+    const prompt = isHumanOrigin(events[from]) ? (userPromptOf(events[from]) ?? "") : "";
     let previousAssistantText = "";
-    for (let j = i - 1; j >= 0 && !previousAssistantText; j--) {
+    for (let j = from - 1; j >= 0 && !previousAssistantText; j--) {
       const a = events[j] as { type?: string; isSidechain?: boolean; message?: { content?: unknown } };
       if (a?.type !== "assistant" || a.isSidechain || !Array.isArray(a.message?.content)) continue;
       const texts = (a.message.content as Array<{ type?: string; text?: unknown }>).filter((b) => b?.type === "text" && typeof b.text === "string");
       if (texts.length) previousAssistantText = texts[texts.length - 1].text as string;
     }
     const answered = questionAnswers();
-    const answers = events.slice(i + 1).flatMap((later) => {
+    const turns = new Set([promptId, (events[from] as { promptId?: string }).promptId ?? promptId]);
+    const answers = events.slice(from + 1).flatMap((later) => {
       const given = answered(later).map(([, answer]) => answer);
-      return (later as { promptId?: string })?.promptId === promptId ? given : [];
+      return turns.has((later as { promptId?: string })?.promptId ?? "") ? given : [];
     });
     return answers.length ? { prompt, previousAssistantText, answers } : { prompt, previousAssistantText };
   }
@@ -847,10 +955,16 @@ function assents(turn: Turn, action: Exclude<RemoteAction, "push-force">): boole
 
 function answered(answer: string, action: RemoteAction): boolean {
   const text = ordersIn(answer.replace(/\([^)]*\)/g, " "));
+  const assent = text.match(ANSWER_ASSENT);
+  // Before the order itself: «Sí, haz push mañana» spells the order and still puts it off.
+  if (assent && (DEFERS.test(text) || ANSWER_LATER.test(text.slice(assent[0].length)))) return false;
   if (orders(text, action)) return true;
   if (action === "push-force") return false;
   const words = text.split(/[\s,+&/.!]+/).filter(Boolean);
-  return words.length > 0 && words.every((w) => ANSWER_WORD.test(w)) && matches(text, NAMES[action]);
+  const names = [...text.matchAll(NAMES[action])];
+  if (!names.length || names.some((m) => negated(text, m.index)) || /\bluego\s*$/.test(text)) return false;
+  if (words.every((w) => ANSWER_WORD.test(w))) return true;
+  return assent !== null;
 }
 
 function asks(turn: Turn, action: RemoteAction): boolean {
@@ -882,6 +996,8 @@ function denialReason(missing: RemoteAction[]): string {
   return `${names} publishes to the remote and the user did not ask for it in this turn's message (CLAUDE.md §Hard rules). Do not retry it in another form. Stop and ask the user, in chat or with AskUserQuestion; it runs once he asks for it in any wording that names the action ("haz push", "abre la PR", "mergea la PR"), says "sí" to your offer, or picks an answer that names it. A force push always needs the words ("haz push --force").`;
 }
 
+const BYPASS_REASON = "Skipping a git hook (`--no-verify`, `git commit -n`, `SKIP=`, `HUSKY=0`, `core.hooksPath`, `pre-commit uninstall`, removing or disabling a file in `.git/hooks`) is denied in every session, asked or not (CLAUDE.md §Hard rules). When a hook fails, fix what it reports. Do not retry it in another form; the user can run the command himself with the `!` prefix.";
+
 const SUBAGENT_REASON = "Remote git (push, PR create/merge) never runs inside a subagent: its prompt comes from the Lead, not from the user. Report back and let the Lead run it after the user asks.";
 
 // Pure. The hook's verdict for one command, given a way to read the turn.
@@ -899,13 +1015,16 @@ export async function judge(command: string, readTurn: () => Promise<Turn | null
 }
 
 // The transcript is written asynchronously: re-read for up to ~2 s before giving up. The last
-// attempt reads a 16 MB tail, for a turn whose tool output pushed the prompt past 2 MB.
+// attempt reads a 16 MB tail, for a turn whose tool output pushed the prompt past 2 MB. A turn
+// found with no prompt may be a notification whose launching prompt lies before the short tail
+// (a suite that ran for minutes): it is read once more from the long tail before it is believed.
 async function readTurnWithRetry(path: string, promptId: string): Promise<Turn | null> {
   const ATTEMPTS = 8;
+  const LONG = 16 * 1024 * 1024;
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
-    const bytes = attempt === ATTEMPTS - 1 ? 16 * 1024 * 1024 : 2 * 1024 * 1024;
+    const bytes = attempt === ATTEMPTS - 1 ? LONG : 2 * 1024 * 1024;
     const turn = extractTurn(await readTranscriptTail(path, bytes), promptId);
-    if (turn) return turn;
+    if (turn) return turn.prompt || bytes === LONG ? turn : (extractTurn(await readTranscriptTail(path, LONG), promptId) ?? turn);
     if (attempt < ATTEMPTS - 1) await Bun.sleep(250);
   }
   return null;
@@ -936,6 +1055,8 @@ export async function gateVerdict(rawPayload: string, deps: Partial<GateDeps> = 
   const command = payload.tool_name === "PowerShell" ? typed.replace(/`(?=[A-Za-z])/g, "") : typed;
   const spelled = decodeEscapes(command);
   if (unquoted(spelled).toUpperCase().includes(GRANT_ROOT) && mints(spelled)) return MINT_REASON;
+  // Before the grant and the subagent rule: no session and no ask skips a hook.
+  if (hookBypasses(command)) return BYPASS_REASON;
   const grant = factoryGrant(env, now);
   const items = grant ? factoryReading(command) : [];
   if (payload.agent_id && (remoteActions(command).length || items.length)) return SUBAGENT_REASON;

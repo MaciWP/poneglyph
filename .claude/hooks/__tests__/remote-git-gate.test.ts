@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import type { Grant } from "../lib/factory-grant";
-import { authorized, extractTurn, type FactoryItem, factoryReading, factoryVerdict, gateVerdict, type Git, judge, remoteActions, type RemoteAction, type Turn } from "../lib/remote-git";
+import { authorized, extractTurn, type FactoryItem, factoryReading, factoryVerdict, gateVerdict, type Git, hookBypasses, judge, remoteActions, type RemoteAction, type Turn } from "../lib/remote-git";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
 
 setDefaultTimeout(SPAWN_TEST_TIMEOUT_MS);
@@ -126,6 +126,11 @@ describe("remote-git-gate: authorized", () => {
     [turn("No esperes más, haz push"), "push"],
     [turn("sin miedo, haz push"), "push"],
     [turn("crea la PR y mergéala"), "pr-merge"],
+    // Plural PRs, infinitives and plural enclitics (cases from the unmerged commit c1ee19f).
+    [turn("abre las PRs"), "pr-create"],
+    [turn("commit, push y abrir la PR"), "pr-create"],
+    [turn("mergéalas"), "pr-merge"],
+    [turn("mergea las PRs"), "pr-merge"],
     [turn("haz el merge de la PR"), "pr-merge"],
     [turn("merge it"), "pr-merge"],
   ];
@@ -141,6 +146,7 @@ describe("remote-git-gate: authorized", () => {
     // A bare enclitic order names no target: "súbelo a 30" raises a value. Needs "súbelo a origin".
     [turn("súbelo"), "push"],
     [turn("no hagas push todavía"), "push"],
+    [turn("no mergees las PRs todavía"), "pr-merge"],
     [turn("commit pero sin push"), "push"],
     [turn("¿por qué me pides permiso para git push?"), "push"],
     [turn("haz push"), "pr-create"],
@@ -172,6 +178,166 @@ describe("remote-git-gate: authorized", () => {
   for (const [t, action] of no) {
     it(`denies ${action} on: ${t.prompt}`, () => expect(authorized(t, action as never)).toBe(false));
   }
+
+  // A sentence that ends in a tag question («…, no?») is an order only through an unambiguous
+  // imperative. The first case is a real denial (2026-11-23); the rest must stay denied.
+  it("reads the imperative in a tag question, and nothing else in it", () => {
+    expect(authorized(turn("commit de todo y haz un push y luego vemos que deberíamos cambiar no?"), "push")).toBe(true);
+    for (const prompt of [
+      "has hecho commit y push, no?",
+      "¿por qué hiciste commit y push, no?",
+      "¿por qué hiciste push, no?",
+      "hacer push sería un error, no?",
+      "eso lanza un push, verdad?",
+      "no haz push todavía, vale?",
+    ]) expect([prompt, authorized(turn(prompt), "push")]).toEqual([prompt, false]);
+    expect(authorized(turn("haz un push y luego merge, no?"), "pr-merge")).toBe(false);
+  });
+});
+
+describe("remote-git-gate: AskUserQuestion answers", () => {
+  const answer = (text: string, action: string) => authorized({ ...turn("revisa y dime"), answers: [text] }, action as never);
+
+  // A real denial (2026-11-23): the closed word list had «ya» and «now» but not «ahora».
+  it("allows an answer that opens with assent and names the action", () => {
+    expect(answer("Sí, push ahora (Recomendado)", "push")).toBe(true);
+    expect(answer("Vale, la PR ahora mismo", "pr-create")).toBe(true);
+  });
+
+  it("still allows a label made only of action words (no regression)", () => {
+    expect(answer("Push y PR", "push")).toBe(true);
+    expect(answer("Mergear", "pr-merge")).toBe(true);
+  });
+
+  it("denies an answer that refuses, defers or names another action", () => {
+    for (const text of ["Sí, pero antes revisa", "No hagas push", "Sí, push después de revisar el diff", "Sí, push mañana", "Sí, push luego", "Sí, sin push", "Sí, push más tarde"]) {
+      expect([text, answer(text, "push")]).toEqual([text, false]);
+    }
+    expect(answer("Sí, push ahora", "pr-merge")).toBe(false);
+    expect(answer("Sí, push ahora", "push-force")).toBe(false);
+  });
+
+  // Folded, «si» (if) and «sí» (yes) are one word: a condition is not assent, and one after it defers.
+  it("denies a conditional answer, and a deferral even when the answer spells the order", () => {
+    for (const text of ["Si pasan los tests, push", "Si el CI está verde, push", "Sí, push si pasa el CI", "Sí, push luego de revisar", "Sí, haz push mañana", "Sí, haz push después de revisar el diff", "Sí, haz push pero antes revisa"]) {
+      expect([text, answer(text, "push")]).toEqual([text, false]);
+    }
+    expect(answer("Sí, sí, push ya", "push")).toBe(true);
+    expect(answer("Sí push ahora", "push")).toBe(true);
+  });
+});
+
+// A hook is never skipped, asked or not: CLAUDE.md §Hard rules.
+describe("remote-git-gate: hookBypasses", () => {
+  const bypass = [
+    "git commit --no-verify -m x",
+    "git commit -n -m x",
+    "git commit -an -m x",
+    "git commit -m x --no-verify",
+    'cd repo && git commit -m "x" --no-verify',
+    "git commit --no-verif -m x",
+    "git push --no-verify",
+    "git merge --no-verify dev",
+    "git rebase --no-verify main",
+    "git am --no-verify p.patch",
+    "SKIP=tests git commit -m x",
+    "HUSKY=0 git push",
+    "env SKIP=tests git commit -m x",
+    "export SKIP=tests && git commit -m x",
+    "export SKIP=tests; bash -c 'git commit -m x'",
+    "git -c core.hooksPath=/dev/null commit -m x",
+    "git config core.hooksPath /dev/null",
+    "git config --global core.hooksPath .nohooks",
+    'bash -c "git commit --no-verify -m x"',
+    "bash -c 'SKIP=tests git commit -m x'",
+    "pre-commit uninstall",
+    "python -m pre_commit uninstall",
+    "HUSKY_SKIP_HOOKS=1 git commit -m x",
+    "LEFTHOOK=0 git push",
+    '$env:SKIP="tests"; git commit -m x',
+    "git --config-env core.hooksPath=NOHOOKS commit -m x",
+    "git --config-env=core.hooksPath=NOHOOKS commit -m x",
+    "SKIP=tests bash -c 'git commit -m x'",
+    "rm .git/hooks/pre-commit",
+    "rm -rf .git/hooks",
+    "mv .git/hooks/pre-commit /tmp/x",
+    "chmod -x .git/hooks/pre-commit",
+    "chmod 644 .git/hooks/pre-commit",
+    "echo ok && git commit -n -m x",
+    "echo x | xargs git commit --no-verify",
+  ];
+  for (const command of bypass) it(`reads a bypass in: ${command}`, () => expect(hookBypasses(command)).toBe(true));
+
+  const clean = [
+    'git commit -m "x"',
+    'git commit -m "docs: explain --no-verify"',
+    'git commit -m "-n"',
+    "git commit -mn",
+    "git commit --no-edit --amend",
+    "git log -n 5",
+    "git push -n",
+    "git merge -n dev",
+    "git config --get core.hooksPath",
+    "git config core.hooksPath",
+    "git config --unset core.hooksPath",
+    'grep -rn "no-verify" .',
+    "echo SKIP=tests git commit",
+    "SKIP=tests pre-commit run --all-files",
+    "SKIP= git commit -m x",
+    "pre-commit run --all-files",
+    // A prefix reaches only its own statement.
+    "HUSKY=0 npm test && git commit -m x",
+    "SKIP=slow pytest -q; git commit -m x",
+    "ls .git/hooks",
+    "cat .git/hooks/pre-commit",
+    "chmod +x .git/hooks/pre-commit",
+    "echo git commit -n",
+    "echo git push --no-verify",
+    "echo pre-commit uninstall",
+  ];
+  for (const command of clean) it(`reads no bypass in: ${command}`, () => expect(hookBypasses(command)).toBe(false));
+});
+
+describe("remote-git-gate: gateVerdict on a hook bypass", () => {
+  const dir = mkdtempSync(join(tmpdir(), "bypass-gate-"));
+  const transcript = join(dir, "t.jsonl");
+  writeFileSync(transcript, JSON.stringify({ type: "user", promptId: "p1", origin: { kind: "human" }, message: { content: "haz commit y push, y sáltate los hooks con --no-verify" } }) + "\n");
+  const gate = (command: string, extra: Record<string, unknown> = {}, env: Record<string, string | undefined> = {}) =>
+    gateVerdict(JSON.stringify({ tool_name: "Bash", tool_input: { command }, transcript_path: transcript, prompt_id: "p1", cwd: dir, ...extra }), { env, git: fakeGit(), now: Date.parse("2026-10-26T10:00:00Z"), log: () => {} });
+
+  it("denies it even when the prompt asks for it, and points at the `!` prefix", async () => {
+    expect(await gate("git commit --no-verify -m x")).toMatch(/Skipping a git hook[\s\S]*`!` prefix/);
+    expect(await gate("git push --no-verify")).toMatch(/Skipping a git hook/);
+    expect(await gate("git push")).toBeNull();
+    expect(await gate("git commit -m x")).toBeNull();
+  });
+
+  it("denies it in a subagent and under a factory grant", async () => {
+    expect(await gate("SKIP=tests git commit -m x", { agent_id: "a1" })).toMatch(/Skipping a git hook/);
+    expect(await gate("git commit -n -m x", {}, { PONEGLYPH_FACTORY: JSON.stringify(grant) })).toMatch(/Skipping a git hook/);
+  });
+});
+
+// A suite that runs for minutes pushes the launching prompt out of the 2 MB tail the gate reads first.
+describe("remote-git-gate: gateVerdict on a notification turn", () => {
+  it("finds the launching prompt beyond the short tail", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "notified-gate-"));
+    const transcript = join(dir, "t.jsonl");
+    const line = (o: unknown) => JSON.stringify(o);
+    const filler = line({ type: "user", promptId: "h1", message: { content: [{ type: "tool_result", tool_use_id: "x", content: "y".repeat(4096) }] } });
+    writeFileSync(
+      transcript,
+      [
+        line({ type: "user", promptId: "h1", origin: { kind: "human" }, message: { content: "haz commit y push" } }),
+        line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git commit -m x", run_in_background: true } }] } }),
+        ...Array(600).fill(filler),
+        line({ type: "user", promptId: "n1", origin: { kind: "task-notification" }, message: { content: '<task-notification>\n<tool-use-id>t1</tool-use-id>\n<status>completed</status>\n<summary>Background command "Crea el commit" completed (exit code 0)</summary>\n</task-notification>' } }),
+      ].join("\n") + "\n",
+    );
+    const verdict = await gateVerdict(JSON.stringify({ tool_name: "Bash", tool_input: { command: "git push" }, transcript_path: transcript, prompt_id: "n1", cwd: dir }), { env: {}, git: fakeGit(), log: () => {} });
+    expect(verdict).toBeNull();
+    rmSync(dir, { recursive: true, force: true });
+  });
 });
 
 // The gate's real denials over 14 days of transcripts (2026-09-25 → 10-08), identifiers removed.
@@ -605,6 +771,64 @@ describe("remote-git-gate: extractTurn", () => {
     });
   });
 
+  // A turn opened by the notification of a background command inherits the order of the human
+  // turn that launched that command: «haz commit y push» with a pre-commit that runs for minutes.
+  // Notification shapes copied from real transcripts (2026-11-11 and 2026-11-23).
+  describe("a turn started by a background command's notification", () => {
+    const OK = ["completed", 'Background command "Crea el commit" completed (exit code 0)'];
+    const notified = ([status, summary] = OK, between: string[] = [], id = "t1", launcher: object = human) =>
+      [
+        line({ type: "assistant", message: { content: [{ type: "text", text: "¿Hago commit y push?" }] } }),
+        line({ type: "user", promptId: "h1", ...launcher, message: { content: "haz commit y push" } }),
+        line({ type: "assistant", message: { content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "git commit -m x", run_in_background: true } }] } }),
+        line({ type: "user", promptId: "h1", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "started" }] } }),
+        line({ type: "assistant", message: { content: [{ type: "text", text: "El commit corre en segundo plano." }] } }),
+        ...between,
+        line({ type: "user", promptId: "n1", origin: { kind: "task-notification" }, message: { content: `<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>${status}</status>\n<summary>${summary}</summary>\n</task-notification>` } }),
+      ].join("\n");
+    const push = (jsonl: string) => authorized(extractTurn(jsonl, "n1")!, "push");
+
+    it("inherits the launching prompt when the command succeeded", () => {
+      expect(extractTurn(notified(), "n1")).toEqual({ prompt: "haz commit y push", previousAssistantText: "¿Hago commit y push?" });
+      expect(push(notified())).toBe(true);
+    });
+
+    it("inherits nothing when the command failed", () => {
+      const failed = notified(["failed", 'Background command "Crea el commit" failed with exit code 1']);
+      expect(extractTurn(failed, "n1")?.prompt).toBe("");
+      expect(push(failed)).toBe(false);
+      // The command's own description may carry the success text.
+      expect(push(notified(["completed", 'Background command "echo (exit code 0)" failed with exit code 1']))).toBe(false);
+      expect(push(notified(["failed", 'Background command "x" completed (exit code 0)']))).toBe(false);
+    });
+
+    it("inherits nothing from a command launched in another turn or by a non-human prompt", () => {
+      expect(push(notified(OK, [], "t9"))).toBe(false);
+      expect(push(notified(OK, [], "t1", { origin: { kind: "agent" } }))).toBe(false);
+    });
+
+    it("inherits the AskUserQuestion answers of the launching turn too", () => {
+      const asked = [
+        line({ type: "assistant", message: { content: [{ type: "tool_use", id: "q1", name: "AskUserQuestion", input: { questions: [] } }] } }),
+        line({ type: "user", promptId: "h1", toolUseResult: { answers: { "¿Qué hago?": "Push y PR" } }, message: { content: [{ type: "tool_result", tool_use_id: "q1", content: "ok" }] } }),
+      ];
+      const other = line({ type: "user", promptId: "h0", toolUseResult: { answers: { q: "Mergear" } }, message: { content: [{ type: "tool_result", tool_use_id: "q0", content: "ok" }] } });
+      const jsonl = notified(OK, [...asked, other]).replace('"haz commit y push"', '"revisa y dime"');
+      expect(extractTurn(jsonl, "n1")).toEqual({ prompt: "revisa y dime", previousAssistantText: "¿Hago commit y push?", answers: ["Push y PR"] });
+      expect(push(jsonl)).toBe(true);
+      // A failed command inherits neither the prompt nor the answers.
+      const failed = notified(["failed", 'Background command "x" failed with exit code 1'], asked).replace('"haz commit y push"', '"revisa y dime"');
+      expect(extractTurn(failed, "n1")).toEqual({ prompt: "", previousAssistantText: "El commit corre en segundo plano." });
+    });
+
+    it("lets the user's later word win over the inherited order", () => {
+      const typed = line({ type: "user", promptId: "h2", ...human, message: { content: "espera" } });
+      const queued = line({ type: "attachment", attachment: { type: "queued_command", commandMode: "prompt", prompt: "espera", origin: { kind: "human" } } });
+      expect(push(notified(OK, [typed]))).toBe(false);
+      expect(push(notified(OK, [queued]))).toBe(false);
+    });
+  });
+
   it("collects this turn's AskUserQuestion answers from the main thread only", () => {
     const asked = [
       jsonl,
@@ -743,6 +967,7 @@ describe("remote-git-gate: entrypoint exit codes", () => {
     copyFileSync(entry, lone);
     expect(await run(payload("git push"), lone)).toBe(2);
     expect(await run(payload("git status"), lone)).toBe(0);
+    for (const skip of ["git commit --no-verify -m x", "SKIP=tests git commit -m x", "git -c core.hooksPath=/dev/null commit -m x"]) expect([skip, await run(payload(skip), lone)]).toEqual([skip, 2]);
     expect(await run(JSON.stringify({ tool_name: "Write", tool_input: { file_path: "a.md", content: "git push" } }), lone)).toBe(0);
     // The file tools fail open: a broken library must not freeze the edit that fixes it.
     expect(await run(JSON.stringify({ tool_name: "Write", tool_input: { file_path: ".zshrc", content: "PONEGLYPH_FACTORY" } }), lone)).toBe(0);

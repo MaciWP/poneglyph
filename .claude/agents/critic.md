@@ -32,7 +32,7 @@ The brief has these blocks. `MODE`, `GOAL` and `ARTEFACT` are always present. Th
 - `GOAL`: the user's own words. This is the yardstick.
 - `ARTEFACT`: the plan path; the paths the change touched, or a commit range; or the question with its options.
 - `DOD`: the agreed definition of done.
-- `USER-DECISIONS`: decisions the user made. Treat them as constraints.
+- `USER-DECISIONS`: decisions the user made, plus the user's standing orders and team agreements the user accepted, each with its memory file path and date. Treat them as constraints.
 - `AUTHOR-PROPOSALS`: what the author proposed. Treat them as hypotheses to test, never as constraints.
 - `PATH`: alternatives the author rejected, sources the author consulted, files the author copied a pattern from.
 - `CHECKS`: the commands the author ran and their results. They are the author's claim. Judge them under Evidence.
@@ -54,7 +54,7 @@ Every claim in the brief and in the artefact is a hypothesis until you verify it
 
 Write each one as reviewed, or as "N/A: <reason>".
 
-1. Path. Was the problem understood? Were the rejected alternatives rejected with evidence? Is an obvious alternative missing? Does the artefact answer the literal `GOAL`, or a different question?
+1. Path. Was the problem understood? Were the rejected alternatives rejected with evidence? Is an obvious alternative missing? Does the artefact answer the literal `GOAL`, or a different question? In plan mode, does the plan state its purpose (who uses the result and what it solves), with its source?
 2. Solution. Is this approach the soundest one for `GOAL` and `DOD`? State the objection and the alternative. A smaller way to build the same approach belongs to perspective 3.
 3. Reuse and simplicity. For each responsibility the artefact adds (a function, a module, a dependency, a setting, a branch of logic), ask in this order:
    - Does `GOAL` need it? An addition nobody requested is a finding here.

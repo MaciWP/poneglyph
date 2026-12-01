@@ -4,8 +4,9 @@ description: >-
   Redacta comentarios de review de PR en formato Conventional Comments, los muestra en el
   chat y los deja como una review pendiente en GitHub, sin publicar, para editarlos. Úsala
   para "comenta esta PR", "genera los comentarios sin publicar", "prepara el feedback de
-  la review", "crea esos comentarios en borrador". No es para el veredicto de la revisión
-  (pr-review).
+  la review", "crea esos comentarios en borrador". También para contestar una review
+  recibida en una PR propia ("responde a los comentarios de la review", "contesta al
+  revisor"). No es para el veredicto de la revisión (pr-review).
 disable-model-invocation: false
 ---
 
@@ -148,6 +149,25 @@ No `gh` auth, no PR (local branch) or a failed POST → steps 1-3 only; quote th
 say why the draft was not written. Submitting (`event` = `APPROVE` / `COMMENT` /
 `REQUEST_CHANGES`, or `POST .../reviews/{id}/events`) needs an explicit request this turn.
 
+## Answering a review you received
+
+When the PR is yours and a reviewer commented. For each thread, in order:
+
+1. Read the whole thread and the earlier rounds.
+2. Name the category of the comment and sweep the whole PR diff for it; list what you
+   found (`lessons-learned` G4).
+3. Check the decisions already taken on that point (G29).
+4. Evaluate the alternative the reviewer proposes, not a neighbouring one.
+5. Choose the smallest answer: remove before you add. New code born from an answer goes
+   through the same reuse scan and is shown to the user before the push.
+6. A follow-up promised for later is drafted as a ticket now; the reply cites its key (G30).
+7. Every thread gets a written reply before it is resolved. Show the replies in the chat
+   first; publish them only when the user asks.
+8. Save the reviewer's preference, once the user accepts it, in its durable home (G29).
+
+Team rules for replies (ticket workflow, voice) live in the company plugin's
+`references/team-conventions.md`.
+
 ## Eval scenarios
 
 1. "Comenta la PR #352" with review findings → comments shown in chat and one `PENDING`
@@ -157,6 +177,8 @@ say why the draft was not written. Submitting (`event` = `APPROVE` / `COMMENT` /
 3. `pr-review` loads this skill for its report → comments as text only, nothing written to GitHub.
 4. Local branch with no PR → comments shown; the reply says no draft was written and why.
 5. A certain, grave finding → still opens with a question, short, no path or SHA in the body.
+6. "Responde a los comentarios de la review" on the user's own PR → the per-thread sweep
+   listed, replies shown in chat, nothing published, any follow-up ticket drafted.
 
 ## Quality checklist (before delivering)
 

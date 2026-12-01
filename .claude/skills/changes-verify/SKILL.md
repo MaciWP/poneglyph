@@ -86,8 +86,11 @@ deliberately NOT tested and why | none known>
 ```
 
 Claims are labeled: verified (observed first-hand) / probable (inferred, say
-from what) / not verified (say why). For flow, record final-input results using
-the [verification contract](../../docs/flow-contract.md) before HU closure.
+from what) / not verified (say why). Name the failures that predate the change (the
+baseline). "Verified" on a high-blast-radius change needs a `critic` feature review
+whose verdict is PROCEED, or REVISE with every finding applied. For flow, record
+final-input results using the [verification contract](../../docs/flow-contract.md)
+before HU closure.
 
 ## SIEMPRE rules
 

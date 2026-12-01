@@ -37,7 +37,7 @@ others only when they have content.
 | `GOAL` | The user's own words, quoted verbatim. Never a paraphrase |
 | `ARTEFACT` | `plan`: the plan path. `feature`: the paths the change touched, which the critic reads in the working tree, or a commit range (`<base>...<head>`). `doubt`: the question and its options |
 | `DOD` | The agreed definition of done |
-| `USER-DECISIONS` | Only decisions the user took, each with its quote |
+| `USER-DECISIONS` | Only decisions the user took, each with its quote. When they bear on the artefact, also the user's standing orders and team agreements the user accepted, each with its memory file path and date. A reviewer's preference the user has not accepted stays out |
 | `AUTHOR-PROPOSALS` | What the author proposed, marked as proposals, never as constraints |
 | `PATH` | Rejected alternatives in one clause each, sources consulted, neighbour files the pattern came from |
 | `CHECKS` | The commands run and what each printed, with no conclusion. The critic cannot run tests: it judges this as the author's claim |

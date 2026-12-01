@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { createHash } from "node:crypto";
-import { readFile, lstat, readlink, realpath } from "node:fs/promises";
+import { readFile, lstat, realpath } from "node:fs/promises";
 import { join, relative, isAbsolute } from "node:path";
 import { changedLines } from "./coverage.mjs";
 const exec = promisify(execFile);
@@ -49,34 +49,6 @@ export async function contained(cwd, path) {
   return actual;
 }
 const diffFlags = ["--no-ext-diff", "--no-textconv", "--no-color"];
-export async function fingerprint(cwd, exclude = []) {
-  const ignored = (p) => exclude.some((x) => p === x || p.startsWith(x.replace(/\/$/, "") + "/"));
-  const head = (await git(cwd, ["rev-parse", "--verify", "HEAD"], [0, 128])).trim();
-  const paths = [".", ...exclude.map((x) => `:(exclude,literal)${x}`)];
-  const chunks = [
-    head,
-    await git(cwd, ["diff", ...diffFlags, "--binary", ...(head ? ["HEAD"] : []), "--", ...paths]),
-    await git(cwd, ["diff", "--cached", ...diffFlags, "--binary", "--", ...paths]),
-  ];
-  const untracked = (await git(cwd, ["ls-files", "--others", "--exclude-standard", "-z"]))
-    .split("\0")
-    .filter((p) => p && !ignored(p))
-    .sort();
-  if (untracked.length > 2000) throw Error("Too many untracked files for verified fingerprint");
-  for (const p of untracked) {
-    safeRelative(p);
-    const file = join(cwd, p);
-    const info = await lstat(file);
-    if (info.size > 16 * 1024 * 1024)
-      throw Error("Untracked file too large for verified fingerprint");
-    chunks.push(
-      p,
-      String(info.mode),
-      info.isSymbolicLink() ? await readlink(file) : sha(await readFile(file)),
-    );
-  }
-  return sha(chunks.join("\0"));
-}
 export async function gitSnapshot(directory, baseRef, exclude = []) {
   const cwd = await root(directory);
   const head = (await git(cwd, ["rev-parse", "--verify", "HEAD"], [0, 128])).trim() || null;
@@ -199,6 +171,5 @@ export async function gitSnapshot(directory, baseRef, exclude = []) {
     baseError,
     dirty,
     files,
-    fingerprint: await fingerprint(cwd, exclude),
   };
 }

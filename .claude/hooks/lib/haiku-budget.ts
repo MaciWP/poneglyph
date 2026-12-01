@@ -45,9 +45,9 @@ export function spawnModel(input: Record<string, unknown>, cwd: string, envModel
   return model && model !== "inherit" ? model : undefined;
 }
 
-// Sonnet has no price step, but each step re-reads the whole context: its window is capped at 130k
+// Sonnet has no price step, but each step re-reads the whole context: its window is capped at 200k
 // (`modelSettings["claude-sonnet-5-5"].autoCompactWindow`) to keep requests cheap.
-export const SONNET_BUDGET_LINE = `Context budget: you run on Sonnet with a small window so each request stays cheap; your conversation is compacted automatically near 95k and you keep working. Keep it clean: Grep before Read, Read large files in batches with offset and limit, keep command output short. ${AFTER_COMPACT} Keep your final answer under 5k tokens: findings with file:line, not file contents.`;
+export const SONNET_BUDGET_LINE = `Context budget: you run on Sonnet with a small window so each request stays cheap; your conversation is compacted automatically near 167k and you keep working. Keep it clean: Grep before Read, Read large files in batches with offset and limit, keep command output short. ${AFTER_COMPACT} Keep your final answer under 5k tokens: findings with file:line, not file contents.`;
 
 function budgetLine(model: string): string | undefined {
   if (/haiku/i.test(model)) return BUDGET_LINE;

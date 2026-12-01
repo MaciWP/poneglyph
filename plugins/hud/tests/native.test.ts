@@ -33,7 +33,7 @@ function bmp() {
   return new Uint8Array(v.buffer).toBase64();
 }
 
-function world(on: On, { draft = "", context = 48, env = {} as Record<string, string> } = {}) {
+function world(on: On, { draft = "", context = 48, env = {} as Record<string, string>, agents = [] as string[], compactWindow = 0, tokens = undefined as number | undefined, categories = [] as { name: string; tokens: number; kind: string }[] } = {}) {
   const clock = mock.clock(on, { now: NOW });
   mock.env(on, { HOME: "/home/me", CLAUDE_CODE_TMPDIR: "/tmp/cc", ...env });
   const writes: Record<string, string> = {};
@@ -44,8 +44,16 @@ function world(on: On, { draft = "", context = 48, env = {} as Record<string, st
   on("session.start", (_, e) => ({ cwd: e.cwd }));
   on("session.attach", (_, e) => ({ clientId: e.clientId }));
   on("session.id", () => ({ value: "s1" }));
+  on("agent.list", () => ({ value: agents.map((status, i) => ({ id: `a${i}`, description: "x", status })) as never }));
   on("session.model", () => ({ value: "claude-opus-5-5" }));
-  on("session.usage", () => ({ value: { startedAt: NOW, context: { window: 200_000, percent: context }, rateLimits: [], cost: { usd: 0.5 } } }));
+  let failBreakdown = false;
+  on("session.usage", (_, e) => {
+    if (failBreakdown && e.breakdown) throw new Error("no breakdown");
+    const breakdown = compactWindow && e.breakdown ? ({ rawMaxTokens: compactWindow, categories } as never) : undefined;
+    // With `tokens`, a 1M model whose engine compacts at `compactWindow`.
+    const window = tokens === undefined ? { window: 200_000, percent: context } : { window: 1_000_000, tokens, percent: tokens / 10_000 };
+    return { value: { startedAt: NOW, context: { ...window, breakdown }, rateLimits: [], cost: { usd: 0.5 } } };
+  });
   on("session.measure", (_, e) => ({ changed: e.changed }));
   on("session.compact", () => {
     compactions++;
@@ -73,7 +81,13 @@ function world(on: On, { draft = "", context = 48, env = {} as Record<string, st
     const { Text } = $.ui.resolve(e);
     return Text({ children: [e.component === "PromptHint" ? "? for shortcuts" : "Existing band"] });
   });
-  return { clock, writes, runs, toasts, compactions: () => compactions, type: (t: string) => (prompt = t) };
+  return {
+    clock, writes, runs, toasts, agents,
+    compactions: () => compactions,
+    type: (t: string) => (prompt = t),
+    setCompactWindow: (n: number) => (compactWindow = n),
+    failBreakdown: () => (failBreakdown = true),
+  };
 }
 
 const answer = { answer: "ok", durationMs: 1, isAborted: false, turnId: "t1", reason: "answer" as const };
@@ -88,13 +102,17 @@ test("the bar sits above the prompt, labelled, and the plan limits reach the fil
   expect(await above.find({ text: "Existing band" })).toBeDefined();
   expect(await above.find({ text: " Opus 5.5 " })).toBeDefined();
   expect(await above.find({ text: "CONTEXTO " })).toBeDefined();
-  // The whole row, exact: each gauge fills to an eighth of a cell over its blank track.
-  expect((await above.find({ type: "Text", text: " Opus 5.5   CONTEXTO" }))?.text).toBe(
-    " Opus 5.5   CONTEXTO ████▊      48 %  5 HORAS █▉     31 % ↻ 2 h 10  SEMANA ▊      12 %  CACHÉ 1 h 00  GASTO $1,84",
-  );
+  // The whole frame, across the band: each gauge fills to an eighth of a cell over its blank track.
+  const top = (await above.find({ type: "Text", text: "╭─ SESIÓN" }))?.text ?? "";
+  const row = (await above.find({ type: "Text", text: "│  Opus 5.5" }))?.text ?? "";
+  expect(top).toMatch(/^╭─ SESIÓN ─+┬─ CONTEXTO ─+┬─ LÍMITES ─+╮$/);
+  expect(row).toMatch(/^│  Opus 5\.5    caché caduca en 1 h 00   gasto \$1,84 │ ████▊      48 % de 200k +│ 5 h █▉     31 % · renueva en 2 h 10   semana ▊      12 % │$/);
+  expect((await above.find({ type: "Text", text: "╰─" }))?.text).toMatch(/^╰─+┴─+┴─+╯$/);
+  expect([top.length, row.length]).toEqual([160, 160]);
+  expect((await above.find({ type: "Text", text: /^╭─ $/ }))?.props.color).toBe("suggestion");
   expect(await above.find({ text: "48 %" })).toBeDefined();
-  expect(await above.find({ text: " ↻ 2 h 10" })).toBeDefined();
-  expect(await above.find({ text: "SEMANA " })).toBeDefined();
+  expect(await above.find({ text: "renueva en 2 h 10" })).toBeDefined();
+  expect(await above.find({ text: "semana " })).toBeDefined();
   expect(await above.find({ text: "$1,84" })).toBeDefined();
   expect(await above.find({ text: "1 h 00" })).toBeDefined();
   expect(JSON.parse(w.writes["/home/me/.cache/poneglyph/usage.json"] ?? "null")).toEqual({
@@ -149,13 +167,62 @@ test("the footer is left alone, a narrow band gets the short bar, and a survey h
   });
   expect(await footer.find({ text: "? for shortcuts" })).toBeDefined();
   expect(await footer.find({ text: " Opus 5.5 " })).toBeUndefined();
-  const narrow = await $.ui.mount({ ...band, props: { ...band.props, bodyColumns: 55 } });
+  const narrow = await $.ui.mount({ ...band, props: { ...band.props, bodyColumns: 30 } });
   expect(await narrow.find({ text: "ctx " })).toBeDefined();
   expect(await narrow.find({ text: "CONTEXTO " })).toBeUndefined();
   const survey = await $.ui.mount({ ...band, props: { ...band.props, hasSurvey: true } });
   expect(await survey.find({ text: "Existing band" })).toBeDefined();
   expect(await survey.find({ text: "ctx " })).toBeUndefined();
   expect(await survey.find({ text: "CONTEXTO " })).toBeUndefined();
+});
+
+test("on a 1M model it measures against the compaction window and proposes at 200k of 300k", async ($, on) => {
+  const w = world(on, { compactWindow: 300_000, tokens: 200_000 });
+  await $.session.start(start);
+  await $.session.measure({ context: { window: 1_000_000, tokens: 200_000, percent: 20 }, rateLimits: limits, changed: ["rateLimits", "context"] });
+  await $.turn.complete(answer);
+  await w.clock.settle();
+  const above = await $.ui.mount(band);
+  expect((await above.find({ type: "Text", text: "│  Opus 5.5" }))?.text).toMatch(/67 % de 300k/);
+  // A warm cache: the reason is the context, not the cache.
+  expect(await above.find({ text: "Contexto al 67 %: compactar sale más barato" })).toBeDefined();
+  expect(await above.find({ type: "Button", text: "Compactar ahora" })).toBeDefined();
+});
+
+test("below 66 % of the compaction window, with a warm cache, it proposes nothing", async ($, on) => {
+  const w = world(on, { compactWindow: 300_000, tokens: 195_000 });
+  await $.session.start(start);
+  await $.session.measure({ context: { window: 1_000_000, tokens: 195_000, percent: 20 }, rateLimits: limits, changed: ["rateLimits", "context"] });
+  await $.turn.complete(answer);
+  await w.clock.settle();
+  const above = await $.ui.mount(band);
+  expect((await above.find({ type: "Text", text: "│  Opus 5.5" }))?.text).toMatch(/65 % de 300k/);
+  expect(await above.find({ text: "Compactar ahora" })).toBeUndefined();
+});
+
+test("after an answer it reads the compaction window again, as after /autocompact", async ($, on) => {
+  const w = world(on, { compactWindow: 200_000, tokens: 160_000 });
+  await $.session.start(start);
+  await $.session.measure({ context: { window: 1_000_000, tokens: 160_000, percent: 16 }, rateLimits: limits, changed: ["rateLimits", "context"] });
+  await w.clock.settle();
+  const above = await $.ui.mount(band);
+  expect((await above.find({ type: "Text", text: "│  Opus 5.5" }))?.text).toMatch(/80 % de 200k/);
+  w.setCompactWindow(400_000);
+  await $.turn.complete(answer);
+  await above.redraw();
+  expect((await above.find({ type: "Text", text: "│  Opus 5.5" }))?.text).toMatch(/40 % de 400k/);
+});
+
+test("without the breakdown it falls back to the model's window, not an earlier one", async ($, on) => {
+  const w = world(on, { compactWindow: 200_000, tokens: 250_000 });
+  await $.session.start(start);
+  await $.session.measure({ context: { window: 1_000_000, tokens: 250_000, percent: 25 }, rateLimits: limits, changed: ["rateLimits", "context"] });
+  w.failBreakdown();
+  await $.turn.complete(answer);
+  await w.clock.settle();
+  const above = await $.ui.mount(band);
+  expect((await above.find({ type: "Text", text: "│  Opus 5.5" }))?.text).toMatch(/25 % de 1M/);
+  expect(await above.find({ text: "Compactar ahora" })).toBeUndefined();
 });
 
 test("near a cold cache over a half-full window it proposes, and the person decides", async ($, on) => {
@@ -255,4 +322,45 @@ test("an AOS_URL that is not a loopback origin sends nothing", async ($, on) => 
   await w.clock.settle();
   expect(calls).toBe(0);
   expect(await (await $.ui.mount(band)).find({ type: "Raster" })).toBeDefined();
+});
+
+test("the agents running now are counted on the bar, and leave it when they stop", async ($, on) => {
+  const w = world(on, { agents: ["running", "completed", "waiting", "failed", "idle"] });
+  await $.session.start(start);
+  await $.session.measure({ context: { window: 200_000, percent: 26 }, rateLimits: limits, changed: ["rateLimits", "context"] });
+  await $.turn.complete(answer);
+  await w.clock.settle();
+  const above = await $.ui.mount(band);
+  // Without the workboard mod there is no plan or quality signal: the agents alone join the row.
+  expect((await above.find({ type: "Text", text: "│  Opus 5.5" }))?.text).toMatch(/ │ 2 agentes +│ ██▋        26 % de 200k │ 5 h /);
+  expect((await above.find({ type: "Text", text: /^2 agentes$/ }))?.props.color).toBe("autoAccept");
+  w.agents.splice(0);
+  await w.clock.advance(1000);
+  await w.clock.settle();
+  expect(await above.find({ text: /agente/ })).toBeUndefined();
+});
+
+test("the context names the fixed part of the session by letter, read with the window after each answer", async ($, on) => {
+  const categories = [
+    { name: "System prompt", tokens: 5_000, kind: "used" },
+    { name: "System tools", tokens: 20_000, kind: "used" },
+    { name: "Memory files", tokens: 6_000, kind: "used" },
+    { name: "Messages", tokens: 119_000, kind: "used" },
+    { name: "Free space", tokens: 150_000, kind: "free" },
+  ];
+  const w = world(on, { compactWindow: 300_000, tokens: 150_000, categories });
+  await $.session.start(start);
+  await $.session.measure({ context: { window: 1_000_000, tokens: 150_000, percent: 15 }, rateLimits: limits, changed: ["rateLimits", "context"] });
+  await $.turn.complete(answer);
+  await w.clock.settle();
+  const above = await $.ui.mount(band);
+  expect((await above.find({ type: "Text", text: "│  Opus 5.5" }))?.text).toMatch(/50 % de 300k · S 5k H 20k M 6k /);
+  // 31k of 300k is one cell of the ten, drawn grey before the conversation's four.
+  expect((await above.find({ type: "Text", text: /^█$/ }))?.props.color).toBe("inactive");
+  expect((await above.find({ type: "Text", text: /^████$/ }))?.props.color).toBe("warning");
+  // A reading that fails takes the letters with it.
+  w.failBreakdown();
+  await $.turn.complete(answer);
+  await w.clock.settle();
+  expect((await (await $.ui.mount(band)).find({ type: "Text", text: "│  Opus 5.5" }))?.text).not.toContain("S 5k");
 });

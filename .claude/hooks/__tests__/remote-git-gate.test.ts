@@ -133,6 +133,12 @@ describe("remote-git-gate: authorized", () => {
     [turn("mergea las PRs"), "pr-merge"],
     [turn("haz el merge de la PR"), "pr-merge"],
     [turn("merge it"), "pr-merge"],
+    // The plural in every PR form (an outside review, 2026-11-30).
+    [turn("merge the PRs"), "pr-merge"],
+    [turn("fusiona las PRs"), "pr-merge"],
+    [turn("haz commit y luego abrir las PRs"), "pr-create"],
+    [turn("haz commit, push y PRs"), "pr-create"],
+    [turn("sí", "Tests en verde. ¿Abro las PRs?"), "pr-create"],
   ];
   for (const [t, action] of yes) {
     it(`allows ${action} on: ${t.prompt}`, () => expect(authorized(t, action as never)).toBe(true));
@@ -225,6 +231,31 @@ describe("remote-git-gate: AskUserQuestion answers", () => {
     expect(answer("Sí, sí, push ya", "push")).toBe(true);
     expect(answer("Sí push ahora", "push")).toBe(true);
   });
+
+  // After the assent the action heads the answer. The first label is real (2026-11-30): it chose
+  // where some files would go, and it authorized a push and a PR on the spot.
+  it("denies an assent that only mentions the action further on", () => {
+    for (const [text, action] of [
+      ["Sí, en una PR aparte (Recomendado)", "pr-create"],
+      ["Sí, en una PR aparte (Recomendado)", "push"],
+      ["Yes, explain push", "push"],
+      ["Sí, revisa la PR", "pr-create"],
+      ["Sí, explícame el merge", "pr-merge"],
+    ]) expect([text, answer(text, action)]).toEqual([text, false]);
+    expect(answer("Sí, push y PR ahora (Recomendado)", "pr-create")).toBe(true);
+    expect(answer("Sí, sube la rama ahora", "push")).toBe(true);
+    expect(answer("Sí, PRs ahora", "pr-create")).toBe(true);
+    expect(answer("Push y PRs", "pr-create")).toBe(true);
+  });
+
+  // A parenthesis is not part of the label's words, but it can still put the action off.
+  it("reads a deferral or a refusal inside a parenthesis", () => {
+    for (const text of ["Sí, push (pero mañana)", "Push (no ahora)", "Push (después de revisar)", "Sí, push (cuando pase el CI)"]) {
+      expect([text, answer(text, "push")]).toEqual([text, false]);
+    }
+    expect(answer("Push y PR (sin merge)", "push")).toBe(true);
+    expect(answer("Push y PR (sin merge)", "pr-merge")).toBe(false);
+  });
 });
 
 // A hook is never skipped, asked or not: CLAUDE.md §Hard rules.
@@ -265,6 +296,20 @@ describe("remote-git-gate: hookBypasses", () => {
     "chmod 644 .git/hooks/pre-commit",
     "echo ok && git commit -n -m x",
     "echo x | xargs git commit --no-verify",
+    // Shapes an outside review found (2026-11-30).
+    "git commit --amend --no-post-rewrite",
+    "git commit --amend --no-post",
+    "git pull --no-verify",
+    "HUSKY=0 git checkout main",
+    "HUSKY=0 git pull",
+    "export SKIP=tests; git switch dev",
+    "SKIP=tests git revert HEAD",
+    "chmod a=rw .git/hooks/pre-commit",
+    "chmod u+w,a-x .git/hooks/pre-commit",
+    "Remove-Item .git/hooks/pre-commit",
+    "Move-Item .git/hooks/pre-commit x",
+    String.raw`rm .git\hooks\pre-commit`,
+    String.raw`del .git\hooks\pre-commit`,
   ];
   for (const command of bypass) it(`reads a bypass in: ${command}`, () => expect(hookBypasses(command)).toBe(true));
 
@@ -294,6 +339,19 @@ describe("remote-git-gate: hookBypasses", () => {
     "echo git commit -n",
     "echo git push --no-verify",
     "echo pre-commit uninstall",
+    // False denials an outside review found (2026-11-30).
+    "git config --get core.hooksPath ^/",
+    "git config --get-regexp core.hooksPath .",
+    // An off switch reaches only what runs after it.
+    "git commit -m x; export SKIP=tests",
+    "bash -c 'git commit -m x'; export SKIP=tests",
+    // After `--` every word is a path.
+    "git commit -- -n",
+    "git commit -m x -- --no-verify",
+    "git pull -n",
+    "chmod u=rwx .git/hooks/pre-commit",
+    "chmod -R u+x .git/hooks",
+    "HUSKY=0 git status",
   ];
   for (const command of clean) it(`reads no bypass in: ${command}`, () => expect(hookBypasses(command)).toBe(false));
 });
@@ -802,6 +860,13 @@ describe("remote-git-gate: extractTurn", () => {
       expect(push(notified(["failed", 'Background command "x" completed (exit code 0)']))).toBe(false);
     });
 
+    // No regression: what carries over is the launching prompt, and it still has to order the push.
+    it("inherits no push from a launching prompt that did not order one", () => {
+      const jsonl = notified().replace('"haz commit y push"', '"ejecuta los tests"');
+      expect(extractTurn(jsonl, "n1")?.prompt).toBe("ejecuta los tests");
+      expect(push(jsonl)).toBe(false);
+    });
+
     it("inherits nothing from a command launched in another turn or by a non-human prompt", () => {
       expect(push(notified(OK, [], "t9"))).toBe(false);
       expect(push(notified(OK, [], "t1", { origin: { kind: "agent" } }))).toBe(false);
@@ -910,7 +975,11 @@ describe("remote-git-gate: entrypoint exit codes", () => {
     expect(await run('{"tool_input": {"command": "git push"')).toBe(2);
     expect(await run('{"tool_input": {"command": "gh api -X PUT x"')).toBe(2);
     expect(await run('{"tool_input": {"command": "export PONEGLYPH_FACTORY=x"')).toBe(2);
+    expect(await run('{"tool_input": {"command": "git commit -n -m x"')).toBe(2);
+    expect(await run('{"tool_input": {"command": "git commit --amend --no-post-rewrite"')).toBe(2);
+    expect(await run(String.raw`{"tool_input": {"command": "del .git\\hooks\\pre-commit"`)).toBe(2);
     expect(await run('{"tool_input": {"command": "git status"')).toBe(0);
+    expect(await run('{"tool_input": {"command": "git commit -m x"')).toBe(0);
   });
 
   it("runs the factory grant against a real repo and logs to disk (plan 045)", async () => {
@@ -967,7 +1036,7 @@ describe("remote-git-gate: entrypoint exit codes", () => {
     copyFileSync(entry, lone);
     expect(await run(payload("git push"), lone)).toBe(2);
     expect(await run(payload("git status"), lone)).toBe(0);
-    for (const skip of ["git commit --no-verify -m x", "SKIP=tests git commit -m x", "git -c core.hooksPath=/dev/null commit -m x"]) expect([skip, await run(payload(skip), lone)]).toEqual([skip, 2]);
+    for (const skip of ["git commit --no-verify -m x", "SKIP=tests git commit -m x", "git -c core.hooksPath=/dev/null commit -m x", "git commit -an -m x"]) expect([skip, await run(payload(skip), lone)]).toEqual([skip, 2]);
     expect(await run(JSON.stringify({ tool_name: "Write", tool_input: { file_path: "a.md", content: "git push" } }), lone)).toBe(0);
     // The file tools fail open: a broken library must not freeze the edit that fixes it.
     expect(await run(JSON.stringify({ tool_name: "Write", tool_input: { file_path: ".zshrc", content: "PONEGLYPH_FACTORY" } }), lone)).toBe(0);

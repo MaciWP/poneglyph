@@ -13,7 +13,7 @@
 // payload looks remote or like a hook skip. The deadline sits below the hook's 15 s timeout in settings.global.json.
 // The file tools fail open, here and in settings (no onFailure): their rule is best-effort, and a
 // broken library must not freeze every edit, the one that fixes it included.
-const REMOTE_HINT = /\bpush\b|\bgh(?:\.exe)?\b[\s\S]*\b(?:pr|api)\b|PONEGLYPH_|--no-veri|\bSKIP=|\bHUSKY|\bLEFTHOOK=|hookspath|pre[-_]commit\s+uninstall|\.git\/hooks/i;
+const REMOTE_HINT = /\bpush\b|\bgh(?:\.exe)?\b[\s\S]*\b(?:pr|api)\b|PONEGLYPH_|--no-veri|--no-post|\bcommit\b[^;|&]*\s-[a-zA-Z]*n|\bSKIP=|\bHUSKY|\bLEFTHOOK=|hookspath|pre[-_]commit\s+uninstall|\.git[\\/]+hooks/i;
 const FILE_TOOLS = new Set(["Write", "Edit", "MultiEdit"]);
 const FAILURE_REASON = "The remote-git gate could not judge this command, so it blocks anything that looks like a push, a gh pr call or a skipped git hook. Do not retry it in another form; tell the user the gate failed and let them run it themselves.";
 const DEADLINE_MS = 10_000;

@@ -1,8 +1,8 @@
 {
-  "takenAt": "2026-11-30",
+  "takenAt": "2026-12-02",
   "alwaysLoaded": {
     "CLAUDE.md": 8121,
-    "output-styles/poneglyph.md": 7566,
+    "output-styles/poneglyph.md": 7664,
     "skills: description + when_to_use": 275
   },
   "skillBodies": {
@@ -13,13 +13,13 @@
     "compare-and-decide": 6714,
     "consult-model": 5312,
     "deep-research": 8601,
-    "dev-workflow": 11953,
+    "dev-workflow": 12033,
     "diagrams-interactive": 5028,
     "drillme-clarify": 11647,
     "flow": 6691,
     "harness-config": 6206,
     "html-report": 18811,
-    "lessons-learned": 16726,
+    "lessons-learned": 16808,
     "natural-writing": 7358,
     "pr-comments": 9882,
     "pr-review": 8029,

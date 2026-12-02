@@ -139,6 +139,7 @@ describe("remote-git-gate: authorized", () => {
     [turn("haz commit y luego abrir las PRs"), "pr-create"],
     [turn("haz commit, push y PRs"), "pr-create"],
     [turn("sí", "Tests en verde. ¿Abro las PRs?"), "pr-create"],
+    [turn("sí", "Test renombrado. ¿Subo el cambio?"), "push"],
   ];
   for (const [t, action] of yes) {
     it(`allows ${action} on: ${t.prompt}`, () => expect(authorized(t, action as never)).toBe(true));
@@ -412,6 +413,9 @@ describe("remote-git-gate: real denials replayed", () => {
     [turn("soluciona estos errores y vamos a gacer comnit push merge y git pull de main"), ["push", "pr-merge"]],
     [turn("sigue adelante haz el push y pr"), ["push", "pr-create"]],
     [turn("no pasa nada, haz commit y push"), ["push"]],
+    // «subir» in the singular and as a state to reach (two denials on 2026-12-02).
+    [turn("Solucionalo si consederas que es imporante y sube el cambio rapido"), ["push"]],
+    [turn("dejemoslo todo subido luego hacemos revisiones"), ["push"]],
   ];
   for (const [t, actions] of allow) {
     for (const action of actions) it(`allows ${action} on: ${t.prompt}`, () => expect(authorized(t, action as never)).toBe(true));
@@ -439,6 +443,13 @@ describe("remote-git-gate: real denials replayed", () => {
     // A local merge publishes nothing, so it implies no PR and no push.
     [turn("mergea dev en mi rama"), "push"],
     [turn("haz merge de dev en mi rama"), "pr-create"],
+    // «subido» orders a push only as what to leave done, and a negation still wins.
+    [turn("deja el volumen subido"), "push"],
+    [turn("el cambio ya está subido, revisa la CI"), "push"],
+    [turn("no lo dejes subido todavía"), "push"],
+    // A report of what was done is not an order.
+    [turn("ya lo he dejado subido, revisa la CI"), "push"],
+    [turn("lo dejé subido ayer"), "push"],
   ];
   for (const [t, action] of deny) {
     it(`still denies ${action} on: ${t.prompt}`, () => expect(authorized(t, action as never)).toBe(false));

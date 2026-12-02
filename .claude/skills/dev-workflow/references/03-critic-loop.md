@@ -89,6 +89,10 @@ REVIEW-ID: feature-1a2b3c4
   bar. A ❌ on any severity needs evidence that the fix is wrong here (it breaks a user decision,
   a repo rule, or behaviour), never "too small".
 - `QUESTIONS` asking for a command: run it and put the output in the row of the finding it settles.
+- `ASK-USER`: each question goes to the user through `AskUserQuestion` before the work moves on.
+  The Lead may close one only by quoting the user's own words from this session that settle it,
+  in a row `| ASK-USER n | resuelta | «quote» |`. Otherwise it asks, and never answers in the
+  user's place.
 - `VERDICT`: `BLOCK` is a blocker, `REVISE` a major, `PROCEED` neither. Minors come one line
   each under any verdict, and each still needs its row.
 - `VERDICT: BLOCK`: fix it, then launch one more review of the fix (see Freshness).
@@ -100,7 +104,8 @@ of the expected mode, it ran on `claude-opus-5-5`, and every `H#` has its `| H# 
 delivery and before the next review's. A spawn that is pending, killed, partial, denied for its
 brief or of another mode does not count, and neither does one cut at its 80 turns
 (its result says it stopped at its turn limit, no `VERDICT`): relaunch it with a narrower `ARTEFACT`. The gate checks that the row exists, not that the fix
-was made or that a dispute reached the user: both stay the Lead's duty.
+was made, that a dispute reached the user or that an `ASK-USER` question was asked: all three
+stay the Lead's duty.
 
 **Freshness.** One review per moment. Fixes after a `PROCEED` or `REVISE` stay covered at any size
 until a new turn opens (a human prompt, or a courier or peer message delivered while idle); the

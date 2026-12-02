@@ -207,6 +207,23 @@ describe("judgeStop", () => {
     expect(judgeStop(ev(prompt("hola")), false).allow).toBe(true);
   });
 
+  // A real loop (2026-11-18): the close asked for "a review" and four `doubt` reviews answered it.
+  // The two older loops keep their no-regression cover in «covers fixes of any size after PROCEED
+  // or REVISE…» and «accepts a leading id list…».
+  it("names the mode the gate needs, and says so when the last review ran in another one", () => {
+    const sed = J({ type: "assistant", message: { content: [{ type: "tool_use", id: "s8", name: "Bash", input: { command: "sed -i '' s/a/b/g /r/src/a.ts" } }] } });
+    const proceed = (id: string, m: string) => [spawn(id), launch(id), deliver(id, report(m, 0, "PROCEED"))];
+    const v = judgeStop(ev(prompt(), edit(CODE, 30), proceed("c1", "feature"), prompt(), sed, proceed("d1", "doubt")), false);
+    expect(v.allow).toBe(false);
+    if (!v.allow) expect(v.reason).toMatch(/`MODE: feature` brief[\s\S]*last review ran as `MODE: doubt`/);
+    const plan = judgePlanExit(ev(edit(PLAN_FILE, 40), review("c2", "feature")));
+    expect(plan.allow).toBe(false);
+    if (!plan.allow) expect(plan.reason).toMatch(/`MODE: plan` brief[\s\S]*last review ran as `MODE: feature`/);
+    const none = judgeStop(ev(prompt(), edit(CODE, 30)), false);
+    expect(none.allow).toBe(false);
+    if (!none.allow) expect(none.reason).not.toMatch(/last review ran/);
+  });
+
   it("blocks a turn that edited code with no review", () => {
     expect(judgeStop(ev(prompt(), edit(CODE, 30)), false).allow).toBe(false);
   });

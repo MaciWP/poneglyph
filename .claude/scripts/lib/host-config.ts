@@ -13,6 +13,7 @@
 // context rot at ~300-400k on the 1M model, so 300k sits at the lower edge of that band.
 //
 //   Claude  settings.global.json → autoCompactWindow 300000 · effortLevel "high"
+//           · the host keeps ~33k of the window as output reserve and buffer, so 300k compacts near 270k.
 //           · modelSettings["claude-opus-5-5"].effortLevel (claudeMainEffort): in USER settings Opus 5.5
 //           and later models ignore the top-level key (settings-reference, 2026-09-22).
 //           The settings key is validated as an INTEGER (100k-1M) with `.catch(undefined)`:
@@ -49,10 +50,10 @@ export const CONTEXT_POLICY = {
    *  the compaction request itself stays under 100k. Oversized Reads are narrowed by
    *  hooks/haiku-context-brake.ts so one Read cannot jump past it. */
   claudeHaikuTokens: 120_000,
-  /** Sonnet has no price step, but every step re-reads the whole context from cache. A 130k window
-   *  compacts near 95k (same reserve as Haiku), so each step stays cheap; agents on Sonnet get a
+  /** Sonnet has no price step (1M at standard pricing), but every step re-reads the whole context from
+   *  cache. A 200k window compacts near 167k (same reserve as Haiku); agents on Sonnet get a
    *  budget line from hooks/lib/haiku-budget.ts to keep that context clean. */
-  claudeSonnetTokens: 130_000,
+  claudeSonnetTokens: 200_000,
 } as const;
 
 /** Claude keys as they must appear in settings.global.json (checked by the suite). */

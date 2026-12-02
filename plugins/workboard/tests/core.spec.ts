@@ -4,20 +4,21 @@ import {
   initialState,
   publish,
   reconcileAgents,
-  recentAgents,
-  parseEnvelope,
-  viewStatus,
-  extractNotice,
   bridgeSession,
   checkExit,
-  addLinks,
-  collaboration,
-  annotateAgent,
+  checkName,
+  CHECK_FRESH_MS,
   planAlerts,
+  planSummary,
+  drawProgress,
+  workSummary,
+  shortModel,
+  tokens,
+  agentLabel,
   staleBoards,
   pruneDue,
   PRUNE_EVERY_MS,
-  type Link,
+  STALE_PLAN_MS,
 } from "../hooks/core.ts";
 
 test("decisions were removed: the tool refuses them and the bridge gets an empty list", () => {
@@ -28,16 +29,11 @@ test("decisions were removed: the tool refuses them and the bridge gets an empty
   expect(bridgeSession(s).decisions).toEqual([]);
   expect("decisions" in s).toBe(false);
 });
-test("a completed task does not pass checks; a failure shows until the next turn starts", () => {
+test("a completed task does not pass checks, and the bridge sends no robin line", () => {
   const s = publish(initialState("s", "/repo"), {
     tasks: [{ id: "t", title: "Build", state: "completed" }],
   });
-  s.turn = { at: 1, ms: null, edits: 0, commands: 0 };
-  s.failure = { text: "Tests failed", at: 2 };
-  expect(viewStatus(s)).toContain("Tests failed");
   expect(s.checks).toEqual([]);
-  s.turn = { at: 3, ms: null, edits: 0, commands: 0 };
-  expect(viewStatus(s)).toBe("Esperando trabajo");
   expect(bridgeSession(s).robin).toBeNull();
 });
 test("missing agent from a snapshot becomes unknown, not completed", () => {
@@ -114,13 +110,6 @@ test("tasks merge by id, new tasks need a title and replace starts a new plan", 
     "New task t needs a title",
   );
 });
-test("the notice line is read outside fences only", () => {
-  const answer =
-    "Done.\n\n**Espera tu decisión:** borrar o no `/v1/export`.\n\nAviso: rama atrasada.\nROBIN: Hecho.";
-  expect(extractNotice(answer)).toBe("rama atrasada.");
-  expect(extractNotice("```text\nAviso: ejemplo\n```\nROBIN: x")).toBeNull();
-  expect(extractNotice("Nada que avisar.\nROBIN: x")).toBeNull();
-});
 test("a local check runs a test, type or lint tool, never a word inside another command", () => {
   for (const command of [
     "bun test plugins/workboard",
@@ -151,220 +140,15 @@ test("a local check runs a test, type or lint tool, never a word inside another 
   expect(checkExit("set -o pipefail; cd a && bun test 2>&1 | tail -5")).toBe("own");
   expect(checkExit("bun test 2>&1 && echo ok")).toBe("own");
 });
-test("links upsert by id and collaboration names the mode", () => {
-  const msg = (
-    id: string,
-    peer: string,
-    kind: Link["kind"],
-    at: number,
-    status?: string,
-  ): Link => ({
-    id,
-    at,
-    kind,
-    peer,
-    status,
-    source: "aos",
-  });
-  let links = addLinks([], [msg("m1", "a", "sent", 1, "delivering")]);
-  links = addLinks(links, [msg("m1", "a", "sent", 1, "delivered")]);
-  expect(links).toHaveLength(1);
-  expect(links[0]!.status).toBe("delivered");
-  expect(
-    addLinks(
-      [],
-      Array.from({ length: 60 }, (_, i) => msg(`m${i}`, "a", "sent", i)),
-    ),
-  ).toHaveLength(50);
-  expect(collaboration([], [], false).mode).toEqual({ kind: "solo" });
-  expect(collaboration([{ id: "x", title: "Explore", state: "running" }], [], false).mode).toEqual({
-    kind: "lead",
-    count: 1,
-  });
-  const pair = collaboration([], [msg("1", "a", "sent", 1), msg("2", "a", "received", 2)], false);
-  expect(pair.mode.kind).toBe("pair");
-  expect(pair.peers[0]).toMatchObject({ sent: 1, received: 1 });
-  expect(collaboration([], [msg("1", "a", "sent", 1)], true).mode).toEqual({
-    kind: "group",
-    sessions: 2,
-  });
-  expect(
-    collaboration([], [msg("1", "a", "sent", 1), msg("2", "b", "sent", 2, "failed")], false),
-  ).toMatchObject({
-    mode: { kind: "group", sessions: 3 },
-    peers: [{ key: "b", status: "failed" }, { key: "a" }],
-  });
+test("the board's agents follow the host's list with id, title and state; one that vanishes keeps its end or turns unknown", () => {
+  const run = { id: "a", description: "Find routes", status: "running", type: "Explore", parentId: "p", name: "scout" };
+  expect(reconcileAgents([], [run])).toEqual([{ id: "a", title: "Find routes", state: "running" }]);
+  const done = reconcileAgents([], [{ ...run, status: "completed" }]);
+  expect(reconcileAgents(done, [])).toEqual([{ id: "a", title: "Find routes", state: "completed" }]);
+  expect(reconcileAgents(reconcileAgents([], [run]), [])[0]?.state).toBe("unknown");
+  // A board saved by an older build carried how each agent ran; those fields are dropped.
+  expect(reconcileAgents([{ id: "b", title: "Old", state: "running", model: "x" } as never], [])).toEqual([{ id: "b", title: "Old", state: "unknown" }]);
 });
-test("agent snapshots keep type, parent and team address", () => {
-  expect(
-    reconcileAgents(
-      [],
-      [
-        {
-          id: "a",
-          description: "Find routes",
-          status: "running",
-          type: "Explore",
-          parentId: "p",
-          name: "scout",
-        },
-      ],
-    )[0],
-  ).toEqual({
-    id: "a",
-    title: "Find routes",
-    state: "running",
-    type: "Explore",
-    parentId: "p",
-    name: "scout",
-  });
-});
-test("a stopped agent keeps its end time and leaves the lead count after 30 minutes", () => {
-  const t0 = 1_000_000;
-  const run = { id: "a", description: "Find routes", status: "running" };
-  let agents = reconcileAgents([], [run], t0);
-  expect(agents[0]?.endedAt).toBeUndefined();
-  agents = reconcileAgents(agents, [{ ...run, status: "completed" }], t0 + 1000);
-  expect(agents[0]?.endedAt).toBe(t0 + 1000);
-  agents = reconcileAgents(agents, [], t0 + 5000);
-  expect(agents[0]).toMatchObject({ state: "completed", endedAt: t0 + 1000 });
-  expect(recentAgents(agents, t0 + 29 * 60000)).toHaveLength(1);
-  expect(recentAgents(agents, t0 + 31 * 60000)).toHaveLength(0);
-  // An agent that vanished without a final status is dated the same way.
-  const lost = reconcileAgents(reconcileAgents([], [run], t0), [], t0 + 2000);
-  expect(lost[0]).toMatchObject({ state: "unknown", endedAt: t0 + 2000 });
-});
-test("coordination links keep only this terminal's traffic and detect peers that talk", async () => {
-  const { coordinationLinks } = await import("../scripts/workboard.mjs");
-  const msg = (id: string, from: string, to: string) => ({
-    id,
-    from,
-    to,
-    status: "delivered",
-    createdAt: "2026-10-07T10:00:00Z",
-    preview: `hi ${id}`,
-  });
-  const terminals = [
-    { id: "b", harness: "codex", name: null, agent: { title: "review" } },
-    { id: "c", harness: "claude", name: "mesa", agent: null },
-  ];
-  const coordination = {
-    messages: [msg("1", "me", "b"), msg("2", "c", "me"), msg("3", "x", "y")],
-    consultations: [
-      {
-        id: "q",
-        author: "me",
-        createdAt: "2026-10-07T10:00:00Z",
-        prompt: "Opinion?",
-        attempts: [{ id: "a1", participant: { harness: "grok", model: "g4" }, state: "running" }],
-      },
-      { id: "other", author: "x", attempts: [{ id: "a2", participant: {}, state: "running" }] },
-    ],
-  };
-  const r = coordinationLinks(coordination, terminals, "me");
-  expect(r.links.map((l: { id: string }) => l.id)).toEqual(["aos:m:1", "aos:m:2", "aos:c:q:a1"]);
-  expect(r.links[0]).toMatchObject({ kind: "sent", peer: "b", harness: "codex", name: "review" });
-  expect(r.links[1]).toMatchObject({ kind: "received", peer: "c", name: "mesa" });
-  expect(r.links[2]).toMatchObject({ kind: "consult", name: "grok g4", status: "running" });
-  expect(r.peersTalk).toBe(false);
-  coordination.messages.push(msg("4", "b", "c"));
-  expect(coordinationLinks(coordination, terminals, "me").peersTalk).toBe(true);
-});
-
-test("a native envelope yields its sender and body; plain text passes as body", () => {
-  expect(
-    parseEnvelope(
-      '<cross-session-message from="uds:/tmp/cc-socks/4838.sock" from-name="agentic-os-70" from-mode="bypass">\nHola A\n</cross-session-message>',
-    ),
-  ).toEqual({ name: "agentic-os-70", from: "uds:/tmp/cc-socks/4838.sock", body: "Hola A" });
-  expect(parseEnvelope("Plain text")).toEqual({ body: "Plain text" });
-});
-test("session aliases map native names to Agentic OS terminals by session id or pid", async () => {
-  const { sessionAliases } = await import("../scripts/workboard.mjs");
-  const { mkdtemp, writeFile } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const dir = await mkdtemp(`${tmpdir()}/wb-sessions-`);
-  await writeFile(`${dir}/10.json`, JSON.stringify({ pid: 10, sessionId: "s-a", name: "test-a" }));
-  await writeFile(`${dir}/20.json`, JSON.stringify({ pid: 20, sessionId: "s-x", name: "by-pid" }));
-  await writeFile(
-    `${dir}/30.json`,
-    JSON.stringify({ pid: 30, sessionId: "s-z", name: "stranger" }),
-  );
-  await writeFile(`${dir}/40.json`, "{ half written");
-  await writeFile(`${dir}/10.secret.key`, "never read");
-  const terminals = [
-    { id: "t-a", harness: "claude", pid: 99, agent: { sessionId: "s-a", title: "Session A" } },
-    { id: "t-b", harness: "codex", pid: 20, name: "Named B" },
-  ];
-  expect(await sessionAliases(terminals, dir)).toEqual({
-    "test-a": { id: "t-a", harness: "claude", name: "Session A" },
-    "by-pid": { id: "t-b", harness: "codex", name: "Named B" },
-  });
-  expect(await sessionAliases(terminals, `${dir}/missing`)).toEqual({});
-});
-
-test("an agent keeps how it ran across refreshes, and internal messages never make a partner", () => {
-  let agents = annotateAgent([], "a1", { model: "claude-haiku-5-5", title: "Find the routes" });
-  expect(agents).toEqual([{ id: "a1", title: "Find the routes", state: "running", model: "claude-haiku-5-5" }]);
-  agents = annotateAgent(agents, "a1", { effort: "medium", tokens: 900, durationMs: undefined });
-  expect(agents[0]).not.toHaveProperty("durationMs");
-  agents = reconcileAgents(agents, [{ id: "a1", description: "Find the routes", status: "completed", type: "Explore" }], 5);
-  expect(agents[0]).toMatchObject({ model: "claude-haiku-5-5", effort: "medium", tokens: 900, state: "completed", endedAt: 5 });
-  const internal: Link = { id: "i1", at: 1, kind: "internal", peer: "a1", from: "main", to: "a1", source: "native" };
-  const { mode, peers } = collaboration(agents.map((a) => ({ ...a, state: "running" })), [internal], false);
-  expect(peers).toEqual([]);
-  expect(mode).toEqual({ kind: "lead", count: 1 });
-});
-test("collaboration ranks partners: a coordinator directs, a led teammate is no peer", () => {
-  const link = (id: string, peer: string, kind: "sent" | "received", via?: string) => ({
-    id,
-    at: Number(id),
-    kind,
-    peer,
-    ...(via ? { via } : {}),
-    source: "native" as const,
-  });
-  const team = [{ id: "t1", title: "scout", state: "running", teammateId: "scout@crew", name: "scout" }];
-  const links = [
-    link("1", "lead", "received", "coordinator"),
-    link("2", "mate", "received", "peer"),
-    link("3", "scout", "received", "peer"),
-    link("4", "scout@crew", "sent"),
-  ];
-  const r = collaboration(team, links, false);
-  expect(r.leads.map((p) => p.key)).toEqual(["lead"]);
-  expect(r.peers.map((p) => p.key)).toEqual(["mate"]);
-  expect(r.mode).toMatchObject({ kind: "worker", lead: { key: "lead" } });
-  // Without a coordinator the same peers keep the old modes.
-  expect(collaboration(team, links.slice(1), false).mode).toMatchObject({ kind: "pair" });
-});
-test("the router run of this session is the latest claude line with its session prefix", async () => {
-  const { routerRun } = await import("../scripts/workboard.mjs");
-  const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises");
-  const { tmpdir } = await import("node:os");
-  const dir = await mkdtemp(`${tmpdir()}/wb-router-`);
-  await mkdir(`${dir}/.claude/learned`, { recursive: true });
-  await writeFile(
-    `${dir}/.claude/learned/prompt-router.log`,
-    [
-      "2026-10-08T17:00:00.000Z host=claude session=abcdef12 outcome=empty ms=3000 skills=- fixes=0",
-      "2026-10-08T17:01:00.000Z host=claude session=abcdef12 outcome=ok ms=5141 skills=dev-workflow,ui-design fixes=1",
-      "2026-10-08T17:02:00.000Z host=codex session=abcdef12 outcome=ok ms=4000 skills=flow fixes=0",
-      "2026-10-08T17:03:00.000Z host=claude session=99999999 outcome=ok ms=4000 skills=flow fixes=0",
-      "",
-    ].join("\n"),
-  );
-  expect(await routerRun(dir, "abcdef12-0000-4000-8000-000000000000")).toEqual({
-    at: Date.parse("2026-10-08T17:01:00.000Z"),
-    ms: 5141,
-    outcome: "ok",
-    skills: ["dev-workflow", "ui-design"],
-    fixes: 1,
-  });
-  expect(await routerRun(dir, "11111111-x")).toBeNull();
-  expect(await routerRun(`${dir}/missing`, "abcdef12")).toBeNull();
-});
-
 // A plugin installs alone, so each of these loopback checks carries its own copy of the
 // allowlist; they must stay the same set.
 test("the loopback allowlists of hud, dock, workboard, courier and courier-voice match", () => {
@@ -412,4 +196,130 @@ test("pruneDue runs once a day, and again when the mark is missing or from the f
   expect(pruneDue(5 * day, 5 * day + day - 1)).toBe(false);
   expect(pruneDue(5 * day, 6 * day)).toBe(true);
   expect(pruneDue(6 * day, 5 * day)).toBe(true);
+});
+
+const board = (tasks: object[]) => publish(initialState("s", "/repo"), { replace: true, tasks }).tasks;
+const PLAN = [
+  { id: "f", title: "Rutas", state: "running" },
+  { id: "f1", parent: "f", title: "Leer", state: "completed" },
+  { id: "f2", parent: "f", title: "Probar", state: "running" },
+  { id: "g", title: "Docs", state: "pending" },
+  { id: "h", title: "Cierre", state: "pending" },
+  { id: "h1", parent: "h", title: "README", state: "pending" },
+];
+
+test("the plan counts leaves, a feature counts its subtasks, and the current one is the one running", () => {
+  const p = planSummary(board(PLAN));
+  expect([p.done, p.total, p.open, p.current]).toEqual([1, 4, 3, 0]);
+  expect(p.features.map((f) => [f.title, f.done, f.total])).toEqual([["Rutas", 1, 2], ["Docs", 0, 0], ["Cierre", 0, 1]]);
+  // Nothing running: the first feature not finished. Nothing left: none.
+  const idle = board([{ id: "a", title: "A", state: "completed" }, { id: "b", title: "B", state: "pending" }]);
+  expect(planSummary(idle).current).toBe(1);
+  expect(planSummary(board([{ id: "a", title: "A", state: "completed" }])).current).toBe(-1);
+  expect(planSummary([])).toMatchObject({ features: [], done: 0, total: 0, current: -1 });
+});
+
+test("a progress call draws a box for a new plan or a closed feature, an alert for a new failure or block, a rail for the rest", () => {
+  const first = board(PLAN);
+  const draw = (update: { replace?: boolean; tasks?: object[] }, previous: typeof first) => {
+    const next = publish({ ...initialState("s", "/repo"), tasks: previous }, update).tasks;
+    return { next, drawn: drawProgress(update, previous, next) };
+  };
+  expect(drawProgress({ replace: true, tasks: PLAN }, [], first)).toMatchObject({ kind: "box", position: "feature 1 de 3", current: 0, done: 1, total: 4, more: 0 });
+  // The first plan of a session is a box without `replace` too.
+  expect(drawProgress({ tasks: PLAN }, [], first).kind).toBe("box");
+  const step = draw({ tasks: [{ id: "f2", state: "completed" }, { id: "g", state: "running" }] }, first);
+  expect(step.drawn).toEqual({ kind: "rail", ticket: null, done: 2, total: 4, task: { title: "Probar", state: "completed" }, more: 1, next: "Docs" });
+  // A task that starts names no next one: it is the next one.
+  expect(draw({ tasks: [{ id: "h1", state: "running" }] }, step.next).drawn).toMatchObject({ kind: "rail", task: { title: "README", state: "running" }, next: null });
+  const closed = draw({ tasks: [{ id: "f", state: "completed" }] }, step.next);
+  expect(closed.drawn).toMatchObject({ kind: "box", position: "feature 2 de 3", current: 1 });
+  // A subtask blocking is an alert; sending the same state again is a rail, not a second alert.
+  const blocked = draw({ tasks: [{ id: "h1", state: "blocked" }] }, closed.next);
+  expect(blocked.drawn).toMatchObject({ kind: "alert", isFailure: false, note: "1 bloqueada", rows: [{ title: "README", state: "blocked" }] });
+  expect(draw({ tasks: [{ id: "h1", state: "blocked" }] }, blocked.next).drawn.kind).toBe("rail");
+  const mixed = draw({ tasks: [{ id: "g", state: "failed" }, { id: "h", state: "blocked" }] }, closed.next);
+  expect(mixed.drawn).toMatchObject({ kind: "alert", isFailure: true, note: "2 avisos" });
+  expect(draw({ tasks: [{ id: "g", state: "failed" }, { id: "h", state: "failed" }] }, closed.next).drawn).toMatchObject({ note: "2 fallidas" });
+  // An alert wins over the box a closed feature would draw.
+  expect(draw({ tasks: [{ id: "g", state: "completed" }, { id: "h1", state: "failed" }] }, closed.next).drawn.kind).toBe("alert");
+  expect(draw({ replace: true, tasks: [] }, first).drawn).toMatchObject({ kind: "box", total: 0, features: [], position: null });
+});
+
+test("without a board the call draws from its own input, and a malformed one draws an empty rail", () => {
+  expect(drawProgress({ replace: true, tasks: PLAN, ticket: "ABC-1" }, null, null)).toMatchObject({ kind: "box", total: 4, done: 1, ticket: "ticket ABC-1" });
+  expect(drawProgress({ tasks: [{ id: "f2", state: "completed" }] }, null, null)).toEqual({ kind: "rail", ticket: null, done: 0, total: 0, task: { title: "f2", state: "completed" }, more: 0, next: null });
+  expect(drawProgress({ tasks: [{ id: "f2", state: "completed" }] }, null, null, [{ id: "f2", title: "Probar", state: "pending" }])).toMatchObject({ kind: "rail", total: 0, task: { title: "Probar", state: "completed" } });
+  expect(drawProgress({ ticket: null }, null, null)).toMatchObject({ kind: "rail", task: null, ticket: "ticket quitado" });
+  for (const bad of [undefined, null, "x", [], { tasks: "no" }, { tasks: [null, 3] }])
+    expect(drawProgress(bad, null, null)).toMatchObject({ kind: "rail", task: null, total: 0 });
+});
+
+test("the box of a long plan holds the eight features nearest the current one", () => {
+  const tasks = Array.from({ length: 12 }, (_, i) => ({ id: `t${i}`, title: `F${i}`, state: i < 10 ? "completed" : i === 10 ? "running" : "pending" }));
+  const late = drawProgress({ replace: true }, [], board(tasks));
+  expect(late).toMatchObject({ kind: "box", more: 4, current: 6, position: "feature 11 de 12" });
+  expect(late.kind === "box" && late.features.map((f) => f.title)).toEqual(["F4", "F5", "F6", "F7", "F8", "F9", "F10", "F11"]);
+  const early = drawProgress({ replace: true }, [], board(tasks.map((t, i) => ({ ...t, state: i ? "pending" : "running" }))));
+  expect(early).toMatchObject({ current: 0, more: 4 });
+});
+
+test("the summary for the hud counts the plan, CI, coverage and local checks, and says what is in doubt", () => {
+  const now = 100 * 60000;
+  const s = { ...initialState("s", "/repo"), tasks: board(PLAN), changedAt: now - STALE_PLAN_MS + 60000 };
+  expect(workSummary(initialState("s", "/repo"), [], now)).toEqual({});
+  expect(workSummary(s, [], now)).toEqual({ plan: { done: 1, total: 4, open: 3, isStale: false } });
+  // Left behind: open tasks, no turn running, nothing published for over ten minutes.
+  const old = { ...s, changedAt: now - STALE_PLAN_MS - 60000 };
+  expect(workSummary(old, [], now).plan?.isStale).toBe(true);
+  expect(workSummary({ ...old, working: true }, [], now).plan?.isStale).toBe(false);
+  // A finished plan stays while it is fresh, then leaves.
+  const done = { ...s, tasks: board([{ id: "a", title: "A", state: "completed" }]) };
+  expect(workSummary(done, [], now).plan).toEqual({ done: 1, total: 1, open: 0, isStale: false });
+  expect(workSummary({ ...done, changedAt: old.changedAt }, [], now).plan).toBeUndefined();
+  const pr = (states: string[]) => ({ pr: { state: "loaded", checks: states.map((state) => ({ state })) } });
+  expect(workSummary(s, [pr(["SUCCESS", "SKIPPED", "IN_PROGRESS"]), pr(["FAILURE"])], now).ci).toEqual({ passed: 2, total: 4, failed: 1, isDoubtful: false });
+  expect(workSummary(s, [pr([])], now).ci).toBeUndefined();
+  const cov = (state: string, percent: number | null, knownPercent: number | null) => ({ coverage: { state, coverage: { percent, knownPercent } } });
+  expect(workSummary(s, [cov("read", 81.6, 81.6)], now).coverage).toEqual({ percent: 82, isDoubtful: false });
+  // A report older than the changes, or one that does not measure them all, is in doubt.
+  expect(workSummary(s, [cov("stale", 81.6, 81.6)], now).coverage).toEqual({ percent: 82, isDoubtful: true });
+  expect(workSummary(s, [cov("read", null, 70)], now).coverage).toEqual({ percent: 70, isDoubtful: true });
+  expect(workSummary(s, [{ coverage: { state: "missing", coverage: null } }, cov("read", 90, 90)], now).coverage?.percent).toBe(90);
+  expect(workSummary(s, [cov("read", null, null)], now).coverage).toBeUndefined();
+  // The newest verdict of each check: the run that passes after a fix clears the failure,
+  // whatever its description; another tool's failure stays.
+  const check = (state: "passed" | "failed" | "unknown", i: number, tool = "bun test", at = now - 1000 + i) => ({ id: `c${i}`, title: `run ${i}`, state, at, source: "tool.call", tool });
+  const local = (...checks: ReturnType<typeof check>[]) => workSummary({ ...s, checks }, [], now).local;
+  expect(local(check("passed", 1), check("unknown", 2))).toBe("passed");
+  expect(local(check("failed", 1), check("passed", 2))).toBe("passed");
+  expect(local(check("passed", 1), check("failed", 2))).toBe("failed");
+  expect(local(check("failed", 1, "npm run lint"), check("passed", 2))).toBe("failed");
+  expect(local(check("unknown", 1))).toBeUndefined();
+  // A verdict older than an hour says nothing of the code as it is; a check saved by an older
+  // build, without its tool, is told apart by its title.
+  expect(local(check("failed", 1, "bun test", now - CHECK_FRESH_MS))).toBeUndefined();
+  expect(local(check("failed", 1, "bun test", now - CHECK_FRESH_MS + 1))).toBe("failed");
+  expect(workSummary({ ...s, checks: [{ id: "o1", title: "Tests", state: "failed", at: now, source: "tool.call" }, { id: "o2", title: "Tests", state: "passed", at: now, source: "tool.call" }] }, [], now).local).toBe("passed");
+  expect(checkName("cd x && FOO=1 bun test a.spec.ts 2>&1")).toBe("bun test");
+  expect([checkName(".venv/bin/pytest -q"), checkName("npm run lint"), checkName("grep test src")]).toEqual([".venv/bin/pytest", "npm run lint", undefined]);
+  // CI of a head that is not the local one is in doubt.
+  const head = (appliesToLocal: boolean) => ({ pr: { state: "loaded", appliesToLocal, checks: [{ state: "SUCCESS" }] } });
+  expect(workSummary(s, [head(true)], now).ci).toEqual({ passed: 1, total: 1, failed: 0, isDoubtful: false });
+  expect(workSummary(s, [head(true), head(false)], now).ci).toEqual({ passed: 2, total: 2, failed: 0, isDoubtful: true });
+  // gh failing where it should answer is an outage; a repository that is not on GitHub, or a
+  // machine without gh, is no data.
+  const down = (error: string) => workSummary(s, [{ pr: { state: "error", error } }, { pr: { state: "none" } }], now).isGithubDown;
+  expect([down("authentication required"), down("HTTP 502")]).toEqual([true, true]);
+  expect([down("no git remotes found"), down("none of the git remotes configured for this repository point to a known GitHub host"), down("spawn gh ENOENT"), down("could not determine current branch: git: not on any branch")]).toEqual([undefined, undefined, undefined, undefined]);
+});
+
+test("an agent's model, tokens and time read short", () => {
+  expect(shortModel("claude-haiku-5-5")).toBe("haiku 5.5");
+  expect(shortModel("claude-sonnet-5-5-20260101")).toBe("sonnet 5.5");
+  expect(shortModel("claude-opus-5")).toBe("opus 5");
+  expect(shortModel("sonnet")).toBe("sonnet");
+  expect([tokens(900), tokens(1499), tokens(41500)]).toEqual(["900 tok", "1K tok", "42K tok"]);
+  expect(agentLabel("Leer las rutas", "claude-haiku-5-5", 19488)).toBe("haiku 5.5 · 19K tok · Leer las rutas");
+  expect(agentLabel("Leer las rutas", undefined, 0)).toBe("Leer las rutas");
 });

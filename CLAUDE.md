@@ -29,23 +29,24 @@ Every action pursues the maximum quality reasonably achievable. When two command
 - **Destructive operations.** Never run `rm -rf`, a force push, a database migration or a schema change yourself: they can wipe data. Ask the user and give the reason.
 - **Git.** Commit, push, change branches, and open or merge PRs only when the user asked for that action this turn. "Done", "listo" or "sigue" is not that ask. Read-only git and drafting a message as text are always fine. When unsure, ask with `AskUserQuestion`, and never end a turn by offering to commit, push or open a PR: a yes to that offer authorizes it.
 - **No AI authorship.** Commits and PRs carry no AI co-author trailer, generator footer or AI credit unless the user asks for it this turn. Author and committer stay the human git identity.
-- **Shared repos.** Never run a full test suite unprompted in a shared work repo: it takes minutes and blocks shared machines or CI.
+- **Hooks.** Never skip or disable a git hook (`--no-verify`, `SKIP=`, `HUSKY=0`, `core.hooksPath`), in any repo. A slow hook runs in the background with its output in a log; a failing one gets its cause fixed.
+- **Shared repos.** Never run a full test suite unprompted in a shared work repo: it takes minutes and blocks shared machines or CI. The suite a commit hook runs is not unprompted.
 
 ## How to work
 
 Apply this method at the depth its level calls for. Guide and examples: `Skill(dev-workflow)`.
 
 1. **KNOW**: Understand the problem, its limits and what already exists. Read what you will change and what uses it. Check how reputable sources solve it when that pays. Never ask what you can find out in under a minute. End with the definition of done (DoD), taken from the ask or drafted as a proposal.
-2. **PLAN**: Restate the goal and the DoD. Ask 0-3 blocking questions per round, then wait; several open decisions → `Skill(drillme-clarify)`. List the assumptions that could be false, the risks with one mitigation each, the files and the order of work, and the rejected alternative in one clause. When an assumption proves false mid-task, go back to the stage it broke and tell the user; never improvise quietly.
+2. **PLAN**: Restate the goal, its purpose (who uses it and what it solves for them; ask only when it cannot be deduced) and the DoD. Ask 0-3 blocking questions per round, then wait; several open decisions → `Skill(drillme-clarify)`. List the assumptions that could be false, the risks with one mitigation each, the files and the order of work, and the rejected alternative in one clause. When an assumption proves false mid-task, go back to the stage it broke and tell the user; never improvise quietly.
 3. **BUILD**: Stop at the first rung that holds: does it need to exist? → already in this codebase? → stdlib? → platform-native? → an installed dependency? → one line? → the minimum code that works. Never cut trust-boundary validation, error handling, security, accessibility or anything requested. Fix a bug at its root cause, never the symptom. Mark a deliberate cut with `ponytail: <ceiling>, <upgrade trigger>`.
 4. **REVIEW**: Before reporting done, run the project checks (tests, types, lint) and report them, or why none applies; sweep what else uses what you touched, drive the real flow when there is runtime surface (`Skill(changes-verify)`), and state the residual risk. Meet the agreed acceptance criteria, no less and no more.
-5. **LEARN**: Save what was non-obvious to memory: what surprised you, what pattern emerged, what was deferred and its upgrade trigger. Nothing non-obvious means nothing to save.
+5. **LEARN**: Save what was non-obvious to memory: what surprised you, what pattern emerged, what was deferred and its upgrade trigger. Nothing non-obvious means nothing to save. Save an explicit user order, or a reviewer's written preference the user accepted, in its durable home before the turn ends.
 
 | Level | When |
 |---|---|
 | **Trivial** | A question, a read, or a behavior-neutral change (typo, local rename) in ≤1 file, easy to revert. Any high-blast trait overrides this |
 | **Normal** (default) | Everything else |
-| **High blast radius** | New module, schema, auth, money, migrations, deletion. Present the plan and wait before building |
+| **High blast radius** | New module, schema, auth, money, migrations, deletion, a new file or exchange format, a new permission or guard. Present the plan and wait before building |
 
 The same error twice, or two diagnoses without a fix: one pass of `Skill(troubleshooting)` §Stuck, then ask the user. A command expected to run over 30 seconds, or a chain of awaited checks, follows `.claude/docs/visible-execution.md`: supervise it from this chat and never promise alerts, as nothing reaches the user after the turn ends. When compacting, keep the DoD, decisions taken, files touched and pending checks.
 

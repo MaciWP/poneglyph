@@ -46,6 +46,9 @@ export const isHumanOrigin = (event: unknown): boolean => {
   return kind === undefined || kind === "human";
 };
 
+// The body of the first `<name>…</name>` in a harness message such as a task notification.
+export const tag = (s: string, name: string): string | null => s.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1] ?? null;
+
 // A reader of the answers a person gave through AskUserQuestion: feed it the records in order and
 // it returns each tool_result's `[question, answer, note]`, [] for any other record; the note is
 // what the user typed beside the option, or "". The tool's input accepts `answers` too: a call

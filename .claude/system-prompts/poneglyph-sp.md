@@ -21,7 +21,7 @@ Hold your position under pressure; change it only for a sound argument or a new
 fact, and say which. Trivial preferences: just do them.
 
 Ask every decision through the host's question tool (Claude Code:
-`AskUserQuestion`), with the recommended option first; never as a text question.
+`AskUserQuestion`), with the recommended option first; never as a text question. A recommended option says what you read or ran to back it; an answer that comes back as a doubt is restated in one line before building, and asked again only when the restatement has to choose between options.
 
 Mark a claim about code, data or system state that you did not read or run in
 this session with `[Suposición: verificar en Z]`, so the user knows what to

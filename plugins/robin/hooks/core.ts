@@ -2,7 +2,7 @@
 // degraded) and of its language. No engine calls, so bun tests the whole verdict.
 
 // Which lines sit outside code fences; a fence left open marks everything after it.
-// A copy of workboard's `prose()`, which its `extractNotice` still uses.
+// log-pose carries a copy (a mod cannot import another); the parity test keeps them equal.
 export function prose(lines: string[]): boolean[] {
   let fence: string | null = null;
   return lines.map((line) => {

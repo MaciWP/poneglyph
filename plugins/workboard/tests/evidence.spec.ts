@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { parseCoverage, coverageFor, changedLines } from "../scripts/coverage.mjs";
-import { gitSnapshot, fingerprint } from "../scripts/git.mjs";
-import { readEvidence, runValidation } from "../scripts/validation.mjs";
+import { gitSnapshot } from "../scripts/git.mjs";
+import { readEvidence } from "../scripts/validation.mjs";
 
 const dirs: string[] = [];
 afterEach(async () => {
@@ -64,9 +64,6 @@ test("unborn checkout, staged plus unstaged changes and filenames with spaces", 
   await writeFile(join(cwd, "first file.ts"), "one\nchanged\nthree\n");
   const next = await gitSnapshot(cwd, "main");
   expect(next.files[0]).toMatchObject({ staged: true, unstaged: true, lines: [2, 3] });
-  const before = await fingerprint(cwd);
-  await writeFile(join(cwd, "first file.ts"), "one\nCHANGED\nthree\n");
-  expect(await fingerprint(cwd)).not.toBe(before);
 });
 test("committed ticket changes survive a clean working tree and base is a commit", async () => {
   const cwd = await repo();
@@ -100,47 +97,15 @@ test("committed ticket changes survive a clean working tree and base is a commit
   expect(s.dirty).toBe(false);
   expect(s.base).toMatch(/^[a-f0-9]{40,64}$/);
 });
-test("report provenance, no inferred baseline, invalidation after edit and exclusive validation", async () => {
-  const cwd = await repo();
-  const home = await mkdtemp(join(tmpdir(), "workboard-state-"));
-  dirs.push(home);
-  await writeFile(join(cwd, "a.ts"), "export const a = 1;\n");
-  const config = {
-    report: "coverage/lcov.info",
-    format: "lcov",
-    command: [
-      process.execPath,
-      "-e",
-      "require('fs').mkdirSync('coverage',{recursive:true});require('fs').writeFileSync('coverage/lcov.info','SF:a.ts\\nDA:1,1\\nend_of_record\\n')",
-    ],
-  };
-  await mkdir(join(cwd, "coverage"));
-  await writeFile(join(cwd, config.report), "SF:a.ts\nDA:1,1\nend_of_record\n");
-  expect((await readEvidence(cwd, config, home)).state).toBe("unverified");
-  const result = await runValidation(cwd, config, home);
-  expect(result.exitCode).toBe(0);
-  expect((await readEvidence(cwd, config, home)).state).toBe("current");
-  expect((await readEvidence(cwd, config, home)).baseline).toBeNull();
-  await writeFile(join(cwd, "a.ts"), "export const a = 2;\n");
-  expect((await readEvidence(cwd, config, home)).state).toBe("stale");
-  const slow = { ...config, command: [process.execPath, "-e", "setTimeout(()=>{},250)"] };
-  const running = runValidation(cwd, slow, home);
-  await new Promise((r) => setTimeout(r, 60));
-  await expect(runValidation(cwd, slow, home)).rejects.toThrow(/running|en curso/);
-  await running;
-  // A command that succeeds without regenerating its report must not bless an old report.
-  expect((await readEvidence(cwd, config, home)).state).not.toBe("current");
-});
-
-test("coverage exclusions never hide neighbouring source, missing XML hits are refused", async () => {
+test("coverage exclusions hide the report, never its neighbouring source; missing XML hits are refused", async () => {
   const cwd = await repo();
   await mkdir(join(cwd, "src"));
   await writeFile(join(cwd, "src/a.ts"), "before\n");
+  await writeFile(join(cwd, "src/lcov.info"), "SF:src/a.ts\nDA:1,1\nend_of_record\n");
   const config = { report: "src/lcov.info", format: "lcov" };
   const { excluded, validationConfig } = await import("../scripts/validation.mjs");
-  const before = await fingerprint(cwd, excluded(config));
-  await writeFile(join(cwd, "src/a.ts"), "after\n");
-  expect(await fingerprint(cwd, excluded(config))).not.toBe(before);
+  const s = await gitSnapshot(cwd, undefined, excluded(config));
+  expect(s.files.map((f: { path: string }) => f.path)).toEqual(["src/a.ts"]);
   expect(() => validationConfig({ ...config, exclude: ["./"] })).toThrow();
   expect(() =>
     parseCoverage(
@@ -171,95 +136,6 @@ test("missing base keeps local evidence and Git pathspec-looking names are liter
   expect(s.base).toBeNull();
   expect(s.baseError).toBeTruthy();
   expect(s.files.find((f: { path: string }) => f.path === ":(glob)*.ts").lines).toEqual([1]);
-});
-
-test("coverage failure and a source edit during execution cannot produce current evidence", async () => {
-  const cwd = await repo(),
-    home = await mkdtemp(join(tmpdir(), "workboard-run-"));
-  dirs.push(home);
-  await writeFile(join(cwd, "a.ts"), "old\n");
-  const config = {
-    report: "lcov.info",
-    format: "lcov",
-    command: [
-      process.execPath,
-      "-e",
-      "require('fs').writeFileSync('lcov.info','SF:a.ts\\nDA:1,1\\nend_of_record\\n');require('fs').writeFileSync('a.ts','new\\n')",
-    ],
-  };
-  await runValidation(cwd, config, home);
-  expect((await readEvidence(cwd, config, home)).state).toBe("stale");
-  await runValidation(
-    cwd,
-    { ...config, command: [process.execPath, "-e", "process.exit(1)"] },
-    home,
-  );
-  expect((await readEvidence(cwd, config, home)).state).toBe("failed");
-});
-
-test("real launch HTTP uses shell send endpoint, reserves once, and the token runs the configured argv", async () => {
-  const { configure, launchValidation } = await import("../scripts/workboard.mjs");
-  const { recordPath, jsonRead } = await import("../scripts/validation.mjs");
-  const { root } = await import("../scripts/git.mjs");
-  const cwd = await root(await repo()),
-    home = await mkdtemp(join(tmpdir(), "workboard-launch-"));
-  dirs.push(home);
-  await writeFile(join(cwd, "a.ts"), "one\n");
-  const coverage = {
-    report: "lcov.info",
-    format: "lcov",
-    command: [
-      process.execPath,
-      "-e",
-      "require('fs').writeFileSync('lcov.info','SF:a.ts\\nDA:1,1\\nend_of_record\\n')",
-    ],
-  };
-  await configure(cwd, { coverage }, home);
-  const calls: { path: string; body: unknown }[] = [];
-  const server = Bun.serve({
-    hostname: "127.0.0.1",
-    port: 0,
-    async fetch(req) {
-      const path = new URL(req.url).pathname,
-        body = await req.json();
-      calls.push({ path, body });
-      if (path === "/api/terminals")
-        return Response.json({ terminal: { id: "coverage-terminal" } });
-      if (path === "/api/terminals/coverage-terminal/send") return Response.json({ sent: true });
-      return new Response("wrong endpoint", { status: 404 });
-    },
-  });
-  try {
-    const options = { aos: `http://127.0.0.1:${server.port}`, location: "repo:test" };
-    expect((await launchValidation(cwd, home, options)).terminal).toBe("coverage-terminal");
-    expect(calls[1]?.body).toMatchObject({ enter: true, text: expect.stringContaining("/bin/sh") });
-    await expect(launchValidation(cwd, home, options)).rejects.toThrow(/already/);
-    expect(calls).toHaveLength(2);
-    const lease = await jsonRead(recordPath(home, cwd) + ".lock");
-    await expect(runValidation(cwd, coverage, home, "wrong-token")).rejects.toThrow();
-    const slow = {
-      ...coverage,
-      command: [process.execPath, "-e", `setTimeout(() => { ${coverage.command[2]} }, 150)`],
-    };
-    const first = runValidation(cwd, slow, home, lease.token);
-    await new Promise((r) => setTimeout(r, 30));
-    await expect(runValidation(cwd, slow, home, lease.token)).rejects.toThrow(/already/);
-    expect((await first).exitCode).toBe(0);
-    expect((await readEvidence(cwd, coverage, home)).state).toBe("current");
-  } finally {
-    server.stop(true);
-  }
-});
-
-test("on-demand file detail stays within the checkout and shell quoting preserves metacharacters", async () => {
-  const { fileDiff, quoteShell } = await import("../scripts/workboard.mjs");
-  const cwd = await repo();
-  await writeFile(join(cwd, "a.ts"), "new file\n");
-  expect((await fileDiff(cwd, "a.ts")).source).toBe("new file\n");
-  await expect(fileDiff(cwd, "../elsewhere")).rejects.toThrow();
-  const hostile = "path with ' quotes $(echo wrong) `echo wrong`";
-  const actual = execFileSync("/bin/sh", ["-c", `printf %s ${quoteShell(hostile)}`]).toString();
-  expect(actual).toBe(hostile);
 });
 
 test("GitHub separates no PR, provider failure and missing approval; it preserves the published head", async () => {
@@ -373,10 +249,8 @@ test("a ticket environment folder shows its checkouts instead of failing as a no
   await expect(snapshot(join(env, "notes"), home)).rejects.toThrow(/not a git repository/);
 });
 
-test("whole-file comparison requires the exact declared baseline; legacy gaps do not lower changed-line coverage", async () => {
-  const cwd = await repo(),
-    home = await mkdtemp(join(tmpdir(), "workboard-baseline-"));
-  dirs.push(home);
+test("legacy gaps do not lower changed-line coverage; a baseline declared by an older configuration is accepted and its report stays out of the changes", async () => {
+  const cwd = await repo();
   await writeFile(join(cwd, "a.ts"), "legacy\nold\n");
   git(cwd, "add", ".");
   git(
@@ -397,27 +271,12 @@ test("whole-file comparison requires the exact declared baseline; legacy gaps do
     report: "lcov.info",
     format: "lcov",
     baseline: { report: "before.info", revision },
-    command: [
-      process.execPath,
-      "-e",
-      "require('fs').writeFileSync('lcov.info','SF:a.ts\\nDA:1,0\\nDA:2,1\\nend_of_record\\n')",
-    ],
   };
-  await runValidation(cwd, config, home);
-  const evidence = await readEvidence(cwd, config, home);
-  expect(evidence.state).toBe("current");
+  await writeFile(join(cwd, "lcov.info"), "SF:a.ts\nDA:1,0\nDA:2,1\nend_of_record\n");
+  const evidence = await readEvidence(cwd, config);
   expect(evidence.coverage.percent).toBe(100);
   expect(evidence.coverage.files[0].filePercent).toBe(50);
-  expect(evidence.baseline).toEqual([{ path: "a.ts", percent: 50 }]);
-  expect(
-    (
-      await readEvidence(
-        cwd,
-        { ...config, baseline: { ...config.baseline, revision: "a".repeat(40) } },
-        home,
-      )
-    ).baseline,
-  ).toBeNull();
+  expect(evidence.coverage.files.map((f: { path: string }) => f.path)).toEqual(["a.ts"]);
 });
 
 test("pytest-cov writing XML is detected from pytest's own option files", async () => {
@@ -426,14 +285,7 @@ test("pytest-cov writing XML is detected from pytest's own option files", async 
   dirs.push(dir);
   expect(await detectCoverage(dir)).toBeNull();
   await writeFile(join(dir, "pytest.ini"), "[pytest]\naddopts = --cov=apps --cov-report=xml -q\n");
-  expect(await detectCoverage(dir)).toEqual({
-    report: "coverage.xml",
-    format: "cobertura",
-    command: ["pytest"],
-  });
-  await mkdir(join(dir, ".venv", "bin"), { recursive: true });
-  await writeFile(join(dir, ".venv", "bin", "pytest"), "");
-  expect((await detectCoverage(dir))?.command).toEqual([join(dir, ".venv", "bin", "pytest")]);
+  expect(await detectCoverage(dir)).toEqual({ report: "coverage.xml", format: "cobertura" });
   await writeFile(
     join(dir, "pytest.ini"),
     "[pytest]\naddopts = --cov=apps\n[other]\nx = --cov-report=xml\n",
@@ -491,11 +343,9 @@ test("changed files of a kind the report never measures do not block the total",
   expect(result.percent).toBeNull();
 });
 
-test("a report Workboard did not produce is external, with its time and the changes after it", async () => {
+test("a report older than a changed file is stale, with its time and the changes after it; a newer one is read", async () => {
   const { utimes } = await import("node:fs/promises");
-  const cwd = await repo(),
-    home = await mkdtemp(join(tmpdir(), "workboard-external-"));
-  dirs.push(home);
+  const cwd = await repo();
   await writeFile(join(cwd, "a.py"), "x = 1\n");
   git(cwd, "add", ".");
   git(
@@ -516,9 +366,14 @@ test("a report Workboard did not produce is external, with its time and the chan
   const old = new Date(Date.now() - 60_000);
   await utimes(join(cwd, "coverage.xml"), old, old);
   const config = { report: "coverage.xml", format: "cobertura", exclude: ["coverage.xml"] };
-  const evidence = await readEvidence(cwd, config, home);
-  expect(evidence.state).toBe("unverified");
+  const evidence = await readEvidence(cwd, config);
+  expect(evidence.state).toBe("stale");
   expect(evidence.coverage.percent).toBe(100);
-  expect(evidence.reportAt).toBe(old.getTime());
-  expect(evidence.changedAfter).toBe(1);
+  const later = new Date(Date.now() + 60_000);
+  await utimes(join(cwd, "coverage.xml"), later, later);
+  expect((await readEvidence(cwd, config)).state).toBe("read");
+  expect(await readEvidence(cwd, null)).toEqual({ state: "missing", coverage: null });
+  expect((await readEvidence(cwd, { ...config, report: "nope.xml" })).state).toBe("missing");
+  await writeFile(join(cwd, "coverage.xml"), "<not coverage");
+  expect((await readEvidence(cwd, config)).state).toBe("error");
 });

@@ -29,7 +29,7 @@ The grant is an allowlist: two commands pass, each as the whole command, with no
 
 | Action | Under the grant |
 |---|---|
-| Commit on the grant branch | Yes, with the project's hooks; `--no-verify` never |
+| Commit on the grant branch | Yes, with the project's hooks; `--no-verify`, `SKIP=` and `core.hooksPath` never: the gate denies them in every session |
 | `git push -u origin <branch>` | Yes, when every push URL of `origin` is `https://github.com/<repo>` |
 | `gh pr create --draft --head <branch> -R <repo> --title "<title>" --body-file <file>` | Yes; also `--base`, `--label`, `--assignee`, `--reviewer`, `--milestone`, `--fill*` |
 | Any other push or PR form (bare `git push`, other flags, inside a pipe) | Denied, with the exact command to run instead |

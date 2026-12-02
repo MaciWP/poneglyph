@@ -1,3 +1,4 @@
+import type { WorkboardSummary } from "../types/index.d.ts";
 export type Task = {
   id: string;
   title: string;
@@ -6,43 +7,8 @@ export type Task = {
   // A subtask names its feature; features have no parent (one level).
   parent?: string;
 };
-export type Agent = {
-  id: string;
-  title: string;
-  state: string;
-  type?: string;
-  parentId?: string;
-  teammateId?: string;
-  name?: string;
-  // How it ran, when known: the model it resolved to, the Agent call's effort, and the time
-  // and tokens its turns reported (turn.complete with its agentId).
-  model?: string;
-  effort?: string;
-  tokens?: number;
-  durationMs?: number;
-  // When it stopped running (finished, failed or vanished from the host's list).
-  endedAt?: number;
-};
-// One communication this session took part in: a message, a reply, an agent launch or an
-// Agentic OS consultation. `peer` is the other end's stable key (terminal id, SendMessage
-// address or agent id); "?" when the host gives no sender. An "internal" link is a message
-// between this session's main loop ("main") and its agents, or between two of them.
-export type Link = {
-  id: string;
-  at: number;
-  kind: "sent" | "received" | "spawned" | "consult" | "internal";
-  peer: string;
-  from?: string;
-  to?: string;
-  name?: string;
-  harness?: string;
-  text?: string;
-  status?: string;
-  // The origin kind a received message carried; `coordinator` marks the session that directs
-  // this one (a team lead's mailbox, or a coordinating session's hand-off).
-  via?: string;
-  source: "native" | "aos";
-};
+// An agent as Agentic OS hears it; how it ran is the native row's to show.
+export type Agent = { id: string; title: string; state: string };
 export type Check = {
   id: string;
   title: string;
@@ -50,6 +16,8 @@ export type Check = {
   at: number;
   source: string;
   revision?: string;
+  // The check as its command spells it (`bun test`): two runs of one tool are one check.
+  tool?: string;
 };
 export type State = {
   version: 1;
@@ -59,16 +27,10 @@ export type State = {
   tasks: Task[];
   agents: Agent[];
   checks: Check[];
-  observed: string[];
-  initial: string[];
-  initialized: boolean;
   working: boolean;
   failure: { text: string; at: number } | null;
-  links: Link[];
-  notice: string | null;
-  turn: { at: number; ms: number | null; edits: number; commands: number } | null;
-  // Skills this session loaded, newest last: whether it followed the prompt router.
-  skills?: { name: string; at: number }[];
+  // When the plan last changed: a plan left open long after it is no position to show.
+  changedAt: number;
   // When the board was last saved: the store prunes the oldest boards by it.
   savedAt?: number;
 };
@@ -81,9 +43,6 @@ export const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
 /** Whether the store is due a prune, from the time the last one started (`prune:at`). */
 export const pruneDue = (last: unknown, now: number) =>
   typeof last !== "number" || now < last || now - last >= PRUNE_EVERY_MS;
-// Files already changed when the session started, kept to label them «preexistente». A tree with
-// thousands of them filled half the store; past this many they show as unknown attribution.
-export const INITIAL_CAP = 200;
 /** Store keys of the boards to delete: walking from the newest (`at`, then the later key),
  *  every board after the first that would pass `budget`. `current` always stays and counts. */
 export function staleBoards(
@@ -112,14 +71,9 @@ export const initialState = (sessionId: string, cwd: string): State => ({
   tasks: [],
   agents: [],
   checks: [],
-  observed: [],
-  initial: [],
-  initialized: false,
   working: false,
   failure: null,
-  links: [],
-  notice: null,
-  turn: null,
+  changedAt: 0,
 });
 export function text(value: unknown, max = 500): string {
   if (
@@ -136,19 +90,6 @@ export const identifier = (v: unknown) => {
   if (!/^[A-Za-z0-9_-]+$/.test(s)) throw Error("Invalid id");
   return s;
 };
-// Which lines sit outside code fences; a fence left open marks everything after it.
-export function prose(lines: string[]): boolean[] {
-  let fence: string | null = null;
-  return lines.map((line) => {
-    const mark = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-    if (mark) {
-      if (!fence) fence = mark;
-      else if (mark[0] === fence[0] && mark.length >= fence.length) fence = null;
-      return false;
-    }
-    return !fence;
-  });
-}
 // A check runs a test, type or lint tool as a command (`bun test`, `npm run lint`,
 // `.venv/bin/pytest`), never a word inside another one (`grep test`, `git diff --check`).
 // A bare `test` is the shell builtin, so it counts only after a runner.
@@ -159,6 +100,8 @@ const CHECK = new RegExp(
 );
 // Whether a command runs a check, and whether its exit status is the check's own: a pipe
 // (without pipefail), `||`, `;` or `&` after the check hands the status to another command.
+export const checkName = (command: string) =>
+  CHECK.exec(command)?.[0].replace(/^[;&|(]?\s*(?:[A-Za-z_]\w*=\S*\s+)*/, "");
 export function checkExit(command: string): "own" | "hidden" | null {
   const m = CHECK.exec(command);
   if (!m) return null;
@@ -166,15 +109,6 @@ export function checkExit(command: string): "own" | "hidden" | null {
   const hidden =
     /\|\||;|(?:^|[^&])&(?!&)/.test(rest) || (/\|/.test(rest) && !/pipefail/.test(command));
   return hidden ? "hidden" : "own";
-}
-export function extractNotice(value: string): string | null {
-  const lines = value.trimEnd().split("\n");
-  const open = prose(lines);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const m = /^(?:\*\*)?Aviso:(?:\*\*)?\s+(\S.*)$/.exec(lines[i]!);
-    if (open[i] && m) return m[1]!.slice(0, 500);
-  }
-  return null;
 }
 export function publish(state: State, raw: unknown): State {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Expected update object");
@@ -256,72 +190,16 @@ export function planAlerts(previous: Task[], next: Task[]): string[] {
     alerts.push(`Plan completado: ${next.length} ${next.length === 1 ? "tarea" : "tareas"}`);
   return alerts;
 }
-const stopped = (state: string) => ["completed", "failed", "killed", "unknown"].includes(state);
-export function reconcileAgents(
-  previous: Agent[],
-  current: {
-    id: string;
-    description: string;
-    status: string;
-    type?: string;
-    parentId?: string;
-    teammateId?: string;
-    name?: string;
-  }[],
-  now = Date.now(),
-): Agent[] {
-  const before = new Map(previous.map((a) => [a.id, a]));
-  // The first refresh that sees an agent stopped dates it; later ones keep that date.
-  const ended = (a: Agent): Agent =>
-    stopped(a.state) ? { ...a, endedAt: before.get(a.id)?.endedAt ?? now } : a;
-  const byId = new Map<string, Agent>(
-    current.map((a) => [
-      a.id,
-      ended({
-        ...agentMeta(before.get(a.id)),
-        id: a.id,
-        title: a.description,
-        state: a.status,
-        ...(a.type ? { type: a.type } : {}),
-        ...(a.parentId ? { parentId: a.parentId } : {}),
-        ...(a.teammateId ? { teammateId: a.teammateId } : {}),
-        ...(a.name ? { name: a.name } : {}),
-      }),
-    ]),
-  );
-  for (const a of previous)
-    if (!byId.has(a.id))
-      byId.set(
-        a.id,
-        ended({
-          ...a,
-          state: ["completed", "failed", "killed"].includes(a.state) ? a.state : "unknown",
-        }),
-      );
+/** The session's agents after a read of the host's list. One the list no longer names keeps
+ *  its final state, or turns `unknown` when it vanished while running. */
+export function reconcileAgents(previous: Agent[], current: { id: string; description: string; status: string }[]): Agent[] {
+  const byId = new Map<string, Agent>(current.map((a) => [a.id, { id: a.id, title: a.description, state: a.status }]));
+  for (const { id, title, state } of previous)
+    if (!byId.has(id)) byId.set(id, { id, title, state: ["completed", "failed", "killed"].includes(state) ? state : "unknown" });
   return [...byId.values()].slice(-100);
 }
-const META = ["model", "effort", "tokens", "durationMs"] as const;
-const agentMeta = (a?: Agent): Partial<Agent> =>
-  Object.fromEntries(META.filter((k) => a?.[k] !== undefined).map((k) => [k, a![k]]));
-// Merges what a spawn or an Agent result says about one agent. One the host has not listed
-// yet is added as running; the next reconcile keeps the merged fields.
-export function annotateAgent(
-  agents: Agent[],
-  id: string,
-  patch: Partial<Omit<Agent, "id">>,
-): Agent[] {
-  const defined = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined));
-  return agents.some((a) => a.id === id)
-    ? agents.map((a) => (a.id === id ? { ...a, ...defined } : a))
-    : [...agents, { title: "agente", state: "running", ...defined, id }].slice(-100);
-}
-// Agents still running, or stopped within the last 30 minutes: who this session leads now.
-export const recentAgents = (agents: Agent[], now = Date.now()) =>
-  agents.filter(
-    (a) => !stopped(a.state) || (a.endedAt !== undefined && now - a.endedAt < 30 * 60000),
-  );
 // What Agentic OS's /session accepts (shared/workboard.ts in agentic-os): only its known
-// fields, so local-only state (links, observed paths) never counts against its 64 KB body cap.
+// fields, so local-only state never counts against its 64 KB body cap.
 export const bridgeSession = (s: State) => ({
   version: s.version,
   sessionId: s.sessionId,
@@ -330,106 +208,151 @@ export const bridgeSession = (s: State) => ({
   tasks: s.tasks.map(({ id, title, state, dependsOn }) => ({ id, title, state, dependsOn })),
   // Agentic OS still requires the array; decisions now live in the native dialog.
   decisions: [],
-  checks: s.checks,
+  checks: s.checks.map(({ tool: _, ...check }) => check),
   agents: s.agents.map(({ id, title, state }) => ({ id, title, state })),
   working: s.working,
   // Agentic OS still requires the key; the ROBIN line is the robin mod's now.
   robin: null,
   failure: s.failure,
 });
-// A failure shows until the next turn starts.
-export const viewStatus = (s: State) =>
-  s.failure && (!s.turn || s.failure.at >= s.turn.at)
-    ? s.failure.text
-    : s.working
-      ? "Trabajo en curso"
-      : "Esperando trabajo";
+// "claude-haiku-5-5" → "haiku 5.5"; an alias stays as it is.
+export const shortModel = (m: string) =>
+  m.replace(/^claude-/, "").replace(/-(\d+)-(\d+)(?:-\d{8})?$/, " $1.$2").replace(/-(\d+)$/, " $1");
+export const tokens = (n: number) => (n >= 1000 ? `${Math.round(n / 1000)}K tok` : `${n} tok`);
+// The native agent row says what an agent does and since when. This adds what it runs on and
+// how much it holds, ahead of the label: a long summary is cut at the row's edge.
+export const agentLabel = (label: string, model?: string, tokenCount?: number) =>
+  [model ? shortModel(model) : null, tokenCount ? tokens(tokenCount) : null, label].filter(Boolean).join(" · ");
 
-// A native message from another session arrives wrapped by the host (measured on 2.1.292):
-// <cross-session-message from="uds:…" from-name="agentic-os-70" …>body</cross-session-message>
-export function parseEnvelope(value: string): { name?: string; from?: string; body: string } {
-  const m =
-    /^\s*<cross-session-message\b([^>]*)>\n?([\s\S]*?)(?:<\/cross-session-message>\s*)?$/.exec(
-      value,
-    );
-  if (!m) return { body: value };
-  const attr = (key: string) => new RegExp(`\\b${key}="([^"]*)"`).exec(m[1]!)?.[1] || undefined;
-  return { name: attr("from-name"), from: attr("from"), body: m[2]!.trim() };
+export type Feature = { id: string; title: string; state: Task["state"]; done: number; total: number; subtasks: Task[] };
+// Features are tasks without parent; the plan counts leaves, so a feature with subtasks counts
+// through them. `current` is the feature being worked: the first with something running, else
+// the first not finished.
+export function planSummary(tasks: Task[]) {
+  const features: Feature[] = tasks
+    .filter((t) => t.parent === undefined)
+    .map((f) => {
+      const subtasks = tasks.filter((t) => t.parent === f.id);
+      return { id: f.id, title: f.title, state: f.state, done: subtasks.filter((t) => t.state === "completed").length, total: subtasks.length, subtasks };
+    });
+  const leaves = tasks.filter((t) => !tasks.some((x) => x.parent === t.id));
+  const done = leaves.filter((t) => t.state === "completed").length;
+  const busy = (f: Feature) => f.state === "running" || f.subtasks.some((t) => t.state === "running");
+  const current = features.findIndex(busy) >= 0 ? features.findIndex(busy) : features.findIndex((f) => f.state !== "completed");
+  return { features, done, total: leaves.length, open: leaves.length - done, current };
 }
-// Upsert by id (a later status wins), newest last, bounded.
-export function addLinks(previous: Link[], events: Link[]): Link[] {
-  const byId = new Map(previous.map((l) => [l.id, l]));
-  for (const e of events) byId.set(e.id, { ...byId.get(e.id), ...e });
-  return [...byId.values()].sort((a, b) => a.at - b.at).slice(-50);
-}
-export type Peer = {
-  key: string;
-  name?: string;
-  harness?: string;
-  sent: number;
-  received: number;
-  last: number;
-  status: "ok" | "waiting" | "failed";
-};
-export type Collaboration =
-  | { kind: "solo" }
-  | { kind: "lead"; count: number }
-  | { kind: "pair"; peer: Peer }
-  | { kind: "group"; sessions: number }
-  | { kind: "worker"; lead: Peer };
-// Origin kinds of a message from whoever directs this session.
-export const DIRECTS = ["coordinator", "projects-relay"];
-// The sessions this one exchanged messages with, split by rank, and how it collaborates.
-// A sender whose message came as a coordinator's hand-off directs this session (`leads`); a
-// teammate this session leads is one of its agents, never a peer. Everyone else is a peer.
-// `peersTalk` says whether two of those peers also message each other (Agentic OS sees that;
-// this session does not).
-export function collaboration(
-  agents: Agent[],
-  links: Link[],
-  peersTalk: boolean,
-): { mode: Collaboration; peers: Peer[]; leads: Peer[] } {
-  const team = new Set(
-    agents
-      .filter((a) => a.teammateId)
-      .flatMap((a) => [a.teammateId!, a.teammateId!.split("@")[0]!, a.name ?? ""])
-      .filter(Boolean),
-  );
-  const byKey = new Map<string, Peer>();
-  const directs = new Set<string>();
-  for (const l of links) {
-    if ((l.kind !== "sent" && l.kind !== "received") || team.has(l.peer)) continue;
-    if (l.kind === "received" && DIRECTS.includes(l.via ?? "")) directs.add(l.peer);
-    const p = byKey.get(l.peer) ?? {
-      key: l.peer,
-      sent: 0,
-      received: 0,
-      last: 0,
-      status: "ok" as Peer["status"],
+
+const STATE_LABEL: Record<string, string> = { failed: "fallida", blocked: "bloqueada" };
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+export type Drawn = { ticket: string | null; done: number; total: number } & (
+  | { kind: "box"; position: string | null; current: number; features: Feature[]; more: number }
+  | { kind: "alert"; note: string; isFailure: boolean; rows: { title: string; state: string }[] }
+  // `total` 0 means no board was at hand (a resumed session): the rail draws without a gauge.
+  | { kind: "rail"; task: { title: string; state: string } | null; more: number; next: string | null }
+);
+const BOX_FEATURES = 8;
+/** What one progress call draws in the chat, frozen when it runs. The whole plan in a box when
+ *  it starts (`replace`, or a first plan) or when a feature or the plan closes; a box naming
+ *  the task when one fails or blocks; one line for everything else. Without the boards (a call
+ *  from before this process) it is drawn from the call alone, and `known`, today's board, only
+ *  lends the titles the call left out. */
+export function drawProgress(update: unknown, previous: Task[] | null, next: Task[] | null, known: Task[] = []): Drawn {
+  const u = (update && typeof update === "object" && !Array.isArray(update) ? update : {}) as { tasks?: unknown; replace?: unknown; ticket?: unknown };
+  const sent = (Array.isArray(u.tasks) ? u.tasks : []).filter((t): t is Record<string, unknown> => !!t && typeof t === "object");
+  const ticket = typeof u.ticket === "string" ? `ticket ${u.ticket.slice(0, 40)}` : u.ticket === null ? "ticket quitado" : null;
+  // The call's own tasks stand in for the board when there is none.
+  const alone: Task[] = sent.map((t) => ({
+    id: String(t.id ?? ""),
+    title: typeof t.title === "string" ? t.title : (known.find((k) => k.id === t.id)?.title ?? String(t.id ?? "")),
+    state: (typeof t.state === "string" ? t.state : "pending") as Task["state"],
+    ...(typeof t.parent === "string" ? { parent: t.parent } : {}),
+  }));
+  const board = next ?? (u.replace === true ? alone : []);
+  const plan = planSummary(board);
+  const base = { ticket, done: plan.done, total: plan.total };
+  const was = (id: string) => previous?.find((p) => p.id === id)?.state;
+  const hit = (next ?? []).filter((t) => (t.state === "failed" || t.state === "blocked") && was(t.id) !== t.state);
+  if (hit.length) {
+    const failed = hit.filter((t) => t.state === "failed").length;
+    return {
+      ...base,
+      kind: "alert",
+      isFailure: failed > 0,
+      note: failed && failed < hit.length ? plural(hit.length, "aviso", "avisos") : `${hit.length} ${STATE_LABEL[hit[0]!.state]}${hit.length === 1 ? "" : "s"}`,
+      rows: hit.slice(0, 4).map(({ title, state }) => ({ title, state })),
     };
-    p.name = l.name ?? p.name;
-    p.harness = l.harness ?? p.harness;
-    if (l.kind === "sent") p.sent++;
-    else p.received++;
-    p.last = Math.max(p.last, l.at);
-    if (l.status === "failed") p.status = "failed";
-    else if (["pending", "delivering", "uncertain"].includes(l.status ?? "") && p.status === "ok")
-      p.status = "waiting";
-    byKey.set(l.peer, p);
   }
-  const all = [...byKey.values()].sort((a, b) => b.last - a.last);
-  const leads = all.filter((p) => directs.has(p.key));
-  const peers = all.filter((p) => !directs.has(p.key));
-  const charge =
-    agents.length + new Set(links.filter((l) => l.kind === "consult").map((l) => l.peer)).size;
-  const mode: Collaboration = leads.length
-    ? { kind: "worker", lead: leads[0]! }
-    : peers.length >= 2 || (peers.length === 1 && peersTalk)
-      ? { kind: "group", sessions: peers.length + 1 }
-      : peers.length === 1
-        ? { kind: "pair", peer: peers[0]! }
-        : charge
-          ? { kind: "lead", count: charge }
-          : { kind: "solo" };
-  return { mode, peers, leads };
+  const closed = (next ?? []).some((t) => t.parent === undefined && t.state === "completed" && was(t.id) !== "completed");
+  if (u.replace === true || (next && !previous?.length) || closed) {
+    // The features nearest the current one, when the plan has more than the box holds.
+    const from = Math.max(0, Math.min(plan.current - 1, plan.features.length - BOX_FEATURES));
+    const features = plan.features.slice(from, from + BOX_FEATURES);
+    return {
+      ...base,
+      kind: "box",
+      position: plan.current >= 0 && plan.features.length > 1 ? `feature ${plan.current + 1} de ${plan.features.length}` : null,
+      current: plan.current - from,
+      features,
+      more: plan.features.length - features.length,
+    };
+  }
+  // The task this call moved: one it finished, else the first it sent.
+  const named = (t: Record<string, unknown>) => (next ?? alone).find((x) => x.id === t.id);
+  const moved = sent.map(named).filter((t): t is Task => !!t);
+  const task = moved.find((t) => t.state === "completed") ?? moved[0] ?? null;
+  const leaves = board.filter((t) => !board.some((x) => x.parent === t.id) && t.id !== task?.id);
+  const upcoming = leaves.find((t) => t.state === "running") ?? leaves.find((t) => t.state === "pending");
+  return {
+    ...base,
+    kind: "rail",
+    task: task ? { title: task.title, state: task.state } : null,
+    more: Math.max(0, moved.length - 1),
+    next: task?.state === "completed" ? (upcoming?.title ?? null) : null,
+  };
+}
+
+// What the hud's row shows of this session, already counted: it draws, it decides nothing.
+export type QualityRepo = {
+  pr?: { state: string; error?: string; appliesToLocal?: boolean; checks?: { state: string }[] };
+  coverage?: { state: string; coverage?: { percent: number | null; knownPercent: number | null } | null };
+};
+// A plan with open tasks, no turn running and nothing published for this long was left behind;
+// a finished one leaves the summary after the same wait.
+export const STALE_PLAN_MS = 10 * 60 * 1000;
+// A local verdict older than this says nothing of the code as it is now.
+export const CHECK_FRESH_MS = 60 * 60 * 1000;
+// gh has nothing to say of this checkout: no remote, a remote that is not GitHub, a detached
+// HEAD, or no gh on the machine. A session that is not signed in is a failure the person can fix.
+const NOT_GITHUB = /no git remotes|none of the git remotes|known GitHub host|not on any branch|could not determine current branch|ENOENT/i;
+const CI_FAILED = ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"];
+const CI_PASSED = ["SUCCESS", "NEUTRAL", "SKIPPED"];
+export function workSummary(s: State, repos: QualityRepo[], now: number): WorkboardSummary {
+  const out: WorkboardSummary = {};
+  const plan = planSummary(s.tasks);
+  const isIdle = !s.working && now - s.changedAt > STALE_PLAN_MS;
+  if (plan.total && (plan.open || !isIdle)) out.plan = { done: plan.done, total: plan.total, open: plan.open, isStale: isIdle };
+  const withChecks = repos.filter((r) => r.pr?.checks?.length);
+  const checks = withChecks.flatMap((r) => r.pr?.checks ?? []);
+  if (checks.length)
+    out.ci = {
+      passed: checks.filter((c) => CI_PASSED.includes(c.state)).length,
+      total: checks.length,
+      failed: checks.filter((c) => CI_FAILED.includes(c.state)).length,
+      // The checks ran on the published head: local edits or an unpushed commit are not theirs.
+      isDoubtful: withChecks.some((r) => r.pr?.appliesToLocal === false),
+    };
+  for (const r of repos) {
+    const c = r.coverage?.coverage;
+    const percent = c?.percent ?? c?.knownPercent;
+    if (typeof percent !== "number" || !Number.isFinite(percent)) continue;
+    out.coverage = { percent: Math.round(percent), isDoubtful: r.coverage?.state !== "read" || c?.percent == null };
+    break;
+  }
+  // The newest verdict of each check: a run that passes clears the failure before it.
+  const latest = new Map<string, string>();
+  for (const c of s.checks)
+    if ((c.state === "passed" || c.state === "failed") && now - c.at < CHECK_FRESH_MS) latest.set(c.tool ?? c.title, c.state);
+  if (latest.size) out.local = [...latest.values()].includes("failed") ? "failed" : "passed";
+  if (repos.some((r) => r.pr?.state === "error" && !NOT_GITHUB.test(r.pr.error ?? ""))) out.isGithubDown = true;
+  return out;
 }

@@ -95,7 +95,7 @@ reply block (outside code; a quoted `> Router:` line never matches) leaves the t
 box titled «ROUTER», one line per candidate. The text below goes down the chain as it came, ⏺
 included, so robin, vista and the engine keep their own gutters whatever the order of the mods;
 the box takes the ⏺ only when the block held nothing but the Router lines. A `Router:` line further down stays text, so a reply is never
-reordered. `extractRouter` carries a copy of workboard's `prose()`;
+reordered. `extractRouter` carries a copy of robin's `prose()`;
 `.claude/hooks/__tests__/prose-parity.test.ts` keeps the copies equal.
 
 ## Logs

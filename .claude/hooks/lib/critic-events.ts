@@ -15,7 +15,7 @@
 // A spawn can therefore show several deliveries; consumers take the first complete one.
 // Shell commands name POSIX paths; win32 `join` would turn them into backslashes the note patterns miss.
 import { posix } from "node:path";
-import { isHumanOrigin, queuedPromptOf, userPromptOf } from "./transcript";
+import { isHumanOrigin, queuedPromptOf, tag, userPromptOf } from "./transcript";
 
 export type CriticMode = "plan" | "feature" | "doubt";
 
@@ -217,8 +217,6 @@ function textOf(content: unknown): string {
   if (!Array.isArray(content)) return "";
   return content.map((b) => (b && typeof b === "object" && (b as { type?: string }).type === "text" ? String((b as { text?: unknown }).text ?? "") : "")).join("\n");
 }
-
-const tag = (s: string, name: string): string | null => s.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1] ?? null;
 
 /** Parses JSONL lines into ordered events of the main session (sidechains skipped). */
 export function parseEvents(lines: Iterable<string>): Event[] {

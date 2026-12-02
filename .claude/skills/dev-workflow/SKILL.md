@@ -40,6 +40,8 @@ each level shows, the evidence floor included, is the output style §2. Judging 
 - Reuse scan (before writing anything): Glob for similar filenames, Grep for
   functions/classes doing the same job, Grep references on touched symbols.
   Found something → reuse or extend it; write new code only when the scan comes up dry.
+- Decisions already taken on what you touch (the ticket, PR threads, memory, lessons)
+  are read here and enter PLAN as constraints (`lessons-learned` G29).
 - External research pays when: the domain is unfamiliar, an external API is involved,
   or the pattern smells standard (someone solved it well already). Sources in order:
   official docs → reputable experts → high-quality reference projects. Verify version.
@@ -51,10 +53,13 @@ each level shows, the evidence floor included, is the output style §2. Judging 
 ## Stage 2: PLAN (analyze / price / de-risk)
 
 Produce, then STOP on high blast radius (new module, schema, auth, money,
-migrations, deletion). Else proceed once the DoD is settled.
+migrations, deletion, a new file or exchange format, a new permission or guard).
+Else proceed once the DoD is settled.
 
-- **Goal**: the ask restated in your own words + the acceptance criteria you'll
-  hold yourself to. Wrong restatement = cheapest possible failure point.
+- **Goal**: the ask restated in your own words + `Para qué:` one line with who uses
+  it and what it solves, with its source (ask only when it cannot be deduced) + the
+  acceptance criteria you'll hold yourself to. Wrong restatement = cheapest possible
+  failure point.
 - **Completion contract**: reuse the agreed DoD and quality priorities. Missing
   outcomes, evidence or stop condition → propose one line (Tarea · Hecho
   significa · Cuándo paro · Presupuesto) with an "Adelante" option.
@@ -63,7 +68,10 @@ migrations, deletion). Else proceed once the DoD is settled.
   with `date`. The model has no clock; only a tool reading counts.
 - **Blocking questions (0-3)**: only where a wrong answer means throwing work away.
   Each carries your recommended default so "yes to all" is a valid reply.
-  Nothing blocking → say so, list zero.
+  Nothing blocking → say so, list zero. An answer that comes back as a doubt (a
+  question mark, a hedge) is not a decision: restate it in one line before building,
+  and ask again only when the restatement has to choose between options
+  (`lessons-learned` G28).
 - **Assumptions**: numbered, specific, falsifiable. Cover only the dimensions the
   task touches: data · failure · boundaries · state · environment · scope · testing.
 - **Risks**: name the real risks this task could hit (breakage elsewhere,

@@ -86,11 +86,21 @@ function world(
   });
   let snapshots = 0;
   let snapshotError = false;
-  on("process.run", (_, e) => {
+  // The temp files the script shares a snapshot through, as `--share <path>` writes them.
+  const files = new Map<string, string>();
+  let shared = "";
+  // Stamps each snapshot with the time it ends, as the script does, instead of `snap.at`: a
+  // real one takes about 3 s.
+  let stamped = false;
+  on("fs.read", (_, e) => (files.has(e.path) ? { value: files.get(e.path)! } : { deny: "ENOENT" }) as never);
+  on("process.run", async (_, e) => {
     if (e.argv.includes("snapshot")) snapshots++;
     if (e.argv.includes("snapshot") && snapshotError)
       return { value: { exitCode: 1, stdout: "", stderr: "Agentic OS down" } };
-    return { value: { exitCode: 0, stdout: JSON.stringify(snap), stderr: "" } };
+    const out = JSON.stringify(stamped ? { ...(snap as object), at: (await clock.now()) + 3000 } : snap);
+    const share = e.argv.indexOf("--share");
+    if (share >= 0) files.set((shared = e.argv[share + 1] ?? ""), out);
+    return { value: { exitCode: 0, stdout: out, stderr: "" } };
   });
   on("turn.complete", (_, e) => ({ text: e.answer }));
   on("turn.start", (_, e) => ({ turnId: e.turnId }));
@@ -112,6 +122,12 @@ function world(
     },
     clock,
     snapshots: () => snapshots,
+    files,
+    // The path the last snapshot was shared at; the key takes the ticket the first one found.
+    shared: () => shared,
+    stamp: () => {
+      stamped = true;
+    },
     opens,
     commands,
     tools,
@@ -437,6 +453,65 @@ test("an agent running between turns keeps the 15 s snapshot; its end refreshes 
   await w.clock.advance(60000);
   await w.clock.settle();
   expect(w.snapshots()).toBe(3);
+});
+
+test("a busy tick reuses another session's snapshot under 15 s old; its own, an older one and the turn's end spawn", async ($, on) => {
+  const w = world(on);
+  w.stamp();
+  await $.session.start(start);
+  await w.clock.settle();
+  await $.turn.start({ text: "Work", turnId: "t1" });
+  // The first snapshot found the ticket, so the key changes once.
+  await w.clock.advance(15000);
+  await w.clock.settle();
+  expect(w.snapshots()).toBe(2);
+  const path = w.shared();
+  expect(path).toMatch(/^\/tmp\/workboard-[0-9a-f]{16}\.json$/);
+  // Alone, a session never reuses its own copy, 12 s old at the next tick: the 15 s pace holds.
+  await w.clock.advance(15000);
+  await w.clock.settle();
+  expect(w.snapshots()).toBe(3);
+  // Another session on the same key wrote a copy 1 s before the tick.
+  await w.clock.advance(14000);
+  w.files.set(path, JSON.stringify({ ...data, at: await w.clock.now(), ticket: "OTHER-2" }));
+  await w.clock.advance(1000);
+  await w.clock.settle();
+  expect(w.snapshots()).toBe(3);
+  // That copy is now 16 s old.
+  await w.clock.advance(15000);
+  await w.clock.settle();
+  expect(w.snapshots()).toBe(4);
+  // A fresh copy does not hold back the turn's end: it spawns and rewrites the file.
+  w.files.set(path, JSON.stringify({ ...data, at: await w.clock.now() }));
+  await $.turn.complete({ answer: "done", durationMs: 1, isAborted: false, turnId: "t1", reason: "answer" });
+  await w.clock.settle();
+  expect(w.snapshots()).toBe(5);
+  expect(JSON.parse(w.files.get(path)!).at).toBe((await w.clock.now()) + 3000);
+  // A copy newer than the one held but minutes old by the idle refresh is not reused.
+  w.files.set(path, JSON.stringify({ ...data, at: (await w.clock.now()) + 4000 }));
+  await w.clock.advance(300000);
+  await w.clock.settle();
+  expect(w.snapshots()).toBe(6);
+});
+
+test("a malformed shared file is a miss: the tick spawns", async ($, on) => {
+  const w = world(on);
+  await $.session.start(start);
+  await w.clock.settle();
+  await $.turn.start({ text: "Work", turnId: "t1" });
+  await w.clock.advance(15000);
+  await w.clock.settle();
+  const path = w.shared();
+  await w.clock.advance(14000);
+  w.files.set(path, "{not json");
+  await w.clock.advance(1000);
+  await w.clock.settle();
+  expect(w.snapshots()).toBe(3);
+  await w.clock.advance(14000);
+  w.files.set(path, JSON.stringify({ version: 1, at: await w.clock.now(), repos: "nope" }));
+  await w.clock.advance(1000);
+  await w.clock.settle();
+  expect(w.snapshots()).toBe(4);
 });
 
 test("an idle session whose snapshot failed retries on the next 15 s tick", async ($, on) => {

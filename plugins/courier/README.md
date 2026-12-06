@@ -16,7 +16,8 @@ Claude Code runs none of courier's hooks on the rows courier submits, so
 
 - Starts one background loop per process on `session.start` (interactive sessions) and `session.attach` (desktop).
 - Needs `AOS_URL` (loopback http only) and `AOS_AGENT_ID`. Without them it does nothing.
-- The loop long-polls `/api/coordination/wait` (raced against 28 s), then reads `/api/coordination/inbox`. Every inbox read is a heartbeat: the server stops pasting into the session for 60 s.
+- The loop long-polls `/api/coordination/wait` with `heartbeat: true` (raced against 28 s), then reads `/api/coordination/inbox`. Every inbox read is a heartbeat: the server stops pasting into the session for 60 s.
+- A server that answers the wait with `heartbeat: true` counts the wait itself as the heartbeat, wakes it only for this session's own messages, and says how many are `pending`; with `pending: 0` the inbox read is skipped. An older server ignores the flag, and every wait is followed by an inbox read.
 - Delivery is one message at a time, oldest first:
   1. `claim` (a 409 means another taker, so it is skipped);
   2. `$.prompt.submit` with the sender, the text and the reply command;

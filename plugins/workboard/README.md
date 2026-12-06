@@ -28,7 +28,10 @@ the mod comes up on that join. `-p` and the SDK get no tool.
 
 Git, GitHub and coverage are read again every 15 s while a turn or an agent runs, at the end of
 each turn, and every 5 minutes in an idle session, since each snapshot costs seconds of CPU. A
-failed snapshot is retried on the next 15 s tick.
+failed snapshot is retried on the next 15 s tick. Each snapshot is also written atomically to
+`$TMPDIR/workboard-<hash>.json`, keyed by the working directory, the ticket and the Agentic OS
+origin; a session's tick reuses a copy another session wrote under 15 s ago instead of running
+its own. The end of a turn always runs its own.
 
 ## The plan
 

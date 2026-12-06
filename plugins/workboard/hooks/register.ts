@@ -26,6 +26,7 @@ const clean = (v: unknown, max = 500) =>
     .slice(0, max);
 type Snapshot = {
   version: 1;
+  at: number;
   ticket: string | null;
   repos: QualityRepo[];
   bridge: { state: string; published: unknown[] };};
@@ -36,9 +37,26 @@ let active = false,
 // A snapshot costs seconds of CPU and every session ran one each 15 s, idle ones too: between
 // turns, with no agent running, the board changes only through others' work, so it waits this
 // long; the end of each turn still refreshes at once.
-// ponytail: busy sessions still snapshot every 15 s, each on its own; detect HEAD/index changes
-// and share one snapshot per cwd once many busy sessions keep the load high.
+// Busy sessions on one cwd, ticket and Agentic OS origin share one snapshot: the script writes
+// it atomically to a temp file, and a tick reuses a copy under 15 s old that is newer than the
+// one it holds, so a session alone never reuses its own. Every other refresh spawns.
+// ponytail: ticks that land while another session's snapshot runs still spawn their own, and an
+// unchanged HEAD and index still cost a snapshot; detect HEAD/index changes, or claim the file
+// before spawning, once busy sessions on one cwd still keep the load high.
 const IDLE_REFRESH_MS = 300_000;
+const SHARE_MS = 15_000;
+const isSnapshot = (s: unknown): s is Snapshot => {
+  const v = s as Snapshot | null;
+  return v?.version === 1 && Array.isArray(v.repos) && !!v.bridge && Array.isArray(v.bridge.published);
+};
+// The shared file of this session's key, in the user's temp directory.
+const sharePath = async ($: EngineInterface) => {
+  const key = new TextEncoder().encode(JSON.stringify([state.cwd, state.ticket, aos]));
+  const hex = [...new Uint8Array(await crypto.subtle.digest("SHA-256", key)).slice(0, 8)]
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return `${(await $.env.get("TMPDIR")) ?? "/tmp"}/workboard-${hex}.json`.replace("//", "/");
+};
 let refreshedAt = 0;
 let snapshot: Snapshot | null = null;
 let aos = "http://127.0.0.1:4317",
@@ -170,7 +188,8 @@ const adopt = async ($: EngineInterface, sessionId: string, cwd: string) => {
   }
 };
 // True once the snapshot is in, false when it failed, undefined when another refresh runs.
-const refresh = async ($: EngineInterface): Promise<boolean | undefined> => {
+// `reuse`: take another session's fresh shared snapshot instead of spawning (ticks only).
+const refresh = async ($: EngineInterface, reuse = false): Promise<boolean | undefined> => {
   if (!active || refreshing) return undefined;
   refreshing = true;
   try {
@@ -179,18 +198,26 @@ const refresh = async ($: EngineInterface): Promise<boolean | undefined> => {
     // follow it, or the board shows the old conversation and Agentic OS refuses its id.
     const id = await $.session.id();
     if (id !== state.sessionId) await adopt($, id, state.cwd);
-    const next = (await helper($, "snapshot", [
-      "--aos",
-      aos,
-      ...(state.ticket ? ["--ticket", state.ticket] : []),
-    ])) as Snapshot;
-    if (
-      next.version !== 1 ||
-      !Array.isArray(next.repos) ||
-      !next.bridge ||
-      !Array.isArray(next.bridge.published)
-    )
-      throw Error("Invalid workboard snapshot");
+    const path = await sharePath($);
+    // A missing, unreadable or malformed file is a miss.
+    const shared: unknown = reuse
+      ? await $.fs.read(path).then((text) => JSON.parse(String(text))).catch(() => undefined)
+      : undefined;
+    const next = (
+      isSnapshot(shared) &&
+      typeof shared.at === "number" &&
+      shared.at > (snapshot?.at ?? Number.NEGATIVE_INFINITY) &&
+      refreshedAt - shared.at < SHARE_MS
+        ? shared
+        : await helper($, "snapshot", [
+            "--aos",
+            aos,
+            ...(state.ticket ? ["--ticket", state.ticket] : []),
+            "--share",
+            path,
+          ])
+    ) as Snapshot;
+    if (!isSnapshot(next)) throw Error("Invalid workboard snapshot");
     snapshot = next;
     if (!state.ticket && next.ticket) state.ticket = next.ticket;
     state.agents = reconcileAgents(state.agents, await $.agent.list());
@@ -293,7 +320,7 @@ async function tick($: EngineInterface) {
     (await $.session.id()) !== state.sessionId ||
     (await $.clock.now()) - refreshedAt >= IDLE_REFRESH_MS
   )
-    await refresh($);
+    await refresh($, true);
 }
 
 export const register: Register = (on) => {

@@ -8,7 +8,8 @@ const reply = (body: unknown, status = 200) => ({ value: { status, ok: status < 
 
 // Agentic OS holds `inbox` until a read hands it out; /wait answers at once for after 0 and then
 // blocks like a long poll until the test moves the clock. `claims` maps an id to a claim status.
-function world(on: On, opts: { env?: Record<string, string>; claims?: Record<string, number>; drops?: string[]; hold?: boolean } = {}) {
+// `heartbeat` makes /wait answer as a server that takes the wait as the heartbeat: it counts the inbox.
+function world(on: On, opts: { env?: Record<string, string>; claims?: Record<string, number>; drops?: string[]; hold?: boolean; heartbeat?: boolean } = {}) {
   const clock = mock.clock(on, { now: Date.parse("2026-10-27T10:00:00Z") });
   mock.env(on, opts.env ?? { AOS_URL: "http://localhost:4317", AOS_AGENT_ID: "agent-1" });
   const log: string[] = [];
@@ -25,7 +26,7 @@ function world(on: On, opts: { env?: Record<string, string>; claims?: Record<str
     if (e.init?.body) bodies[path] = JSON.parse(String(e.init.body));
     if (path === "wait") {
       if ((bodies[path] as { after: number }).after !== 0) await clock.sleep(25_000);
-      return reply({ revision: 1 });
+      return reply(opts.heartbeat ? { revision: 1, heartbeat: true, pending: w.inbox.length } : { revision: 1 });
     }
     if (path === "inbox") {
       w.reads++;
@@ -131,5 +132,31 @@ test("the inbox keeps being read while a submit waits", async ($, on) => {
   expect(mutations(w.log)).toEqual(["POST messages/m1/claim"]);
   w.pending[0]?.();
   await w.clock.settle();
+  expect(mutations(w.log)).toEqual(["POST messages/m1/claim", "POST messages/m1/ack"]);
+});
+
+test("without the server's heartbeat every wait reads the inbox", async ($, on) => {
+  const w = world(on);
+  await $.session.start(start);
+  await w.clock.settle();
+  await w.clock.advance(25_000);
+  await w.clock.advance(25_000);
+  expect(w.bodies.wait).toMatchObject({ heartbeat: true });
+  // The last wait is still open: every wait that came back was followed by an inbox read.
+  expect(w.log.filter((l) => l === "POST wait").length).toBe(w.reads + 1);
+  expect(w.reads).toBeGreaterThanOrEqual(3);
+});
+
+test("with the server's heartbeat an empty wait skips the inbox, and one with news reads it", async ($, on) => {
+  const w = world(on, { heartbeat: true });
+  await $.session.start(start);
+  await w.clock.settle();
+  await w.clock.advance(25_000);
+  await w.clock.advance(25_000);
+  expect(w.log.filter((l) => l === "POST wait").length).toBeGreaterThanOrEqual(3);
+  expect(w.reads).toBe(0);
+  w.inbox = [msg("m1")];
+  await w.clock.advance(25_000);
+  expect(w.reads).toBe(1);
   expect(mutations(w.log)).toEqual(["POST messages/m1/claim", "POST messages/m1/ack"]);
 });

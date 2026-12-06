@@ -1,7 +1,8 @@
 import type { EngineInterface, Register } from "claude-code";
 
-// The server stops pasting into a session for 60 s after each inbox read, so it is read at least
-// this often, even while a delivery waits for the session to be idle.
+// The server stops pasting into a session for 60 s after each heartbeat (an inbox read, or a wait
+// on a server that answers `heartbeat: true`), so one comes at least this often, even while a
+// delivery waits for the session to be idle.
 const WAIT_MS = 25_000;
 const RACE_MS = 28_000;
 const CALL_MS = 8_000;
@@ -108,9 +109,12 @@ async function loop($: EngineInterface, target: Aos) {
   let revision = 0;
   for (;;) {
     try {
-      const woke = await call($, target, "wait", { after: revision, timeoutMs: WAIT_MS }, RACE_MS).catch(() => null);
-      const next = (parse(woke?.text ?? "") as { revision?: unknown } | undefined)?.revision;
-      if (typeof next === "number") revision = next;
+      const woke = await call($, target, "wait", { after: revision, timeoutMs: WAIT_MS, heartbeat: true }, RACE_MS).catch(() => null);
+      const answer = parse(woke?.text ?? "") as { revision?: unknown; heartbeat?: unknown; pending?: unknown } | undefined;
+      if (typeof answer?.revision === "number") revision = answer.revision;
+      // A server that took the wait as the heartbeat says how many messages wait for this
+      // session; with none, the inbox read is skipped. Anything else reads it, as before.
+      if (woke?.ok && answer?.heartbeat === true && answer.pending === 0) continue;
       await pump($, target);
     } catch {
       await $.clock.sleep(BACKOFF_MS);

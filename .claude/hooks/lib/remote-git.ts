@@ -773,8 +773,9 @@ const INTENT: Record<RemoteAction, RegExp> = {
       String.raw`\bpush(?:ea|eas|eame|ealo|eala|ealos|ealas|ear)\b`,
       String.raw`\bpush\s+(?:it|this|that|now|ya)\b`,
       String.raw`\b(?:y|e|and|then|luego)\s+(?:el\s+)?push\b`,
-      String.raw`\bsube\w*\s+(?:(?:la|las|los|el)\s+)?(?:rama|cambios|commits?)\b`,
+      String.raw`\bsube\w*\s+(?:(?:la|las|los|el)\s+)?(?:rama|cambios?|commits?)\b`,
       String.raw`\bsube\w*\s+(?:a|al)\s+(?:origin|remoto|github)\b`,
+      String.raw`\b(?:deja|dejemos)(?:l[oa]s?)?\s+(?:todo\s+)?subid[oa]s?\b`,
     ].join("|"),
     "giu",
   ),
@@ -808,7 +809,7 @@ const LIST_ITEM: Record<Exclude<RemoteAction, "push-force">, RegExp> = {
 };
 // What Claude offers in first person, as a question or not: «¿Hago push?», «la subo y abro la PR».
 const OFFER: Record<Exclude<RemoteAction, "push-force">, RegExp> = {
-  push: /\b(?:hago|hacemos|lanzo)\s+(?:(?:el|un)\s+)?push\b|\bpush(?:eo|eamos)\b|\bsubo\s+(?:(?:la|las|los|el)\s+)?(?:rama|cambios|commits?)\b|\bsubo\s+(?:a|al)\s+(?:origin|remoto|github)\b|\b(?:shall|should|can) i push\b/giu,
+  push: /\b(?:hago|hacemos|lanzo)\s+(?:(?:el|un)\s+)?push\b|\bpush(?:eo|eamos)\b|\bsubo\s+(?:(?:la|las|los|el)\s+)?(?:rama|cambios?|commits?)\b|\bsubo\s+(?:a|al)\s+(?:origin|remoto|github)\b|\b(?:shall|should|can) i push\b/giu,
   "pr-create": new RegExp(String.raw`\b(?:abro|creo|monto|abrimos|creamos|hago)\s+(?:${ARTICLE}\s+)?${PR}\b|\b(?:shall|should|can) i (?:open|create) (?:a|the) ${PR}\b`, "giu"),
   "pr-merge": /\b(?:mergeo|mergeamos|fusiono)\b|\bhago\s+(?:el\s+)?merge\b|\b(?:shall|should|can) i merge\b/giu,
 };
@@ -820,7 +821,7 @@ const NAMES: Record<Exclude<RemoteAction, "push-force">, RegExp> = {
 };
 // An AskUserQuestion answer made only of action words («Push y PR», «Mergear») names its choice;
 // one that opens with assent is read by ANSWER_ASSENT below.
-const ANSWER_WORD = /^(?:push\w*|pus|sub\w*|abr\w*|cre\w*|prs?|pull|requests?|merg\w*|fusion\w*|haz|hacer|y|e|and|then|luego|la|las|el|los|una|un|the|a|si|yes|ok|rama|cambios|ya|now)$/u;
+const ANSWER_WORD = /^(?:push\w*|pus|sub\w*|abr\w*|cre\w*|prs?|pull|requests?|merg\w*|fusion\w*|haz|hacer|y|e|and|then|luego|la|las|el|los|una|un|the|a|si|yes|ok|rama|cambios?|ya|now)$/u;
 const NEGATION_BEFORE = /\b(?:no|sin|nunca|ni|don'?t|do not|never|without|antes\s+de|todavia\s+no|aun\s+no|before|not\s+yet)\b(?:\s+\S+){0,3}\s*$/i;
 const CLAUSE_START = /[\s\S]*(?:[,;.!\n]|\bpero\b|\bbut\b)/i;
 const SENTENCE_START = /[\s\S]*(?:[;.!\n]|\bpero\b|\bbut\b)/i;

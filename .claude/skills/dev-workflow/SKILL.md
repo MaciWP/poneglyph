@@ -69,7 +69,8 @@ Else proceed once the DoD is settled.
 - **Blocking questions (0-3)**: only where a wrong answer means throwing work away.
   Each carries your recommended default so "yes to all" is a valid reply.
   Nothing blocking → say so, list zero. An answer that comes back as a doubt (a
-  question mark, a hedge) is not a decision: ask again before building on it
+  question mark, a hedge) is not a decision: restate it in one line before building,
+  and ask again only when the restatement has to choose between options
   (`lessons-learned` G28).
 - **Assumptions**: numbered, specific, falsifiable. Cover only the dimensions the
   task touches: data · failure · boundaries · state · environment · scope · testing.

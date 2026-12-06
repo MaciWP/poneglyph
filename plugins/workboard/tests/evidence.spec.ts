@@ -377,3 +377,24 @@ test("a report older than a changed file is stale, with its time and the changes
   await writeFile(join(cwd, "coverage.xml"), "<not coverage");
   expect((await readEvidence(cwd, config)).state).toBe("error");
 });
+
+test("snapshot --share writes the same snapshot it prints; a failed write fails nothing", async () => {
+  const { main } = await import("../scripts/workboard.mjs");
+  const { readFile } = await import("node:fs/promises");
+  const cwd = await repo();
+  const home = await mkdtemp(join(tmpdir(), "workboard-share-home-"));
+  dirs.push(home);
+  const saved = process.env.WORKBOARD_HOME;
+  process.env.WORKBOARD_HOME = home;
+  try {
+    const path = join(home, "shared.json");
+    const value = await main(["snapshot", "--cwd", cwd, "--share", path]);
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual(value);
+    await writeFile(join(home, "file"), "");
+    const again = await main(["snapshot", "--cwd", cwd, "--share", join(home, "file", "shared.json")]);
+    expect(again.version).toBe(1);
+  } finally {
+    if (saved === undefined) delete process.env.WORKBOARD_HOME;
+    else process.env.WORKBOARD_HOME = saved;
+  }
+});

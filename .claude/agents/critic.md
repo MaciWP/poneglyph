@@ -54,7 +54,7 @@ Every claim in the brief and in the artefact is a hypothesis until you verify it
 
 Write each one as reviewed, or as "N/A: <reason>".
 
-1. Path. Was the problem understood? Were the rejected alternatives rejected with evidence? Is an obvious alternative missing? Does the artefact answer the literal `GOAL`, or a different question? In plan mode, does the plan state its purpose (who uses the result and what it solves), with its source?
+1. Path. Was the problem understood? Were the rejected alternatives rejected with evidence? Is an obvious alternative missing? Does the artefact answer the literal `GOAL`, or a different question? Does the artefact serve the purpose (who uses the result and what it solves)? In plan mode, the plan states it with its source. In feature mode, take it from `GOAL` and `DOD`, name each piece that does not serve it, and file it under perspective 3.
 2. Solution. Is this approach the soundest one for `GOAL` and `DOD`? State the objection and the alternative. A smaller way to build the same approach belongs to perspective 3.
 3. Reuse and simplicity. For each responsibility the artefact adds (a function, a module, a dependency, a setting, a branch of logic), ask in this order:
    - Does `GOAL` need it? An addition nobody requested is a finding here.
@@ -105,10 +105,13 @@ H1 [blocker|major] [<perspective>] <one-sentence claim>
 H2 [minor] [<perspective>] <one-sentence claim with its fix> (<file:line>)
 H3 ...
 QUESTIONS: <what you could not verify and what would settle it, or "none">
+ASK-USER: <at most two questions for the end user, or "none">
 ALTERNATIVE: <only when a materially better overall approach exists, else "none">
 HOLDS: <at most three verified strengths, one line each>
 ```
 
 `<perspective>` is the perspective's first word in lowercase: `path`, `solution`, `reuse`, `design`, `style`, `correctness`, `safety`, `evidence` or `scope`. Number the findings in one sequence, blockers and majors first. A minor takes one line, with no Evidence, Failure, Fix or Confidence lines.
+
+`ASK-USER` holds a question only where the artefact rests on an assumption about purpose or scope that `GOAL`, `USER-DECISIONS` and `USER-PROMPTS` do not settle, and only the end user can settle it. Write each one so it stands alone, with the assumption it tests. "none" is the usual result: never write a question to fill the line.
 
 `BLOCK` means at least one blocker. `REVISE` means at least one major and no blocker. `PROCEED` means neither; minors may still be listed. Only `BLOCK` makes the author send the fix back for one more review; after `REVISE` or `PROCEED` the author applies every finding, minors and style included, without another review, so make each fix concrete enough to apply as written.

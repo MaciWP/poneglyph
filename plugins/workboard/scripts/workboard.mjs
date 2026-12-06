@@ -270,8 +270,14 @@ export async function main(argv) {
   const cwd = flags.cwd || process.cwd();
   const home = dataHome();
   if (command === "configure") return configure(cwd, JSON.parse(flags.json), home);
-  if (command === "snapshot") return snapshot(cwd, home, { aos: flags.aos, ticket: flags.ticket });
-  throw Error("Commands: snapshot, configure --json <object>; both take --cwd <path>");
+  if (command === "snapshot") {
+    const value = await snapshot(cwd, home, { aos: flags.aos, ticket: flags.ticket });
+    // `--share <path>`: other sessions on the same cwd and ticket reuse this copy for 15 s. A
+    // failed write costs them a spawn, never this snapshot.
+    if (flags.share) await atomic(flags.share, value).catch(() => undefined);
+    return value;
+  }
+  throw Error("Commands: snapshot [--share <path>], configure --json <object>; both take --cwd <path>");
 }
 if (
   process.argv[1] &&

@@ -8,12 +8,12 @@
     {
       "name": "workboard",
       "source": "./plugins/workboard",
-      "description": "Ticket, changes, evidence, agents and decisions inside Claude Code. Agentic OS is optional."
+      "description": "The work plan drawn in the chat, and the plan and quality signals (CI, coverage, local checks) the hud bar reads. Agentic OS is optional."
     },
     {
       "name": "hud",
       "source": "./plugins/hud",
-      "description": "Stats bar above the prompt with model, effort, context, plan limits, cache countdown and cost, plus thumbnails of pasted images."
+      "description": "Stats bar above the prompt with model, effort, context, the work in hand (the workboard's plan and quality signals, agents running), plan limits, cache countdown and cost, plus thumbnails of pasted images."
     },
     {
       "name": "vista",

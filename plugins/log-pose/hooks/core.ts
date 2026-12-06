@@ -555,7 +555,7 @@ export function appendCapped(text: string, line: string, maxBytes = 2 * 1024 * 1
 // --- The `Router:` lines Claude writes to answer the router note (drawn as a box by register) ---
 
 // Which lines sit outside code fences; a fence left open marks everything after it.
-// A copy of workboard's `prose()` (a mod cannot import another); the parity test keeps them equal.
+// A copy of robin's `prose()` (a mod cannot import another); the parity test keeps them equal.
 export function prose(lines: string[]): boolean[] {
   let fence: string | null = null;
   return lines.map((line) => {

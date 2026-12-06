@@ -1,8 +1,7 @@
-import { mkdir, readFile, writeFile, rename, open, unlink, stat } from "node:fs/promises";
+import { mkdir, readFile, writeFile, rename, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { contained, fingerprint, gitSnapshot, safeRelative, sha } from "./git.mjs";
+import { contained, gitSnapshot, safeRelative, sha } from "./git.mjs";
 import { parseCoverage, coverageFor } from "./coverage.mjs";
 
 export async function jsonRead(path, fallback = null) {
@@ -19,10 +18,11 @@ export async function atomic(path, value) {
   await writeFile(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
   await rename(tmp, path);
 }
-export const recordPath = (home, cwd) => join(home, "runs", `${sha(cwd)}.json`);
 export const excluded = (config) => [
   ...new Set([config.report, config.baseline?.report, ...(config.exclude ?? [])].filter(Boolean)),
 ];
+// `command` and `baseline` are still accepted so a saved configuration keeps loading: nothing
+// runs the command or compares against the baseline, whose report only stays out of the changes.
 export function validationConfig(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw))
     throw Error("Configure a coverage report first");
@@ -91,16 +91,7 @@ export async function detectCoverage(cwd) {
     const options = end < 0 ? rest : rest.slice(0, end);
     const m = /--cov-report[= ]["']?xml(?::([^\s"',\]]+))?/.exec(options);
     if (!m || (m[1] && isAbsolute(m[1]))) return null;
-    const venv = join(cwd, ".venv", "bin", "pytest");
-    const local = await stat(venv).then(
-      () => true,
-      () => false,
-    );
-    return {
-      report: m[1] ?? "coverage.xml",
-      format: "cobertura",
-      command: [local ? venv : "pytest"],
-    };
+    return { report: m[1] ?? "coverage.xml", format: "cobertura" };
   }
   return null;
 }
@@ -116,14 +107,11 @@ async function readReport(cwd, config) {
   const s = await stat(path);
   if (s.size > 32 * 1024 * 1024) throw Error("Coverage report too large");
   const content = await readFile(path, "utf8");
-  return {
-    report: parseCoverage(content, config.format, cwd),
-    digest: sha(content),
-    mtime: s.mtimeMs,
-  };
+  return { report: parseCoverage(content, config.format, cwd), mtime: s.mtimeMs };
 }
-// A report Workboard did not produce: when it was written and how many changes came after it.
-async function external(cwd, files, mtime) {
+// How many changed files were written after the report: nothing here runs the coverage, so
+// the report's age against the changes is all that says whether its figure is still theirs.
+async function changedAfter(cwd, files, mtime) {
   const newer = await Promise.all(
     files
       .filter((f) => f.kind !== "deleted")
@@ -135,31 +123,17 @@ async function external(cwd, files, mtime) {
         ),
       ),
   );
-  return { reportAt: mtime, changedAfter: newer.filter(Boolean).length };
+  return newer.filter(Boolean).length;
 }
-export async function readEvidence(cwd, config, home, snapshot) {
-  if (!config)
-    return {
-      state: "missing",
-      detail: "Configura un informe de cobertura",
-      baseline: null,
-      coverage: null,
-      run: null,
-    };
+export async function readEvidence(cwd, config, snapshot) {
+  if (!config) return { state: "missing", coverage: null };
   config = validationConfig(config);
   const s = snapshot ?? (await gitSnapshot(cwd, undefined, excluded(config)));
-  const run = await jsonRead(recordPath(home, cwd));
   let parsed;
   try {
     parsed = await readReport(cwd, config);
   } catch (e) {
-    return {
-      state: run?.state === "running" ? "running" : e.code === "ENOENT" ? "missing" : "error",
-      detail: e.message,
-      baseline: null,
-      coverage: null,
-      run,
-    };
+    return { state: e.code === "ENOENT" ? "missing" : "error", detail: e.message, coverage: null };
   }
   const coverage = coverageFor(
     parsed.report,
@@ -167,135 +141,5 @@ export async function readEvidence(cwd, config, home, snapshot) {
       s.files.filter((f) => !f.binary && f.kind !== "deleted").map((f) => [f.path, f.lines]),
     ),
   );
-  const provenance =
-    run?.report === config.report &&
-    run?.reportDigest === parsed.digest &&
-    run?.regenerated === true;
-  const current =
-    provenance &&
-    run.state === "completed" &&
-    run.exitCode === 0 &&
-    run.startFingerprint === s.fingerprint &&
-    run.endFingerprint === s.fingerprint;
-  let baseline = null;
-  if (config.baseline && s.base === config.baseline.revision) {
-    try {
-      const before = await readReport(cwd, config.baseline);
-      baseline = coverageFor(
-        before.report,
-        Object.fromEntries(s.files.map((f) => [f.old ?? f.path, []])),
-      ).files.map((f) => ({ path: f.path, percent: f.filePercent }));
-    } catch {
-      baseline = null;
-    }
-  }
-  return {
-    state:
-      run?.state === "running"
-        ? "running"
-        : run?.state === "failed" || (run?.state === "completed" && run.exitCode !== 0)
-          ? "failed"
-          : current
-            ? coverage.missing.length
-              ? "partial"
-              : "current"
-            : provenance
-              ? "stale"
-              : "unverified",
-    detail: current ? null : "El informe no acredita el código actual",
-    coverage,
-    baseline,
-    run,
-    ...(provenance ? {} : await external(cwd, s.files, parsed.mtime)),
-  };
-}
-export async function runValidation(cwd, raw, home, token) {
-  const config = validationConfig(raw);
-  if (!config.command) throw Error("No coverage command configured");
-  const path = recordPath(home, cwd);
-  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  let lock, claim;
-  try {
-    if (token) {
-      // A terminal script can itself be opened twice; consume its lease exclusively.
-      claim = await open(`${path}.claim`, "wx", 0o600);
-      lock = await open(`${path}.lock`, "r+");
-      const lease = JSON.parse(await lock.readFile("utf8"));
-      if (lease.token !== token || lease.state !== "launching") {
-        await lock.close();
-        lock = null;
-        throw Error("Invalid validation launch token");
-      }
-      await lock.truncate(0);
-    } else lock = await open(`${path}.lock`, "wx", 0o600);
-  } catch (e) {
-    if (lock) await lock.close();
-    if (claim) {
-      await claim.close();
-      await unlink(`${path}.claim`);
-    }
-    if (e.code === "EEXIST")
-      throw Error(
-        "Validation already running; inspect the recorded process before clearing its lock",
-      );
-    throw e;
-  }
-  const startedAt = Date.now();
-  let record = {
-    state: "running",
-    startedAt,
-    pid: process.pid,
-    command: config.command,
-    report: config.report,
-    startFingerprint: null,
-    endFingerprint: null,
-    exitCode: null,
-    reportDigest: null,
-    regenerated: false,
-    endedAt: null,
-  };
-  try {
-    await lock.write(
-      JSON.stringify({ pid: process.pid, cwd, startedAt, state: "running" }),
-      0,
-      "utf8",
-    );
-    record.startFingerprint = await fingerprint(cwd, excluded(config));
-    const before = await readReport(cwd, config).catch(() => null);
-    await atomic(path, record);
-    console.error(`Coverage: ${config.command.join(" ")}\nDirectory: ${cwd}`);
-    const exitCode = await new Promise((resolve, reject) => {
-      const child = spawn(config.command[0], config.command.slice(1), {
-        cwd,
-        stdio: "inherit",
-        shell: false,
-      });
-      child.on("error", reject);
-      child.on("exit", (code, signal) => resolve(code ?? (signal ? 128 : 1)));
-    });
-    record = {
-      ...record,
-      exitCode,
-      endFingerprint: await fingerprint(cwd, excluded(config)),
-      state: "completed",
-      endedAt: Date.now(),
-    };
-    const report = await readReport(cwd, config).catch(() => null);
-    if (report) {
-      record.reportDigest = report.digest;
-      record.regenerated = report.mtime >= startedAt && (!before || before.mtime !== report.mtime);
-    }
-    await atomic(path, record);
-    return record;
-  } catch (e) {
-    await atomic(path, { ...record, state: "failed", error: e.message, endedAt: Date.now() });
-    throw e;
-  } finally {
-    await lock.close();
-    await unlink(`${path}.lock`);
-    if (claim) {
-      await claim.close();
-      await unlink(`${path}.claim`);
-    }
-  }
+  return { state: (await changedAfter(cwd, s.files, parsed.mtime)) ? "stale" : "read", coverage };
 }

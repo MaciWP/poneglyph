@@ -1,16 +1,23 @@
 import type { EngineInterface, Register } from "claude-code";
 import {
   addSample,
+  asWork,
   bar,
   cacheLeft,
+  effectiveContext,
   FIVE_HOUR,
+  fixedParts,
+  framed,
   fullAt,
   imageNumbers,
   layout,
+  PROPOSE_AT,
   shouldPropose,
   usageFile,
+  type Fixed,
   type Limit,
   type Sample,
+  type Work,
 } from "./core.ts";
 import { bmpCells, thumbSize } from "./raster.ts";
 
@@ -31,9 +38,17 @@ type Aos = { origin: string; id: string };
 let model: string | undefined;
 let effort: string | number | undefined;
 let context: number | undefined;
+let contextWindow: number | undefined;
+let compactWindow: number | undefined;
+let contextFixed: Fixed | undefined;
+// The last status-line figures, kept to measure them again when the compaction window changes.
+let lastContext: Ctx = {};
 let limits: Limit[] = [];
 let costUsd: number | undefined;
 let samples: Sample[] = [];
+// The work in hand, read each tick: the workboard mod's summary and the agents running now.
+let work: Work | undefined;
+let agents = 0;
 let lastAnswerAt: number | undefined;
 let dismissedFor: number | undefined;
 let compacting = false;
@@ -105,14 +120,50 @@ async function snapshot($: EngineInterface) {
   const now = await $.clock.now();
   const left = cacheLeft(now, lastAnswerAt, await ttlMs($));
   const five = limits.find((l) => l.kind === FIVE_HOUR);
-  return { now, left, snap: { model, effort, context, limits, costUsd, cacheLeftMs: left, fullAt: fullAt(samples, five, now) } };
+  return { now, left, snap: { model, effort, context, contextWindow, contextFixed, limits, costUsd, cacheLeftMs: left, fullAt: fullAt(samples, five, now), work, agents } };
+}
+
+// The plan and the quality signals are the workboard mod's, asked in process; without that mod
+// `$.workboard` is not there and the bar draws as it always did. The agents are the engine's.
+// An agent still at work: one held on its own background command counts, one idle between
+// turns or ended does not.
+const LIVE = new Set(["pending", "running", "waiting"]);
+async function readWork($: EngineInterface) {
+  try {
+    // @ts-expect-error workboard's noun, typed only where that plugin is a dependency
+    work = asWork(await $.workboard.summary({ now: await $.clock.now() }));
+  } catch {
+    work = undefined;
+  }
+  agents = await $.agent.list().then(
+    (list) => list.filter((a) => LIVE.has(a.status)).length,
+    () => 0,
+  );
 }
 
 const proposing = (left: number | undefined) =>
   !compacting && dismissedFor !== lastAnswerAt && shouldPropose(left, context);
 
 // Redraw only when something the person sees changed: any field of the bar or the proposal.
+// The compaction window (`rawMaxTokens`), read at start, on a model switch and after each answer
+// (`/autocompact` changes it too). The summary breakdown is a local estimate; when it cannot be
+// read the bar falls back to the model's window, never to a window an earlier model had.
+async function readUsage($: EngineInterface) {
+  const u = await $.session.usage({ breakdown: "summary" }).catch(() => $.session.usage());
+  compactWindow = u.context.breakdown?.rawMaxTokens;
+  contextFixed = fixedParts(u.context.breakdown?.categories);
+  return u;
+}
+
+async function refreshWindow($: EngineInterface) {
+  await readUsage($).catch(() => {
+    [compactWindow, contextFixed] = [undefined, undefined];
+  });
+  measureContext(lastContext);
+}
+
 async function tick($: EngineInterface) {
+  await readWork($);
   const { now, left, snap } = await snapshot($);
   const key = JSON.stringify(bar(snap, now)) + (proposing(left) ? "!" : "");
   if (key === shownKey) return;
@@ -120,8 +171,17 @@ async function tick($: EngineInterface) {
   $.ui.invalidate("ui.render");
 }
 
-function measure(e: { context: { percent?: number }; rateLimits: Limit[]; cost?: { usd: number } }) {
-  context = e.context.percent ?? context;
+type Ctx = { tokens?: number; percent?: number; window?: number };
+function measureContext(ctx: Ctx) {
+  lastContext = ctx;
+  const c = effectiveContext(ctx, compactWindow);
+  // Percent and window move together: a reading without one keeps both, so the bar never pairs
+  // a share of one window with the size of another.
+  if (c.percent !== undefined) [context, contextWindow] = [c.percent, c.window ?? contextWindow];
+}
+
+function measure(e: { context: Ctx; rateLimits: Limit[]; cost?: { usd: number } }) {
+  measureContext(e.context);
   costUsd = e.cost?.usd ?? costUsd;
   limits = e.rateLimits.length ? e.rateLimits : limits;
 }
@@ -218,10 +278,12 @@ async function activate($: EngineInterface, terminal: boolean) {
     imagesDir = tmpDir = undefined;
     [shownKey, draftKey, sentKey, missKey] = ["", "", "", ""];
     [thumbs, inAos, misses] = [[], null, 0];
+    [work, agents] = [undefined, 0];
     rasters.clear();
     model = await $.session.model();
     aos = await findAos($);
-    measure(await $.session.usage());
+    [compactWindow, contextFixed, lastContext] = [undefined, undefined, {}];
+    measure(await readUsage($));
   }
   if (!timers) {
     timers = true;
@@ -263,8 +325,10 @@ export const register: Register = (on) => {
 
   on("turn.step", async function* ($, e, next) {
     if (!e.agentId) {
+      const switched = model !== undefined && e.model !== model;
       model = e.model;
       effort = e.effort;
+      if (switched && active) await refreshWindow($);
     }
     return yield* next(e);
   });
@@ -273,6 +337,7 @@ export const register: Register = (on) => {
     const r = await next(e);
     if (e.agentId || !active) return r;
     lastAnswerAt = await $.clock.now();
+    await refreshWindow($);
     await tick($);
     return r;
   });
@@ -281,7 +346,11 @@ export const register: Register = (on) => {
     const theirs = await next(e);
     if (!active || e.props.hasSurvey) return theirs;
     const { now, left, snap } = await snapshot($);
-    const runs = layout(bar(snap, now), e.props.bodyColumns);
+    const segs = bar(snap, now);
+    // Box-drawing needs a cell grid: elsewhere the bar stays one row.
+    const frame = e.surface === "terminal" ? framed(segs, e.props.bodyColumns) : undefined;
+    const rows = frame ?? [layout(segs, e.props.bodyColumns)];
+    const runs = rows.flat();
     const propose = proposing(left);
     const shown = e.surface === "terminal" ? thumbs : [];
     if (!runs.length && !propose && !shown.length) return theirs;
@@ -290,20 +359,23 @@ export const register: Register = (on) => {
     const Raster = "Raster" in ui ? ui.Raster : undefined;
     const ours = [];
     if (runs.length)
-      ours.push(
-        Text({
-          wrap: "truncate-end",
-          children: runs.map((r) =>
-            r.style === "pill"
-              ? Text({ backgroundColor: "suggestion", color: "inverseText", weight: "semibold", children: [r.text] })
-              : r.style === "label"
-                ? Text({ color: "inactive", children: [r.text] })
-                : r.style === "gauge" || r.style === "track"
-                  ? Text({ color: r.tone, backgroundColor: "subtle", children: [r.text] })
-                  : Text({ color: r.tone, weight: r.style === "value" ? "semibold" : "regular", dimColor: r.style === "dim", children: [r.text] }),
-          ),
-        }),
-      );
+      for (const row of rows)
+        ours.push(
+          Text({
+            wrap: "truncate-end",
+            children: row.map((r) =>
+              r.style === "pill"
+                ? Text({ backgroundColor: "suggestion", color: "inverseText", weight: "semibold", children: [r.text] })
+                : r.style === "border"
+                  ? Text({ color: "suggestion", children: [r.text] })
+                  : r.style === "label"
+                    ? Text({ color: "inactive", children: [r.text] })
+                    : r.style === "gauge" || r.style === "track"
+                      ? Text({ color: r.tone ?? "inactive", backgroundColor: "subtle", children: [r.text] })
+                      : Text({ color: r.tone, weight: r.style === "value" ? "semibold" : "regular", dimColor: r.style === "dim", children: [r.text] }),
+            ),
+          }),
+        );
     if (shown.length && inAos?.length) {
       ours.push(
         Text({
@@ -344,7 +416,7 @@ export const register: Register = (on) => {
       );
     }
     if (propose) {
-      const why = (context ?? 0) >= 80 ? `Contexto al ${Math.round(context ?? 0)} %` : "Caché a punto de enfriarse";
+      const why = (context ?? 0) >= PROPOSE_AT ? `Contexto al ${Math.round(context ?? 0)} %` : "Caché a punto de enfriarse";
       ours.push(
         Box({
           flexDirection: "row",

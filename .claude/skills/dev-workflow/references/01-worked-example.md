@@ -63,5 +63,6 @@ stage. Only the prose shrinks. Drop a row that would only hold filler.
 | REVIEW | Suite green; impact sweep: `report.ts` `Date` fields broke A1 → loop-back to PLAN (ISO conversion), rebuilt, green; residual risk none |
 | LEARN | Report data is not plain-serializable: `Date` → ISO in `report.ts` |
 
-High-blast-radius tasks (new module, schema, auth, money, migrations, deletion)
-keep the full stages above and wait for approval after PLAN.
+High-blast-radius tasks (new module, schema, auth, money, migrations, deletion, a new
+file or exchange format, a new permission or guard) keep the full stages above and
+wait for approval after PLAN.

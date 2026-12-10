@@ -488,7 +488,7 @@ describe("judgePrCreate", () => {
     pr(ev(prompt("x")), HEAD, "cd ../other-repo && gh pr create --draft");
     expect(seen.at(-1)).toEqual([resolve("/r", "../other-repo"), "rev-parse", "HEAD"]);
     pr(ev(prompt("x")), HEAD, "gh -R o/r pr create --head feat/x");
-    expect(seen.at(-1)).toEqual(["/r", "rev-parse", "--verify", "feat/x^{commit}"]);
+    expect(seen.at(-1)).toEqual([resolve("/r"), "rev-parse", "--verify", "feat/x^{commit}"]);
   });
   it("reads PR commands as remote-git does: options before pr, `pr new`; never a quoted mention", () => {
     expect(pr(ev(prompt("x")), HEAD, "gh -R o/r pr create").out).toContain("no `feature` review");

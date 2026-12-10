@@ -645,3 +645,83 @@ test("notifications: a failed task, the finished plan, a question, a plan to app
   await w.clock.settle();
   expect(w.toasts).toContain("Esperando tu respuesta");
 });
+
+test(
+  "$.workboard.plan exposes tasks, detects disjoint non-empty plan switches and completions, and follows session id",
+  {
+    plugins: [
+      {
+        name: "handoff",
+        register(on) {
+          on("command.run", { command: "probe-plan" }, async ($, e) => {
+            const plan = await $.workboard.plan(e.args ? { sessionId: e.args } : undefined);
+            return { text: JSON.stringify(plan) };
+          });
+        },
+      },
+    ],
+  },
+  async ($, on) => {
+    const w = world(on);
+    await $.session.start(start);
+    await w.clock.settle();
+    const readPlan = async (args = "") => JSON.parse(String((await $.command.run({ command: "probe-plan", args } as never)).text));
+    const call = (update: object) => $.tool.call({ tool: TOOL, update } as never);
+
+    // First plan: planSwitchSeq stays 0.
+    await call({
+      replace: true,
+      ticket: "ABC-1",
+      tasks: [
+        { id: "a1", title: "Auth backend", state: "running" },
+        { id: "a2", title: "Auth tests", state: "pending" },
+      ],
+    });
+    expect(await readPlan("s1")).toMatchObject({
+      sessionId: "s1",
+      ticket: "ABC-1",
+      planSwitchSeq: 0,
+      planCompletedSeq: 0,
+      open: 2,
+      total: 2,
+    });
+
+    // Same-ID replace refresh: planSwitchSeq stays 0.
+    await call({
+      replace: true,
+      tasks: [
+        { id: "a1", title: "Auth backend", state: "completed" },
+        { id: "a2", title: "Auth tests", state: "completed" },
+      ],
+    });
+    expect(await readPlan("s1")).toMatchObject({ planSwitchSeq: 0, planCompletedSeq: 1, open: 0, total: 2 });
+
+    // Switch to a completely different non-empty plan: planSwitchSeq increments to 1.
+    await call({
+      replace: true,
+      tasks: [{ id: "b1", title: "Billing invoice export", state: "running" }],
+    });
+    expect(await readPlan("s1")).toMatchObject({
+      planSwitchSeq: 1,
+      planCompletedSeq: 1,
+      open: 1,
+      total: 1,
+      tasks: [{ id: "b1", title: "Billing invoice export", state: "running", dependsOn: [] }],
+    });
+
+    // Emptying the board (`replace: true, tasks: []`) is NOT a plan switch.
+    await call({ replace: true, tasks: [] });
+    expect(await readPlan("s1")).toMatchObject({ planSwitchSeq: 1, open: 0, total: 0, tasks: [] });
+
+    // Querying with a new session id right after /clear returns an empty plan.
+    expect(await readPlan("s2")).toMatchObject({
+      sessionId: "s2",
+      ticket: null,
+      tasks: [],
+      planSwitchSeq: 0,
+      planCompletedSeq: 0,
+      open: 0,
+      total: 0,
+    });
+  },
+);

@@ -16,9 +16,40 @@ export type WorkboardSummary = {
   isGithubDown?: boolean;
 };
 
+export type WorkboardTask = {
+  id: string;
+  title: string;
+  state: "pending" | "running" | "blocked" | "completed" | "failed";
+  dependsOn?: string[];
+  parent?: string;
+};
+
+export type WorkboardCheck = {
+  title: string;
+  state: string;
+  tool?: string;
+  at: number;
+};
+
+export type WorkboardPlan = {
+  sessionId: string;
+  ticket: string | null;
+  tasks: WorkboardTask[];
+  checks: WorkboardCheck[];
+  failure: { text: string; at: number } | null;
+  /** Increments when `replace: true` switches a non-empty plan to a disjoint non-empty plan. */
+  planSwitchSeq: number;
+  /** Increments when a non-empty plan transitions to all tasks completed. */
+  planCompletedSeq: number;
+  open: number;
+  total: number;
+};
+
 export type Workboard = {
   /** This session's summary at `now` (`$.clock.now()`). Empty before a board exists. */
   summary: (input: { now: number }) => Promise<WorkboardSummary>;
+  /** Full plan snapshot and transition counters. Pass `sessionId` to avoid stale state after `/clear`. */
+  plan: (input?: { sessionId?: string }) => Promise<WorkboardPlan>;
 };
 
 declare module "claude-code" {

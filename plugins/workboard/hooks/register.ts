@@ -1,4 +1,4 @@
-import type { Workboard, WorkboardPlan } from "../types/index.d.ts";
+import type { Workboard, WorkboardPlan, WorkboardRestoreInput, WorkboardRestoreResult } from "../types/index.d.ts";
 import type { EngineInterface, Register } from "claude-code";
 import {
   bridgeSession,
@@ -37,6 +37,7 @@ type Snapshot = {
 let state = initialState("pending", "");
 let planSwitchSeq = 0;
 let planCompletedSeq = 0;
+let pendingRestoreSave = false;
 let active = false,
   refreshing = false;
 // A snapshot costs seconds of CPU and every session ran one each 15 s, idle ones too: between
@@ -318,9 +319,17 @@ async function activate($: EngineInterface, cwd: string) {
     void tick($);
   });
 }
+async function flushPendingRestore($: EngineInterface) {
+  if (!pendingRestoreSave) return;
+  pendingRestoreSave = false;
+  await save($).catch(() => {});
+  if (active) void refresh($);
+}
+
 // The host's agent list and session id cost nothing to read: an agent started between turns
 // and a resume or a /clear are followed at once.
 async function tick($: EngineInterface) {
+  await flushPendingRestore($);
   if (
     state.working ||
     (await $.agent.list()).some((a) => a.status === "running") ||
@@ -366,13 +375,37 @@ function planOf(requestedSessionId?: string): WorkboardPlan {
   };
 }
 
+function restorePlan(input: WorkboardRestoreInput): WorkboardRestoreResult {
+  const id = typeof input?.sessionId === "string" ? input.sessionId.trim() : "";
+  if (!id) return { restored: false, count: 0, reason: "missing sessionId" };
+  if (!Array.isArray(input.tasks) || input.tasks.length === 0) {
+    return { restored: false, count: 0, reason: "empty tasks" };
+  }
+  try {
+    const base = initialState(id, state.cwd);
+    const next = publish(base, {
+      replace: true,
+      ...(input.ticket !== undefined ? { ticket: input.ticket } : {}),
+      tasks: input.tasks,
+    });
+    state = { ...next, changedAt: Date.now() };
+    planSwitchSeq = 0;
+    planCompletedSeq = 0;
+    pendingRestoreSave = true;
+    return { restored: true, count: state.tasks.length };
+  } catch (err) {
+    return { restored: false, count: 0, reason: clean(err, 200) };
+  }
+}
+
 export const register: Register = (on) => {
-  // What the hud's row and handoff read: `$.workboard.summary({ now })` and `$.workboard.plan()`.
+  // What the hud's row and handoff read: `$.workboard.summary({ now })`, `$.workboard.plan()`, and `$.workboard.restore(...)`.
   on("engine.create", async (_, e, next) => ({
     ...(await next(e)),
     workboard: {
       summary: async ({ now }: { now: number }) => workSummary(state, snapshot?.repos ?? [], now),
       plan: async (input?: { sessionId?: string }) => planOf(input?.sessionId),
+      restore: async (input: WorkboardRestoreInput) => restorePlan(input),
     } satisfies Workboard,
   }));
   on("session.start", async ($, e, next) => {
@@ -423,6 +456,7 @@ export const register: Register = (on) => {
     isDeferred: false,
   }));
   on("prompt.submit", async ($, e, next) => {
+    await flushPendingRestore($);
     if (!active) return next(e);
     return next({
       ...e,
@@ -433,6 +467,7 @@ export const register: Register = (on) => {
     });
   });
   on("turn.start", async ($, e, next) => {
+    await flushPendingRestore($);
     if (active) state.working = true;
     return next(e);
   });

@@ -725,3 +725,74 @@ test(
     });
   },
 );
+
+test(
+  "$.workboard.restore repopulates tasks into a new session without bumping planSwitchSeq, persists on next prompt, and rejects invalid payloads",
+  {
+    plugins: [
+      {
+        name: "handoff",
+        register(on) {
+          on("command.run", { command: "probe-restore" }, async ($, e) => {
+            const payload = JSON.parse(String(e.args || "{}"));
+            const result = await $.workboard.restore(payload);
+            const plan = await $.workboard.plan({ sessionId: payload.sessionId });
+            return { text: JSON.stringify({ result, plan }) };
+          });
+        },
+      },
+    ],
+  },
+  async ($, on) => {
+    const store = new Map<string, unknown>();
+    const w = world(on, undefined, data, {}, store);
+    await $.session.start(start);
+    await w.clock.settle();
+    const runRestore = async (payload: object) =>
+      JSON.parse(String((await $.command.run({ command: "probe-restore", args: JSON.stringify(payload) } as never)).text));
+
+    // Rejects empty tasks and cyclic DAGs.
+    const empty = await runRestore({ sessionId: "s2", tasks: [] });
+    expect(empty.result).toMatchObject({ restored: false, count: 0 });
+    const cyclic = await runRestore({
+      sessionId: "s2",
+      tasks: [
+        { id: "a", title: "A", state: "pending", dependsOn: ["b"] },
+        { id: "b", title: "B", state: "pending", dependsOn: ["a"] },
+      ],
+    });
+    expect(cyclic.result.restored).toBe(false);
+
+    // Simulates /clear to s2 followed by mechanical restore before tick runs.
+    w.resume("s2");
+    const ok = await runRestore({
+      sessionId: "s2",
+      ticket: "PROJ-9",
+      tasks: [
+        { id: "t1", title: "Migrate API", state: "completed" },
+        { id: "t2", title: "Add integration test", state: "running", dependsOn: ["t1"] },
+      ],
+    });
+    expect(ok.result).toEqual({ restored: true, count: 2 });
+    expect(ok.plan).toMatchObject({
+      sessionId: "s2",
+      ticket: "PROJ-9",
+      planSwitchSeq: 0,
+      planCompletedSeq: 0,
+      open: 1,
+      total: 2,
+    });
+
+    // Submitting the resume prompt flushes persistence to $.store without wiping tasks via adopt().
+    await $.prompt.submit({ text: "Session resumed", origin: { kind: "composer" } } as never);
+    await w.clock.settle();
+    expect(store.get("session:s2")).toMatchObject({
+      sessionId: "s2",
+      ticket: "PROJ-9",
+      tasks: [
+        { id: "t1", title: "Migrate API", state: "completed", dependsOn: [] },
+        { id: "t2", title: "Add integration test", state: "running", dependsOn: ["t1"] },
+      ],
+    });
+  },
+);

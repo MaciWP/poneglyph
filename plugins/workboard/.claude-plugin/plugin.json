@@ -1,6 +1,6 @@
 {
   "name": "workboard",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "The work plan drawn in the chat, and the plan and quality signals (CI, coverage, local checks) the hud bar reads. Agentic OS is optional.",
   "author": { "name": "Oriol Macias" },
   "types": "./types/index.d.ts"

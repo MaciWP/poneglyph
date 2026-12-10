@@ -45,11 +45,25 @@ export type WorkboardPlan = {
   total: number;
 };
 
+export type WorkboardRestoreInput = {
+  sessionId: string;
+  ticket?: string | null;
+  tasks: WorkboardTask[];
+};
+
+export type WorkboardRestoreResult = {
+  restored: boolean;
+  count: number;
+  reason?: string;
+};
+
 export type Workboard = {
   /** This session's summary at `now` (`$.clock.now()`). Empty before a board exists. */
   summary: (input: { now: number }) => Promise<WorkboardSummary>;
   /** Full plan snapshot and transition counters. Pass `sessionId` to avoid stale state after `/clear`. */
   plan: (input?: { sessionId?: string }) => Promise<WorkboardPlan>;
+  /** Restores a non-empty plan into a new session (e.g. right after `/clear`) without bumping `planSwitchSeq`. */
+  restore: (input: WorkboardRestoreInput) => Promise<WorkboardRestoreResult>;
 };
 
 declare module "claude-code" {

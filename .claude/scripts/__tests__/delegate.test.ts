@@ -132,6 +132,12 @@ describe("delegate role parser & validator", () => {
     expect(listRoles(proj, core)).toHaveLength(1);
     expect(listRoles(proj, core)[0].description).toBe("Project custom explorer.");
   });
+
+  test("all committed starter role profiles in .claude/skills/delegate/roles/ pass validation", () => {
+    const repoRoot = join(import.meta.dir, "..", "..", "..");
+    const roles = listRoles(repoRoot, repoRoot);
+    expect(roles.map((r) => r.name)).toEqual(["code-explorer", "code-writer", "doc-reader"]);
+  });
 });
 
 describe("buildLaunchSpec guardrails & host argv builders", () => {

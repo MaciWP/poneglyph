@@ -3,22 +3,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { CHEAP_TIER, EXPENSIVE_MODEL_RE } from "../../hooks/lib/headless-models";
 import { check } from "../check-config";
+import { buildLaunchSpec, resolveRoleProfile } from "../lib/delegate-roles";
 import { frontmatter } from "../lib/skill-metadata";
 
 const REPO = join(import.meta.dir, "..", "..", "..");
 
-// Resolves the canonical path once Plan 049's delegate skill merges, and the
-// staging path on the independent researcher branch before that git mv.
 function resolveRolePath(): string {
-  const candidates = [
-    join(REPO, ".claude", "skills", "delegate", "roles", "web-researcher.md"),
-    join(REPO, ".claude", "roles", "web-researcher.md"),
-  ];
-  const found = candidates.find(existsSync);
-  if (!found) {
-    throw new Error(`web-researcher role not found in: ${candidates.join(", ")}`);
+  const canonical = join(REPO, ".claude", "skills", "delegate", "roles", "web-researcher.md");
+  if (!existsSync(canonical)) {
+    throw new Error(`web-researcher role not found at canonical path: ${canonical}`);
   }
-  return found;
+  return canonical;
 }
 
 const FORBIDDEN_TOOLS = [
@@ -163,5 +158,22 @@ describe("deep-research integration with web-researcher", () => {
         (f.path.includes("web-researcher") || f.path.includes("deep-research")),
     );
     expect(relevantErrors).toEqual([]);
+  });
+
+  it("loads through delegate-roles and builds a restricted, schema-constrained Claude command", () => {
+    const profile = resolveRoleProfile("web-researcher", REPO, REPO);
+    const spec = buildLaunchSpec({
+      role: profile,
+      task: "Verify Bun test runner flags",
+      cwd: REPO,
+      workDir: "/tmp/empty",
+      briefPath: "/tmp/brief.md",
+      activeHost: "claude",
+    });
+    expect(spec.argv).toContain("--restricted");
+    expect(spec.argv).toContain("--strict-mcp-config");
+    expect(spec.argv).toContain("--json-schema");
+    expect(spec.tools).toEqual(["WebSearch", "WebFetch"]);
+    expect(profile.trust).toBe("untrusted-web");
   });
 });

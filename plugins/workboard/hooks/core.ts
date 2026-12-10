@@ -176,6 +176,37 @@ export function publish(state: State, raw: unknown): State {
     throw Error("Decisions were removed: ask the user with AskUserQuestion");
   return next;
 }
+const allDone = (tasks: Task[]) => tasks.length > 0 && tasks.every((t) => t.state === "completed");
+/** True when a non-empty plan transitions from incomplete to every task completed. */
+export const isPlanCompleted = (previous: Task[], next: Task[]) => allDone(next) && !allDone(previous);
+
+const titleTokens = (tasks: Task[]): Set<string> => {
+  const roots = tasks.filter((t) => t.parent === undefined);
+  const source = roots.length ? roots : tasks;
+  const out = new Set<string>();
+  for (const t of source) {
+    const folded = t.title.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+    for (const tok of folded.split(/[^\p{L}\p{N}]+/u)) if (tok.length >= 2) out.add(tok);
+  }
+  return out;
+};
+
+/** True when `replace: true` switches an existing non-empty plan to a genuinely different
+ *  non-empty plan (zero task-id overlap and low top-level title token overlap). An empty `next`
+ *  list means the board was emptied ("vaciado", core.ts:270), never a plan switch. */
+export function isPlanSwitch(previous: Task[], next: Task[], replace: boolean): boolean {
+  if (!replace || previous.length === 0 || next.length === 0) return false;
+  const prevIds = new Set(previous.map((t) => t.id));
+  if (next.some((t) => prevIds.has(t.id))) return false;
+  const a = titleTokens(previous);
+  const b = titleTokens(next);
+  const union = new Set([...a, ...b]);
+  if (union.size === 0) return false;
+  let shared = 0;
+  for (const tok of a) if (b.has(tok)) shared++;
+  return shared / union.size < 0.25;
+}
+
 // What a plan update tells someone away from the terminal: a task failed or got blocked, or the
 // whole plan finished. Only changes count, so resending a state raises nothing.
 export function planAlerts(previous: Task[], next: Task[]): string[] {
@@ -185,8 +216,7 @@ export function planAlerts(previous: Task[], next: Task[]): string[] {
     if (previous.find((p) => p.id === t.id)?.state === t.state) continue;
     alerts.push(`Tarea ${t.state === "failed" ? "fallida" : "bloqueada"}: ${t.title}`);
   }
-  const done = (tasks: Task[]) => tasks.length > 0 && tasks.every((t) => t.state === "completed");
-  if (done(next) && !done(previous))
+  if (isPlanCompleted(previous, next))
     alerts.push(`Plan completado: ${next.length} ${next.length === 1 ? "tarea" : "tareas"}`);
   return alerts;
 }

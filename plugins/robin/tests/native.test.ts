@@ -186,3 +186,60 @@ test("a new session id after /clear restarts the streak from that session's log"
   expect(w.rows[1]).toStartWith("/home/me/.cache/poneglyph/robin/s2.jsonl ");
   expect(JSON.parse(w.rows[1]!.split(" ").slice(1).join(" "))).toMatchObject({ session: "s2", streak: 2 });
 });
+
+test(
+  "$.robin.status exposes canary and language verdict, follows session id, and suppresses /compact when handoff is loaded",
+  {
+    plugins: [
+      {
+        name: "handoff",
+        register(on) {
+          on("command.run", { command: "probe-robin" }, async ($, e) => {
+            // @ts-expect-error robin's noun, spelled literally as the engine requires
+            const status = await $.robin.status(e.args ? { sessionId: e.args } : undefined);
+            return { text: JSON.stringify(status) };
+          });
+        },
+      },
+    ],
+  },
+  async ($, on) => {
+    const w = world(on);
+    const readStatus = async (args = "") => JSON.parse(String((await $.command.run({ command: "probe-robin", args } as never)).text));
+    await prompt($);
+    await $.turn.complete(turn(ES, "t1"));
+    expect(await readStatus("s1")).toMatchObject({
+      sessionId: "s1",
+      streak: 1,
+      lost: false,
+      lastVerdict: "miss",
+      lastLang: "es",
+      lastTurnId: "t1",
+    });
+    await prompt($);
+    await $.turn.complete(turn(EN, "t2"));
+    expect(await readStatus("s1")).toMatchObject({
+      sessionId: "s1",
+      streak: 2,
+      lost: true,
+      lastVerdict: "miss",
+      lastLang: "en",
+      lastTurnId: "t2",
+    });
+    // With handoff loaded, Robin suppresses `/compact` advice in both the chat box and the next prompt.
+    const chat = await $.ui.mount(message(EN));
+    expect(await chat.find({ text: "handoff reiniciará la sesión" })).toBeDefined();
+    await prompt($);
+    expect(w.context.at(-1)!.join(" ")).toContain("handoff mod will reset");
+    expect(w.context.at(-1)!.join(" ")).not.toContain("/compact");
+    // Right after /clear, before Robin sees a turn in s2, passing the new session id yields zeroed state.
+    expect(await readStatus("s2")).toMatchObject({
+      sessionId: "s2",
+      streak: 0,
+      lost: false,
+      lastVerdict: null,
+      lastLang: null,
+      lastTurnId: null,
+    });
+  },
+);

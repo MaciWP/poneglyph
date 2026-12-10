@@ -1,3 +1,4 @@
+import type { Robin, RobinStatus } from "../types/index.d.ts";
 import type { EngineInterface, Register, RenderElement } from "claude-code";
 import { boxOf, check, contextLine, extractRobin, remember, streakFromLog, turnOf, type Check, type Turn } from "./core.ts";
 
@@ -10,10 +11,42 @@ const TONE = { ok: "success", wait: "inactive", bad: "error" } as const;
 let session = "";
 let streak = 0;
 let last: Check | null = null;
+let lastTurnId: string | null = null;
+let updatedAt = 0;
+let handoffLoaded = false;
 let turns: Turn[] = [];
 let waiting = false;
 let notified = false;
 let working = false;
+
+function statusOf(requestedSessionId?: string): RobinStatus {
+  if (requestedSessionId && requestedSessionId !== session) {
+    return {
+      sessionId: requestedSessionId,
+      streak: 0,
+      lost: false,
+      lastVerdict: null,
+      lastLang: null,
+      lastWords: 0,
+      lastEn: 0,
+      lastEs: 0,
+      lastTurnId: null,
+      updatedAt: 0,
+    };
+  }
+  return {
+    sessionId: session,
+    streak,
+    lost: last?.lost ?? false,
+    lastVerdict: last?.verdict ?? null,
+    lastLang: last?.lang ?? null,
+    lastWords: last?.words ?? 0,
+    lastEn: last?.en ?? 0,
+    lastEs: last?.es ?? 0,
+    lastTurnId,
+    updatedAt,
+  };
+}
 
 async function logFile($: EngineInterface, id: string): Promise<string | null> {
   const home = await $.env.get("HOME");
@@ -38,12 +71,22 @@ async function follow($: EngineInterface) {
   if (id === session) return;
   session = id;
   last = null;
+  lastTurnId = null;
+  updatedAt = 0;
   const file = await logFile($, id);
   const text = file && (await $.fs.exists(file).catch(() => false)) ? await $.fs.read(file).catch(() => "") : "";
   streak = streakFromLog(String(text ?? ""));
 }
 
 export const register: Register = (on) => {
+  on("engine.create", async (_, e, next) => {
+    handoffLoaded = e.plugins.some((p) => p === "handoff" || p.startsWith("handoff@"));
+    return {
+      ...(await next(e)),
+      robin: { status: async (input?: { sessionId?: string }) => statusOf(input?.sessionId) } satisfies Robin,
+    };
+  });
+
   // The line Claude reads after a failed turn; nothing on any other prompt.
   on("prompt.submit", async ($, e, next) => {
     // A notification opens the next turn, or joins the running one.
@@ -51,7 +94,7 @@ export const register: Register = (on) => {
       if (working) waiting = true;
       else notified = true;
     }
-    const line = last ? contextLine(last) : null;
+    const line = last ? contextLine(last, handoffLoaded) : null;
     if (!line) return next(e);
     last = null;
     return next({ ...e, context: [...(e.context ?? []), line] });
@@ -85,12 +128,15 @@ export const register: Register = (on) => {
     try {
       await follow($);
       const c = check(e.answer, { streak, waiting, answered: e.reason === "answer" });
+      const now = await $.clock.now();
       streak = c.streak;
       last = c;
+      lastTurnId = e.turnId;
+      updatedAt = now;
       turns = remember(turns, e.answer, c);
       const file = await logFile($, session);
       if (file)
-        await append($, file, JSON.stringify({ at: new Date(await $.clock.now()).toISOString(), session, turnId: e.turnId, verdict: c.verdict, lang: c.lang, es: c.es, en: c.en, words: c.words, streak: c.streak, lost: c.lost, fail: c.fail }));
+        await append($, file, JSON.stringify({ at: new Date(now).toISOString(), session, turnId: e.turnId, verdict: c.verdict, lang: c.lang, es: c.es, en: c.en, words: c.words, streak: c.streak, lost: c.lost, fail: c.fail }));
       $.ui.invalidate("ui.render");
     } catch {
       // A failed check leaves the answer as the engine drew it.
@@ -105,7 +151,7 @@ export const register: Register = (on) => {
     const p = e.props;
     if (p.isSummary || !e.viewport) return next(e);
     const turn = turnOf(turns, p.text);
-    const box = turn && boxOf(turn.check);
+    const box = turn && boxOf(turn.check, handoffLoaded);
     if (!turn || !box) return next(e);
     const found = extractRobin(p.text);
     const moved = found && found.text === turn.check.robin;

@@ -47,6 +47,9 @@ test("contextLine speaks only after a failure and names each cause", () => {
   expect(contextLine(check(ES, fresh))).toContain("did not end with a `ROBIN:` line");
   expect(contextLine(check(ok(EN), fresh))).toContain("in English");
   expect(contextLine(check(ES, { ...fresh, streak: 1 }))).toContain("/compact");
+  const withHandoff = contextLine(check(ES, { ...fresh, streak: 1 }), true);
+  expect(withHandoff).toContain("handoff mod will reset");
+  expect(withHandoff).not.toContain("/compact");
 });
 
 test("boxOf: green with the summary, grey while waiting, red with the reason", () => {
@@ -56,6 +59,9 @@ test("boxOf: green with the summary, grey while waiting, red with the reason", (
   const lost = boxOf(check(ES, { ...fresh, streak: 1 }))!;
   expect(lost.tone).toBe("bad");
   expect(lost.lines.join(" ")).toContain("conviene /compact");
+  const lostHandoff = boxOf(check(ES, { ...fresh, streak: 1 }), true)!;
+  expect(lostHandoff.lines.join(" ")).toContain("handoff reiniciará");
+  expect(lostHandoff.lines.join(" ")).not.toContain("/compact");
   expect(boxOf(check(ok(EN), fresh))).toMatchObject({ tone: "bad", title: "ROBIN ✗ idioma" });
 });
 

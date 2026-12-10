@@ -1,8 +1,9 @@
 // Role profile schema, parser, validator, guardrails, host argv builders, and stream parsers
 // for `.claude/scripts/delegate.ts` (Plan 049: Option D separate-terminal/process delegation).
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { EXPENSIVE_MODEL_RE } from "../../hooks/lib/headless-models";
+import { CONTEXT_POLICY } from "./host-config";
 import { frontmatter } from "./skill-metadata";
 
 export type DelegateHarness = "claude" | "agy" | "codex" | "grok" | "freehand";
@@ -26,6 +27,8 @@ export interface RoleProfile {
   maxBudgetUsd: number;
   timeoutSec: number;
   transport: DelegateTransport;
+  outputSchemaPath?: string;
+  trust?: string;
   hostOverrides: Partial<Record<DelegateHarness, string>>;
   body: string;
   sourcePath: string;
@@ -188,6 +191,22 @@ export function parseRoleProfile(text: string, sourcePath: string): RoleProfile 
     }
   }
 
+  let outputSchemaPath: string | undefined;
+  if (fields.outputSchema !== undefined) {
+    if (typeof fields.outputSchema !== "string" || !fields.outputSchema.trim() || isAbsolute(fields.outputSchema) || fields.outputSchema.split(/[\\/]/).includes("..")) {
+      throw new Error(`Role "${name}": outputSchema must be a relative filename inside the role directory.`);
+    }
+    outputSchemaPath = join(dirname(sourcePath), fields.outputSchema.trim());
+  }
+
+  let trust: string | undefined;
+  if (fields.trust !== undefined) {
+    if (typeof fields.trust !== "string" || !fields.trust.trim()) {
+      throw new Error(`Role "${name}": trust must be a non-empty string.`);
+    }
+    trust = fields.trust.trim();
+  }
+
   if (!body.trim()) throw new Error(`Role "${name}": system prompt body must not be empty.`);
 
   return {
@@ -204,29 +223,37 @@ export function parseRoleProfile(text: string, sourcePath: string): RoleProfile 
     maxBudgetUsd,
     timeoutSec,
     transport: transport as DelegateTransport,
+    ...(outputSchemaPath ? { outputSchemaPath } : {}),
+    ...(trust ? { trust } : {}),
     hostOverrides,
     body: body.trim(),
     sourcePath,
   };
 }
 
-/** Resolve role profile: project `<cwd>/.claude/roles/<role>.md` first, then core `<coreRoot>/.claude/skills/delegate/roles/<role>.md`. */
+/** Resolve role profile: project `<cwd>/.claude/roles/<role>.md` first, then core `<coreRoot>/.claude/skills/delegate/roles/<role>.md`, then `<coreRoot>/.claude/roles/<role>.md`. */
 export function resolveRoleProfile(roleName: string, cwd: string, coreRoot: string): RoleProfile {
   if (!KEBAB_RE.test(roleName)) throw new Error(`Invalid role name "${roleName}": use kebab-case.`);
   const candidates = [
     join(cwd, ".claude", "roles", `${roleName}.md`),
     join(coreRoot, ".claude", "skills", "delegate", "roles", `${roleName}.md`),
+    join(coreRoot, ".claude", "roles", `${roleName}.md`),
   ];
-  for (const file of candidates) {
+  for (const file of [...new Set(candidates)]) {
     if (existsSync(file)) return parseRoleProfile(readFileSync(file, "utf8"), file);
   }
-  throw new Error(`Unknown role "${roleName}". Looked in:\n- ${candidates.join("\n- ")}`);
+  throw new Error(`Unknown role "${roleName}". Looked in:\n- ${[...new Set(candidates)].join("\n- ")}`);
 }
 
 /** List available roles (project overrides shadow core roles of the same name). */
 export function listRoles(cwd: string, coreRoot: string): RoleProfile[] {
   const byName = new Map<string, RoleProfile>();
-  for (const dir of [join(coreRoot, ".claude", "skills", "delegate", "roles"), join(cwd, ".claude", "roles")]) {
+  const dirs = [
+    join(coreRoot, ".claude", "roles"),
+    join(coreRoot, ".claude", "skills", "delegate", "roles"),
+    join(cwd, ".claude", "roles"),
+  ];
+  for (const dir of [...new Set(dirs)]) {
     if (!existsSync(dir)) continue;
     for (const f of readdirSync(dir).filter((x) => x.endsWith(".md")).sort()) {
       const p = join(dir, f);
@@ -328,7 +355,15 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
     return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, briefText };
   }
 
+  const schemaPath = role.outputSchemaPath && existsSync(role.outputSchemaPath) ? role.outputSchemaPath : undefined;
+  const schemaInline = schemaPath ? JSON.stringify(JSON.parse(readFileSync(schemaPath, "utf8"))) : undefined;
+
   if (harness === "claude") {
+    // Keep Haiku's 120k auto-compaction ceiling active even when --setting-sources "" strips user settings
+    // so a large doc-reader run cannot silently cross Haiku's 100k 5x billing cliff.
+    const leanSettings = !loadSettings && /haiku/i.test(model)
+      ? ["--settings", JSON.stringify({ modelSettings: { "claude-haiku-5-5": { autoCompactWindow: CONTEXT_POLICY.claudeHaikuTokens } } })]
+      : [];
     const argv = [
       "claude", "-p",
       "--model", model,
@@ -337,7 +372,8 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
       "--strict-mcp-config",
       ...(loadSettings
         ? ["--append-system-prompt", role.body]
-        : ["--setting-sources", "", "--system-prompt", role.body]),
+        : ["--setting-sources", "", ...leanSettings, "--system-prompt", role.body]),
+      ...(schemaInline ? ["--json-schema", schemaInline] : []),
       "--permission-mode", role.permissionMode,
       "--max-budget-usd", String(role.maxBudgetUsd),
       "--output-format", "stream-json",
@@ -356,6 +392,7 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
       "--effort", effort,
       "--output-format", "stream-json",
       "--disable-slash-commands",
+      ...(schemaPath ? ["--json-schema", schemaPath] : []),
       `-p=${briefText}`,
     ];
     return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, briefText };
@@ -366,12 +403,20 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
     if (model !== "default" && model !== "baseline") argv.push("-m", model);
     argv.push("-c", `model_reasoning_effort=${effort}`);
     if (role.readOnly) argv.push("-s", "read-only");
+    if (schemaPath) argv.push("--output-schema", schemaPath);
     argv.push("-C", opts.workDir, "-");
     return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, stdin: briefText, briefText };
   }
 
   if (harness === "grok") {
-    const argv = ["grok", "--model", model, "--effort", effort, "--no-subagents", "-p", briefText];
+    const argv = [
+      "grok",
+      "--model", model,
+      "--effort", effort,
+      "--no-subagents",
+      ...(schemaInline ? ["--json-schema", schemaInline] : []),
+      "-p", briefText,
+    ];
     return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, briefText };
   }
 

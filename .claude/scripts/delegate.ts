@@ -41,6 +41,27 @@ export function formatDelegateOutput(header: string, answer: string, resultPath:
   return `${header}\n\n${preview}\n\n[truncated: ${bytes} bytes total — Read ${resultPath} for full output]\n`;
 }
 
+export function parseAosSessionId(stdout: string): string | null {
+  try {
+    const parsed = JSON.parse(stdout) as { id?: unknown; agentId?: unknown; sessionId?: unknown };
+    const id = parsed.id ?? parsed.agentId ?? parsed.sessionId;
+    if (typeof id === "string" && id.trim()) return id.trim();
+  } catch {
+    const m = stdout.match(/\b(?:id|agentId|sessionId)["']?\s*[:=]\s*["']?([a-zA-Z0-9_-]+)/);
+    if (m?.[1]) return m[1];
+  }
+  return null;
+}
+
+export function buildAosCloseCommands(sessionId: string, timeoutSec: number): { wait: string[]; read: string[]; stop: string[]; rm: string[] } {
+  return {
+    wait: ["aos", "wait", sessionId, "--quiet-ms", "3000", "--timeout-ms", String(timeoutSec * 1000)],
+    read: ["aos", "read", sessionId, "--lines", "200", "--plain"],
+    stop: ["aos", "stop", sessionId],
+    rm: ["aos", "rm", sessionId],
+  };
+}
+
 function resolveAosLocation(): string | undefined {
   const res = spawnSync("aos", ["self"], { encoding: "utf8" });
   if (res.status !== 0) return undefined;
@@ -211,6 +232,16 @@ async function main() {
     firstCtx = parsed.firstCtx;
     turns = parsed.turns;
     answer = parsed.answer || rawOut;
+  } else if (spec.transport === "aos" && proc.status === 0) {
+    const sessionId = parseAosSessionId(rawOut);
+    if (sessionId && !values["keep-open"]) {
+      const cmds = buildAosCloseCommands(sessionId, role.timeoutSec);
+      spawnSync(cmds.wait[0], cmds.wait.slice(1), { encoding: "utf8", timeout: (role.timeoutSec + 10) * 1000 });
+      const readRes = spawnSync(cmds.read[0], cmds.read.slice(1), { encoding: "utf8", timeout: 15_000 });
+      if (readRes.status === 0 && readRes.stdout?.trim()) answer = readRes.stdout;
+      spawnSync(cmds.stop[0], cmds.stop.slice(1), { stdio: "ignore", timeout: 10_000 });
+      spawnSync(cmds.rm[0], cmds.rm.slice(1), { stdio: "ignore", timeout: 10_000 });
+    }
   }
 
   const mutations = role.readOnly && role.workspace === "cwd" ? detectReadOnlyMutation(beforeGit, gitStatusSnapshot(cwd)) : [];

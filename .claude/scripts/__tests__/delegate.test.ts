@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { detectReadOnlyMutation, formatDelegateOutput, INLINE_BYTE_LIMIT } from "../delegate";
+import { buildAosCloseCommands, detectReadOnlyMutation, formatDelegateOutput, INLINE_BYTE_LIMIT, parseAosSessionId } from "../delegate";
 import {
   buildLaunchSpec,
   isSecurityPrompt,
@@ -145,7 +145,7 @@ describe("buildLaunchSpec guardrails & host argv builders", () => {
   const rw = parseRoleProfile(VALID_WRITE_ROLE, "/x/code-writer.md");
   const web = parseRoleProfile(VALID_WEB_ROLE, "/x/web-researcher.md");
 
-  test("builds lean claude -p command for read-only role with --setting-sources '' and --system-prompt", () => {
+  test("builds lean claude -p command for read-only role with --setting-sources '', Haiku 120k --settings, and --system-prompt", () => {
     const spec = buildLaunchSpec({
       role: ro,
       task: "Find BRAKE_TOKENS",
@@ -159,9 +159,40 @@ describe("buildLaunchSpec guardrails & host argv builders", () => {
     ]);
     expect(spec.argv).toContain("--strict-mcp-config");
     expect(spec.argv).toContain("--setting-sources");
+    expect(spec.argv).toContain("--settings");
+    const settingsIdx = spec.argv.indexOf("--settings");
+    expect(JSON.parse(spec.argv[settingsIdx + 1])).toEqual({
+      modelSettings: { "claude-haiku-5-5": { autoCompactWindow: 120_000 } },
+    });
     expect(spec.argv).toContain("--system-prompt");
     expect(spec.argv).not.toContain("--append-system-prompt");
     expect(spec.loadSettings).toBe(false);
+  });
+
+  test("outputSchema passes --json-schema on Claude/agy/grok and --output-schema on Codex, rejecting path traversal", () => {
+    const dir = mkdtempSync(join(tmpdir(), "delegate-schema-"));
+    const schemaFile = join(dir, "web-researcher.schema.json");
+    writeFileSync(schemaFile, JSON.stringify({ type: "object", required: ["answer"] }));
+    const roleMd = VALID_WEB_ROLE.replace("workspace: empty-tmp", "workspace: empty-tmp\noutputSchema: web-researcher.schema.json\ntrust: untrusted-web");
+    const parsed = parseRoleProfile(roleMd, join(dir, "web-researcher.md"));
+    expect(parsed.outputSchemaPath).toBe(schemaFile);
+    expect(parsed.trust).toBe("untrusted-web");
+
+    expect(() =>
+      parseRoleProfile(VALID_WEB_ROLE.replace("workspace: empty-tmp", "workspace: empty-tmp\noutputSchema: ../escape.json"), join(dir, "web-researcher.md")),
+    ).toThrow(/relative filename/);
+
+    const claudeSpec = buildLaunchSpec({ role: parsed, task: "q", cwd: "/repo", workDir: dir, briefPath: "/tmp/b.md", activeHost: "claude" });
+    expect(claudeSpec.argv).toContain("--json-schema");
+    expect(claudeSpec.argv[claudeSpec.argv.indexOf("--json-schema") + 1]).toBe('{"type":"object","required":["answer"]}');
+
+    const codexSpec = buildLaunchSpec({ role: parsed, task: "q", cwd: "/repo", workDir: dir, briefPath: "/tmp/b.md", harness: "codex", providerApproved: true, activeHost: "claude" });
+    expect(codexSpec.argv).toContain("--output-schema");
+    expect(codexSpec.argv[codexSpec.argv.indexOf("--output-schema") + 1]).toBe(schemaFile);
+
+    const agySpec = buildLaunchSpec({ role: parsed, task: "q", cwd: "/repo", workDir: dir, briefPath: "/tmp/b.md", harness: "agy", providerApproved: true, activeHost: "claude" });
+    expect(agySpec.argv).toContain("--json-schema");
+    expect(agySpec.argv[agySpec.argv.indexOf("--json-schema") + 1]).toBe(schemaFile);
   });
 
   test("--allow-ro-bash adds Bash and flips loadSettings:true so hooks stay active", () => {
@@ -352,5 +383,17 @@ describe("stream parsers, output formatting & read-only mutation guard", () => {
     expect(out).toContain("line-40:");
     expect(out).not.toContain("line-41:");
     expect(out).toContain("Read /tmp/r.md for full output");
+  });
+
+  test("parseAosSessionId and buildAosCloseCommands cover JSON and text aos create output", () => {
+    expect(parseAosSessionId('{"id":"agent-42","deck":"d1"}\n')).toBe("agent-42");
+    expect(parseAosSessionId("created session id: sess_99\n")).toBe("sess_99");
+    expect(parseAosSessionId("no id here")).toBeNull();
+    expect(buildAosCloseCommands("agent-42", 120)).toEqual({
+      wait: ["aos", "wait", "agent-42", "--quiet-ms", "3000", "--timeout-ms", "120000"],
+      read: ["aos", "read", "agent-42", "--lines", "200", "--plain"],
+      stop: ["aos", "stop", "agent-42"],
+      rm: ["aos", "rm", "agent-42"],
+    });
   });
 });

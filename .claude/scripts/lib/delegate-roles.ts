@@ -208,7 +208,9 @@ export function parseRoleProfile(text: string, sourcePath: string): RoleProfile 
       throw new Error(`Role "${name}": outputSchema "${schemaPath}" must be a JSON object.`);
     }
     outputSchema = schemaPath;
-    outputSchemaCompact = JSON.stringify(parsedSchema);
+    // Strip meta-schema URI so AJV draft-07 validators (e.g. claude --json-schema) do not fail resolving draft/2020-12.
+    const { $schema: _ignored, ...portableSchema } = parsedSchema as Record<string, unknown>;
+    outputSchemaCompact = JSON.stringify(portableSchema);
   }
 
   const hostOverrides: Partial<Record<DelegateHarness, string>> = {};

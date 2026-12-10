@@ -115,10 +115,13 @@ describe("delegate role parser & validator", () => {
     expect(web.tools).toEqual(["WebSearch", "WebFetch"]);
   });
 
-  test("validates sibling outputSchema JSON and rejects missing, malformed, or traversing paths", () => {
+  test("validates sibling outputSchema JSON, strips $schema for AJV draft-07, and rejects missing, malformed, or traversing paths", () => {
     const dir = mkdtempSync(join(tmpdir(), "delegate-schema-"));
     const schemaFile = join(dir, "web-researcher.schema.json");
-    writeFileSync(schemaFile, JSON.stringify({ type: "object", properties: { answer: { type: "string" } } }));
+    writeFileSync(
+      schemaFile,
+      JSON.stringify({ $schema: "https://json-schema.org/draft/2020-12/schema", type: "object", properties: { answer: { type: "string" } } }),
+    );
     const withSchema = VALID_WEB_ROLE.replace("trust: untrusted-web", "trust: untrusted-web\noutputSchema: web-researcher.schema.json");
     const parsed = parseRoleProfile(withSchema, join(dir, "web-researcher.md"));
     expect(parsed.outputSchema).toBe(schemaFile);

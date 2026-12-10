@@ -83,6 +83,7 @@ describe("web-researcher role profile (Plan 047)", () => {
   it("ships a strict sibling JSON schema for constrained decoding", () => {
     expect(existsSync(schemaPath)).toBe(true);
     const schema = JSON.parse(readFileSync(schemaPath, "utf8")) as Record<string, any>;
+    expect(schema.$schema).toBeUndefined();
     expect(schema.type).toBe("object");
     expect(schema.additionalProperties).toBe(false);
     expect([...schema.required].sort()).toEqual([

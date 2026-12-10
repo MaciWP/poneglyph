@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { MAX_BYTES, normalizeError, stableStringify } from "../hooks/lib/loop-guard";
+import { matchEnvError, MAX_BYTES, normalizeError, stableStringify } from "../hooks/lib/loop-guard";
 import { claudeConfigDir } from "../hooks/lib/paths";
 import { parseComplianceTurns, RULES } from "./compliance";
 import { humanPrompt, windowStart } from "./skill-usage";
@@ -27,6 +27,7 @@ export interface LoopWindowReport {
   strictNonDeny2: number;
   strictNonDeny3: number;
   bashDebugCycle3: number;
+  envLimit3: number;
   cretryPass: number;
   cretryApplicable: number;
   cretrySplit: {
@@ -50,7 +51,7 @@ export function scanTranscriptLines(
   const turnErrs: {
     at?: number;
     hadEdit: boolean;
-    errs: { tool: string; inputHash: string; fullErrHash: string; c80: string; deny: boolean }[];
+    errs: { tool: string; inputHash: string; fullErrHash: string; envId: string | null; c80: string; deny: boolean }[];
   }[] = [];
   let cur: (typeof turnErrs)[number] | null = null;
 
@@ -76,6 +77,7 @@ export function scanTranscriptLines(
           tool: m.tool,
           inputHash: sha(`${m.tool}\0${m.inputStr}`),
           fullErrHash: sha(normalizeError(txt)),
+          envId: matchEnvError(txt),
           c80: txt.replace(/\d+/g, "#").slice(0, 80),
           deny: isToolDenial(txt),
         });
@@ -100,15 +102,18 @@ export function scanTranscriptLines(
         acc.nonDenyMultiErrTurns++;
         const m = new Map<string, number>();
         const bashErrs = new Map<string, number>();
+        const envErrs = new Map<string, number>();
         for (const e of nonDeny) {
           const k = `${e.inputHash}:${e.fullErrHash}`;
           m.set(k, (m.get(k) ?? 0) + 1);
           if (e.tool === "Bash") bashErrs.set(e.fullErrHash, (bashErrs.get(e.fullErrHash) ?? 0) + 1);
+          if (e.envId) envErrs.set(`${e.tool}:${e.envId}`, (envErrs.get(`${e.tool}:${e.envId}`) ?? 0) + 1);
         }
         const mx = Math.max(...m.values());
         if (mx >= 2) acc.strictNonDeny2++;
         if (mx >= 3) acc.strictNonDeny3++;
         if (matched.hadEdit && bashErrs.size && Math.max(...bashErrs.values()) >= 3) acc.bashDebugCycle3++;
+        if (envErrs.size && Math.max(...envErrs.values()) >= 3) acc.envLimit3++;
       }
     }
     const res = cretry.check(t);
@@ -150,6 +155,7 @@ export function emptyReport(days: number): LoopWindowReport {
     strictNonDeny2: 0,
     strictNonDeny3: 0,
     bashDebugCycle3: 0,
+    envLimit3: 0,
     cretryPass: 0,
     cretryApplicable: 0,
     cretrySplit: { strictNonDeny: 0, strictDeny: 0, varyingNonDeny: 0, varyingDeny: 0, truncationCollision: 0 },
@@ -164,6 +170,7 @@ export function renderLoopReport(r: LoopWindowReport): string {
     `Loop-guard outcome metrics (last ${r.days} days: ${r.turns} interactive turns)`,
     `  Strict non-deny (tool, input, 8KB normErr): >=2 = ${r.strictNonDeny2} (${per1k(r.strictNonDeny2)}/1k) | >=3 = ${r.strictNonDeny3} (${per1k(r.strictNonDeny3)}/1k) [of ${r.nonDenyMultiErrTurns} >=2-err turns]`,
     `  Bash same-8KB-error debugging cycle w/ edit >=3: ${r.bashDebugCycle3} (${per1k(r.bashDebugCycle3)}/1k)`,
+    `  Bounded env-constraint repeats >=3: ${r.envLimit3} (${per1k(r.envLimit3)}/1k)`,
     `  C-RETRY: ${r.cretryPass}/${r.cretryApplicable} pass (${failed} failed: strictNonDeny=${s.strictNonDeny}, strictDeny=${s.strictDeny}, varyingNonDeny=${s.varyingNonDeny}, varyingDeny=${s.varyingDeny}, truncationCollision=${s.truncationCollision})`,
   ].join("\n");
 }

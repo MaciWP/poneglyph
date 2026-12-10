@@ -6,6 +6,7 @@ import {
   extractNativeError,
   FREEHAND_WINDOW_MS,
   GC_MAX_AGE_MS,
+  matchEnvError,
   normalizeError,
   recordEditReset,
   recordFailure,
@@ -140,6 +141,47 @@ describe("loop-guard: thresholds, escalation, wording and fixtures", () => {
     // 3. User interrupts -> always silent
     for (let i = 0; i < 3; i++) {
       const r = recordFailure({ host: "claude", session: "s-int", promptId: "p1", toolName: "Bash", toolInput: { command: "bun test" }, error: "Interrupted", isInterrupt: true, stateDir });
+      expect(r.warning).toBeNull();
+    }
+  });
+
+  it("detects bounded environment-constraint repeats across varying inputs once at 3 without hitting batch probes", () => {
+    const stateDir = freshDir();
+    expect(matchEnvError("Concurrent subagent limit reached. You can run 20 subagents at once.")).toBe("subagent-limit");
+    expect(matchEnvError("File does not exist. Note: your current working directory is /repo")).toBeNull();
+    expect(matchEnvError('Exit code 1\n{"message":"Not Found"}')).toBeNull();
+
+    // Agent concurrent limit across 4 distinct prompts -> warns once at 3, silent at 4
+    const spawn = (n: number) =>
+      recordFailure({
+        host: "claude",
+        session: "s-env",
+        promptId: "p1",
+        toolName: "Agent",
+        toolInput: { description: `batch ${n}`, prompt: `inspect chunk ${n}` },
+        error: "Concurrent subagent limit reached. You can run 20 subagents at once. Do not retry.",
+        stateDir,
+      });
+    expect(spawn(1).warning).toBeNull();
+    expect(spawn(2).warning).toBeNull();
+    const third = spawn(3);
+    expect(third.kind).toBe("env-limit");
+    expect(third.count).toBe(3);
+    expect(third.warning).toContain("subagent-limit");
+    expect(third.warning).not.toMatch(IMPERATIVE);
+    expect(spawn(4).warning).toBeNull();
+
+    // Batch Read missing-file probe across 5 distinct paths stays silent
+    for (let i = 0; i < 5; i++) {
+      const r = recordFailure({
+        host: "claude",
+        session: "s-read",
+        promptId: "p1",
+        toolName: "Read",
+        toolInput: { file_path: `/repo/candidate-${i}.ts` },
+        error: "File does not exist.",
+        stateDir,
+      });
       expect(r.warning).toBeNull();
     }
   });

@@ -5,8 +5,6 @@ import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendLog } from "../instructions-loaded";
-import { learnedLog } from "./paths";
 
 export type LoopHost = "claude" | "codex" | "grok" | "agy" | "freehand";
 
@@ -28,7 +26,7 @@ export interface FailureInput {
 export interface LoopVerdict {
   warning: string | null;
   count: number;
-  kind: "strict" | "shell-cycle" | "errorless" | null;
+  kind: "strict" | "shell-cycle" | "env-limit" | "errorless" | null;
 }
 
 export const MAX_BYTES = 8 * 1024;
@@ -61,6 +59,22 @@ const EDIT_TOOLS = new Set([
 
 const FREEHAND_POLL_RE = /^\s*(?:git\s+(?:status|diff|log|branch)|ls\b|ps\b|sleep\b|pwd\b|date\b|echo\b)/;
 const EXIT_ONLY_RE = /^exit\s+(?:code|status)\s+\d+\s*$/i;
+
+// Deterministic harness/environment constraint errors where varying the input never fixes the
+// underlying block (measured across 4,050 transcripts: 18 turns >=3, 23 wasted calls, 0% FP on
+// batch Read/WebFetch/gh-api probes).
+export const ENV_ERROR_PATTERNS: readonly { id: string; re: RegExp }[] = [
+  { id: "subagent-limit", re: /concurrent subagent limit reached/i },
+  { id: "no-such-tool", re: /no such tool available/i },
+  { id: "worktree-isolation", re: /this (?:session|agent) is isolated in the worktree/i },
+  { id: "viewport-bounds", re: /region exceeds viewport boundaries/i },
+  { id: "schema-mismatch", re: /output does not match required schema/i },
+];
+
+export function matchEnvError(raw: string): string | null {
+  for (const p of ENV_ERROR_PATTERNS) if (p.re.test(raw)) return p.id;
+  return null;
+}
 
 export const isShellTool = (toolName: string): boolean => SHELL_TOOLS.has(toolName);
 export const isEditTool = (toolName: string): boolean => EDIT_TOOLS.has(toolName);
@@ -163,6 +177,7 @@ interface StateRow {
   ts?: number;
   k?: string;
   s?: string;
+  v?: string;
   t?: string;
   reset?: number;
   c?: string;
@@ -200,6 +215,9 @@ function logFire(
   now: number,
 ): void {
   try {
+    // Lazy-loaded on fire only so the 99.9% non-firing hot path never parses paths.ts or instructions-loaded.ts.
+    const { learnedLog } = require("./paths") as typeof import("./paths");
+    const { appendLog } = require("../instructions-loaded") as typeof import("../instructions-loaded");
     const line = `${new Date(now).toISOString()} ${host} ${session} ${agentId || "main"} ${toolName} ${kind} count=${count}`;
     appendLog(line, learnedLog(cwd, "loop-guard.log"));
   } catch {
@@ -250,9 +268,12 @@ export function extractNativeError(
 }
 
 // Factual sentences only: imperative hook openers can trip prompt-injection defenses.
-function buildWarning(kind: "strict" | "shell-cycle" | "errorless", toolName: string, count: number): string {
+function buildWarning(kind: "strict" | "shell-cycle" | "env-limit" | "errorless", toolName: string, count: number, detail?: string): string {
   if (kind === "errorless") {
     return `Loop guard: ${toolName} has exited with the same failure status ${count} times within this turn since the last edit. The repeated failure suggests changing approach or inspecting the underlying error before retrying the same call.`;
+  }
+  if (kind === "env-limit") {
+    return `Loop guard: ${toolName} has hit the same environment constraint (${detail ?? "limit"}) ${count} times within this turn (last 10 minutes) across different inputs. Varying the arguments does not clear this constraint: waiting, switching tools, or asking the user applies here.`;
   }
   if (kind === "shell-cycle") {
     return `Loop guard: ${toolName} has produced the same normalized error ${count} times within this turn (last 10 minutes) across retries or edits. Previous edits have not changed the failure: one change-of-technique pass with Skill(troubleshooting) §Stuck, or asking the user, applies here.`;
@@ -284,10 +305,12 @@ export function recordFailure(input: FailureInput): LoopVerdict {
   const errorHash = sha(normErr);
   const strictKey = `${inputHash}:${errorHash}`;
   const shellKey = !errorless && isShellTool(toolName) ? `sh:${errorHash}` : "";
+  const envId = !errorless ? matchEnvError(error) : null;
+  const envKey = envId ? `${toolName}:${envId}` : "";
 
   mkdirSync(dir, { recursive: true });
   maybeRotate(file, dir, now);
-  appendFileSync(file, JSON.stringify({ ts: now, k: strictKey, s: shellKey, t: toolName }) + "\n");
+  appendFileSync(file, JSON.stringify({ ts: now, k: strictKey, s: shellKey, v: envKey, t: toolName }) + "\n");
 
   const allRows = readRows(file);
   const cutoff = now - WINDOW_MS;
@@ -319,6 +342,13 @@ export function recordFailure(input: FailureInput): LoopVerdict {
     if (shellCount === 3) {
       logFire(host, session, agentId, toolName, "shell-cycle", shellCount, cwd, now);
       return { warning: buildWarning("shell-cycle", toolName, shellCount), count: shellCount, kind: "shell-cycle" };
+    }
+  }
+  if (envKey) {
+    const envCount = rows.filter((r) => r.v === envKey).length;
+    if (envCount === 3) {
+      logFire(host, session, agentId, toolName, "env-limit", envCount, cwd, now);
+      return { warning: buildWarning("env-limit", toolName, envCount, envId!), count: envCount, kind: "env-limit" };
     }
   }
   return { warning: null, count: strictCount, kind: null };

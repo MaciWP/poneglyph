@@ -411,3 +411,20 @@ Every test below fails before the feature exists and requires no live LLM or net
    - **Recommended: `N = 2` pre-empted at 80% fill after compaction #1 (with `compactions >= 2` backstop)** — honors `N = 2` (local baseline holds at 92.6% `S-ESES-MID` through compaction 1 then drops to 70.9% at compaction 2, with 52.7% of tokens past compaction 2) while avoiding reading a freshly compressed 15.7%-retention summary (`Compact-Bench`, `arXiv:2610.31710`).
 3. **Default handoff document path:** Write to `~/.cache/poneglyph/handoff/<project-slug>/handoff.md` (mode `0600`, zero `git status` footprint in work repos) or `./handoff.md` in the repository root?
    - **Recommended: `~/.cache/poneglyph/handoff/<project-slug>/handoff.md`** (mode `0600`) by default, while `/handoff <path>` accepts an explicit path when an in-tree copy is wanted.
+
+---
+
+## 10. Operational Closure Runbook (v0.2.0 Hardening)
+
+Implemented in `feat/handoff-mod` on top of the initial v0.1.0 delivery:
+- **Implicit English prompt guard (`robin` `0.2.1` + `handoff` `0.2.0`)**: `RobinStatus.lastPromptLang` reuses `languageOf` on composer/bridge prompts (`promptLanguageOf`), preventing false-positive `english-drift` handoffs in sessions where the user writes in English.
+- **Post-`/clear` cooldown fix (`handoff` `0.2.0`)**: `evaluateTriggers` requires BOTH `turnsSinceReset >= COOLDOWN_TURNS` (3) AND `now >= cooldownUntilMs` (120 s); `turnsSinceReset` starts at `COOLDOWN_TURNS` on fresh sessions and resets to `0` only on `session.end("clear")`, with `pendingClearFollow` preventing `followSession` from overwriting the armed cooldown.
+- **Mechanical Workboard restore (`workboard` `0.5.1` + `handoff` `0.2.0`)**: `$.workboard.restore({ sessionId, ticket, tasks })` validates via `publish`, resets `planSwitchSeq`/`planCompletedSeq`, and flushes `save($)`/`refresh($)` on the next `prompt.submit`/`turn.start`/`tick`. `handoff` calls it automatically in `resumeAfterClear`, falling back to instructing `mcp__workboard__progress` only if restore fails.
+- **Auto-clear circuit breaker (`handoff` `0.2.0`)**: on the first `$.command.run({ command: "clear" })` error/timeout/noop, `autoClearBroken` latches `true` for the process so subsequent handoffs enter the `AbovePrompt` banner immediately without burning 10 s.
+- **14-day evaluation CLI (`.claude/scripts/handoff-report.ts`)**: run `bun .claude/scripts/handoff-report.ts --days 14` (or `--json`) to compare compaction depth, post-compaction-#2 token share, Robin drift/canary metrics, and `~/.cache/poneglyph/handoff/*.jsonl` runtime outcomes against Section 6.1.
+
+### Rollout Checklist
+1. **Run the Section 4.1 live probe** in an interactive Claude Code session (`claude --plugin-dir <tmp-probe>`) to verify `$.command.run({ command: "clear" })` (and optionally `reload-plugins`). If Outcome B holds, consider flipping the default in `readConfig` to `HANDOFF_AUTO_CLEAR=0` before merging.
+2. **Apply the 3 pending shared-file patches on `main`** (Section 5: `.claude-plugin/marketplace.json`, `.claude/docs/harness-adapters.md`, and `.claude/scripts/lib/budget-snapshot.json` with `"handoff": 3908`).
+3. **Sync and install updated plugins**: run `sync-poneglyph`, then reinstall/refresh `robin@poneglyph` (`0.2.1`), `workboard@poneglyph` (`0.5.1`), and `handoff@poneglyph` (`0.2.0`).
+4. **Re-measure after 14 days**: run `bun .claude/scripts/handoff-report.ts --days 14` and check against Section 6.3 targets.

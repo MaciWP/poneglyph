@@ -645,3 +645,154 @@ test("notifications: a failed task, the finished plan, a question, a plan to app
   await w.clock.settle();
   expect(w.toasts).toContain("Esperando tu respuesta");
 });
+
+test(
+  "$.workboard.plan exposes tasks, detects disjoint non-empty plan switches and completions, and follows session id",
+  {
+    plugins: [
+      {
+        name: "handoff",
+        register(on) {
+          on("command.run", { command: "probe-plan" }, async ($, e) => {
+            const plan = await $.workboard.plan(e.args ? { sessionId: e.args } : undefined);
+            return { text: JSON.stringify(plan) };
+          });
+        },
+      },
+    ],
+  },
+  async ($, on) => {
+    const w = world(on);
+    await $.session.start(start);
+    await w.clock.settle();
+    const readPlan = async (args = "") => JSON.parse(String((await $.command.run({ command: "probe-plan", args } as never)).text));
+    const call = (update: object) => $.tool.call({ tool: TOOL, update } as never);
+
+    // First plan: planSwitchSeq stays 0.
+    await call({
+      replace: true,
+      ticket: "ABC-1",
+      tasks: [
+        { id: "a1", title: "Auth backend", state: "running" },
+        { id: "a2", title: "Auth tests", state: "pending" },
+      ],
+    });
+    expect(await readPlan("s1")).toMatchObject({
+      sessionId: "s1",
+      ticket: "ABC-1",
+      planSwitchSeq: 0,
+      planCompletedSeq: 0,
+      open: 2,
+      total: 2,
+    });
+
+    // Same-ID replace refresh: planSwitchSeq stays 0.
+    await call({
+      replace: true,
+      tasks: [
+        { id: "a1", title: "Auth backend", state: "completed" },
+        { id: "a2", title: "Auth tests", state: "completed" },
+      ],
+    });
+    expect(await readPlan("s1")).toMatchObject({ planSwitchSeq: 0, planCompletedSeq: 1, open: 0, total: 2 });
+
+    // Switch to a completely different non-empty plan: planSwitchSeq increments to 1.
+    await call({
+      replace: true,
+      tasks: [{ id: "b1", title: "Billing invoice export", state: "running" }],
+    });
+    expect(await readPlan("s1")).toMatchObject({
+      planSwitchSeq: 1,
+      planCompletedSeq: 1,
+      open: 1,
+      total: 1,
+      tasks: [{ id: "b1", title: "Billing invoice export", state: "running", dependsOn: [] }],
+    });
+
+    // Emptying the board (`replace: true, tasks: []`) is NOT a plan switch.
+    await call({ replace: true, tasks: [] });
+    expect(await readPlan("s1")).toMatchObject({ planSwitchSeq: 1, open: 0, total: 0, tasks: [] });
+
+    // Querying with a new session id right after /clear returns an empty plan.
+    expect(await readPlan("s2")).toMatchObject({
+      sessionId: "s2",
+      ticket: null,
+      tasks: [],
+      planSwitchSeq: 0,
+      planCompletedSeq: 0,
+      open: 0,
+      total: 0,
+    });
+  },
+);
+
+test(
+  "$.workboard.restore repopulates tasks into a new session without bumping planSwitchSeq, persists on next prompt, and rejects invalid payloads",
+  {
+    plugins: [
+      {
+        name: "handoff",
+        register(on) {
+          on("command.run", { command: "probe-restore" }, async ($, e) => {
+            const payload = JSON.parse(String(e.args || "{}"));
+            const result = await $.workboard.restore(payload);
+            const plan = await $.workboard.plan({ sessionId: payload.sessionId });
+            return { text: JSON.stringify({ result, plan }) };
+          });
+        },
+      },
+    ],
+  },
+  async ($, on) => {
+    const store = new Map<string, unknown>();
+    const w = world(on, undefined, data, {}, store);
+    await $.session.start(start);
+    await w.clock.settle();
+    const runRestore = async (payload: object) =>
+      JSON.parse(String((await $.command.run({ command: "probe-restore", args: JSON.stringify(payload) } as never)).text));
+
+    // Rejects empty tasks and cyclic DAGs.
+    const empty = await runRestore({ sessionId: "s2", tasks: [] });
+    expect(empty.result).toMatchObject({ restored: false, count: 0 });
+    const cyclic = await runRestore({
+      sessionId: "s2",
+      tasks: [
+        { id: "a", title: "A", state: "pending", dependsOn: ["b"] },
+        { id: "b", title: "B", state: "pending", dependsOn: ["a"] },
+      ],
+    });
+    expect(cyclic.result.restored).toBe(false);
+
+    // Simulates /clear to s2 followed by mechanical restore before tick runs.
+    w.resume("s2");
+    const ok = await runRestore({
+      sessionId: "s2",
+      ticket: "PROJ-9",
+      tasks: [
+        { id: "t1", title: "Migrate API", state: "completed" },
+        { id: "t2", title: "Add integration test", state: "running", dependsOn: ["t1"] },
+      ],
+    });
+    expect(ok.result).toEqual({ restored: true, count: 2 });
+    expect(ok.plan).toMatchObject({
+      sessionId: "s2",
+      ticket: "PROJ-9",
+      planSwitchSeq: 0,
+      planCompletedSeq: 0,
+      open: 1,
+      total: 2,
+    });
+
+    // Submitting the resume prompt flushes persistence to $.store without wiping tasks via adopt().
+    await $.prompt.submit({ text: "Session resumed", origin: { kind: "composer" } } as never);
+    await w.clock.settle();
+    expect(store.get("session:s2")).toMatchObject({
+      sessionId: "s2",
+      ticket: "PROJ-9",
+      tasks: [
+        { id: "t1", title: "Migrate API", state: "completed", dependsOn: [] },
+        { id: "t2", title: "Add integration test", state: "running", dependsOn: ["t1"] },
+      ],
+    });
+  },
+);

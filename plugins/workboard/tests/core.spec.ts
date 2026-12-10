@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { expect, test } from "bun:test";
 import {
   initialState,
+  isPlanCompleted,
+  isPlanSwitch,
   publish,
   reconcileAgents,
   bridgeSession,
@@ -322,4 +324,40 @@ test("an agent's model, tokens and time read short", () => {
   expect([tokens(900), tokens(1499), tokens(41500)]).toEqual(["900 tok", "1K tok", "42K tok"]);
   expect(agentLabel("Leer las rutas", "claude-haiku-5-5", 19488)).toBe("haiku 5.5 · 19K tok · Leer las rutas");
   expect(agentLabel("Leer las rutas", undefined, 0)).toBe("Leer las rutas");
+});
+
+test("isPlanSwitch detects a disjoint non-empty replace:true plan and rejects refreshes, renumbered copies and board clears", () => {
+  const planA = board([
+    { id: "a1", title: "Tareas abiertas con IA", state: "running" },
+    { id: "a2", title: "Interfaz y skill", state: "pending" },
+  ]);
+  const planB = board([
+    { id: "b1", title: "Integración con la Trimestres real", state: "running" },
+    { id: "b2", title: "Plantillas y UI", state: "pending" },
+  ]);
+  // First plan: not a switch.
+  expect(isPlanSwitch([], planA, true)).toBe(false);
+  // Board emptied (`replace: true, tasks: []`): not a switch.
+  expect(isPlanSwitch(planA, [], true)).toBe(false);
+  // Incremental update (`replace: false`): not a switch.
+  expect(isPlanSwitch(planA, planB, false)).toBe(false);
+  // Same IDs resent with `replace: true`: refresh, not a switch.
+  expect(isPlanSwitch(planA, planA, true)).toBe(false);
+  // Renumbered IDs with identical titles: not a switch.
+  const renumbered = board([
+    { id: "x1", title: "Tareas abiertas con IA", state: "completed" },
+    { id: "x2", title: "Interfaz y skill", state: "running" },
+  ]);
+  expect(isPlanSwitch(planA, renumbered, true)).toBe(false);
+  // Completely different plan (disjoint IDs and titles): switch.
+  expect(isPlanSwitch(planA, planB, true)).toBe(true);
+});
+
+test("isPlanCompleted fires only on the transition into all-completed for a non-empty plan", () => {
+  const open = board([{ id: "a", title: "A", state: "running" }]);
+  const done = board([{ id: "a", title: "A", state: "completed" }]);
+  expect(isPlanCompleted(open, done)).toBe(true);
+  expect(isPlanCompleted(done, done)).toBe(false);
+  expect(isPlanCompleted([], [])).toBe(false);
+  expect(isPlanCompleted([], done)).toBe(true);
 });

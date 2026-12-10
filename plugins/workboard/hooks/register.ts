@@ -1,10 +1,13 @@
-import type { Workboard } from "../types/index.d.ts";
+import type { Workboard, WorkboardPlan, WorkboardRestoreInput, WorkboardRestoreResult } from "../types/index.d.ts";
 import type { EngineInterface, Register } from "claude-code";
 import {
   bridgeSession,
   agentLabel,
   drawProgress,
   initialState,
+  isPlanCompleted,
+  isPlanSwitch,
+  planSummary,
   pruneDue,
   staleBoards,
   checkExit,
@@ -32,6 +35,9 @@ type Snapshot = {
   bridge: { state: string; published: unknown[] };};
 
 let state = initialState("pending", "");
+let planSwitchSeq = 0;
+let planCompletedSeq = 0;
+let pendingRestoreSave = false;
 let active = false,
   refreshing = false;
 // A snapshot costs seconds of CPU and every session ran one each 15 s, idle ones too: between
@@ -163,6 +169,8 @@ const helper = async ($: EngineInterface, command: string, extra: string[] = [])
 // This session's saved board, or a fresh one.
 const adopt = async ($: EngineInterface, sessionId: string, cwd: string) => {
   state = initialState(sessionId, cwd);
+  planSwitchSeq = 0;
+  planCompletedSeq = 0;
   const stored = await $.store.get(`session:${sessionId}`);
   if (
     stored &&
@@ -311,9 +319,17 @@ async function activate($: EngineInterface, cwd: string) {
     void tick($);
   });
 }
+async function flushPendingRestore($: EngineInterface) {
+  if (!pendingRestoreSave) return;
+  pendingRestoreSave = false;
+  await save($).catch(() => {});
+  if (active) void refresh($);
+}
+
 // The host's agent list and session id cost nothing to read: an agent started between turns
 // and a resume or a /clear are followed at once.
 async function tick($: EngineInterface) {
+  await flushPendingRestore($);
   if (
     state.working ||
     (await $.agent.list()).some((a) => a.status === "running") ||
@@ -323,11 +339,74 @@ async function tick($: EngineInterface) {
     await refresh($, true);
 }
 
+function planOf(requestedSessionId?: string): WorkboardPlan {
+  if (requestedSessionId && requestedSessionId !== state.sessionId) {
+    return {
+      sessionId: requestedSessionId,
+      ticket: null,
+      tasks: [],
+      checks: [],
+      failure: null,
+      planSwitchSeq: 0,
+      planCompletedSeq: 0,
+      open: 0,
+      total: 0,
+    };
+  }
+  const summary = planSummary(state.tasks);
+  return {
+    sessionId: state.sessionId,
+    ticket: state.ticket,
+    tasks: state.tasks.map((t) => ({
+      ...t,
+      ...(t.dependsOn ? { dependsOn: [...t.dependsOn] } : {}),
+    })),
+    checks: state.checks.map(({ title, state: s, tool, at }) => ({
+      title,
+      state: s,
+      ...(tool ? { tool } : {}),
+      at,
+    })),
+    failure: state.failure ? { ...state.failure } : null,
+    planSwitchSeq,
+    planCompletedSeq,
+    open: summary.open,
+    total: summary.total,
+  };
+}
+
+function restorePlan(input: WorkboardRestoreInput): WorkboardRestoreResult {
+  const id = typeof input?.sessionId === "string" ? input.sessionId.trim() : "";
+  if (!id) return { restored: false, count: 0, reason: "missing sessionId" };
+  if (!Array.isArray(input.tasks) || input.tasks.length === 0) {
+    return { restored: false, count: 0, reason: "empty tasks" };
+  }
+  try {
+    const base = initialState(id, state.cwd);
+    const next = publish(base, {
+      replace: true,
+      ...(input.ticket !== undefined ? { ticket: input.ticket } : {}),
+      tasks: input.tasks,
+    });
+    state = { ...next, changedAt: Date.now() };
+    planSwitchSeq = 0;
+    planCompletedSeq = 0;
+    pendingRestoreSave = true;
+    return { restored: true, count: state.tasks.length };
+  } catch (err) {
+    return { restored: false, count: 0, reason: clean(err, 200) };
+  }
+}
+
 export const register: Register = (on) => {
-  // What the hud's row reads: `$.workboard.summary({ now })`, this session's plan and quality.
+  // What the hud's row and handoff read: `$.workboard.summary({ now })`, `$.workboard.plan()`, and `$.workboard.restore(...)`.
   on("engine.create", async (_, e, next) => ({
     ...(await next(e)),
-    workboard: { summary: async ({ now }: { now: number }) => workSummary(state, snapshot?.repos ?? [], now) } satisfies Workboard,
+    workboard: {
+      summary: async ({ now }: { now: number }) => workSummary(state, snapshot?.repos ?? [], now),
+      plan: async (input?: { sessionId?: string }) => planOf(input?.sessionId),
+      restore: async (input: WorkboardRestoreInput) => restorePlan(input),
+    } satisfies Workboard,
   }));
   on("session.start", async ($, e, next) => {
     const result = await next(e);
@@ -355,7 +434,10 @@ export const register: Register = (on) => {
     try {
       const previous = state.tasks;
       const call = e as unknown as { update: unknown; tool_use_id?: string };
+      const replace = Boolean((call.update as { replace?: unknown } | null)?.replace === true);
       state = { ...publish(state, call.update), changedAt: await $.clock.now() };
+      if (isPlanSwitch(previous, state.tasks, replace)) planSwitchSeq++;
+      if (isPlanCompleted(previous, state.tasks)) planCompletedSeq++;
       if (call.tool_use_id) calls.set(call.tool_use_id, drawProgress(call.update, previous, state.tasks));
       const alerts = planAlerts(previous, state.tasks);
       if (alerts.length) void alert($, alerts.join(" · "));
@@ -374,6 +456,7 @@ export const register: Register = (on) => {
     isDeferred: false,
   }));
   on("prompt.submit", async ($, e, next) => {
+    await flushPendingRestore($);
     if (!active) return next(e);
     return next({
       ...e,
@@ -384,6 +467,7 @@ export const register: Register = (on) => {
     });
   });
   on("turn.start", async ($, e, next) => {
+    await flushPendingRestore($);
     if (active) state.working = true;
     return next(e);
   });

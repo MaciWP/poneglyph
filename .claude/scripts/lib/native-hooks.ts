@@ -17,14 +17,22 @@ export function backupDestination(dest: string): string {
   return path.join(dir, path.basename(dest));
 }
 
-export function nativeHookConfig(host: NativeHost, coreRoot: string): RecordValue {
+/** The shell command a host runs for one native event. */
+export function hookCommand(host: NativeHost, coreRoot: string, event: string): string {
   const script = path.resolve(coreRoot, ".claude/hooks/native-hook.ts").replaceAll("\\", "/");
   // Double-quoted paths work in the supported shells. Reject expansion characters
   // instead of treating JSON escaping as shell quoting.
   if (/["`$%!\r\n]/.test(script)) throw new Error("Installation path cannot be safely quoted for a hook command.");
+  return `bun "${script}" --host ${host} --event ${event}`;
+}
+
+/** A command another checkout's or version's native hook installed. */
+export const NATIVE_HOOK_COMMAND = /[\\/]native-hook\.ts["']?\s+--host\s/;
+
+export function nativeHookConfig(host: NativeHost, coreRoot: string): RecordValue {
   const entry = (event: string, matcher?: string) => ({
     ...(matcher ? { matcher } : {}),
-    hooks: [{ type: "command", command: `bun "${script}" --host ${host} --event ${event}`, timeout: 10 }],
+    hooks: [{ type: "command", command: hookCommand(host, coreRoot, event), timeout: 10 }],
   });
   return { hooks: {
     // Every tool: the shell judge and the design note pick their tools; the router note
@@ -49,7 +57,7 @@ export function mergeNativeHooks(existing: unknown, desired: RecordValue, instal
       if (!Array.isArray(group.hooks)) throw new Error("Invalid hook handlers.");
       const handlers = group.hooks.filter((hook: unknown) => {
         record(hook);
-        if (typeof hook.command === "string" && /[\\/]native-hook\.ts["']?\s+--host\s/.test(hook.command) && !commands.has(hook.command)) {
+        if (typeof hook.command === "string" && NATIVE_HOOK_COMMAND.test(hook.command) && !commands.has(hook.command)) {
           throw new Error("A different Poneglyph native hook is installed; review its source before replacing it.");
         }
         return !commands.has(hook.command);
@@ -73,14 +81,17 @@ export function hookFilePlan(file: string, desired: RecordValue, install = true)
 
 export function installHookFile(file: string, desired: RecordValue, install = true): void {
   const plan = hookFilePlan(file, desired, install);
-  if (plan.status === "linked") return;
-  // Validate and back up before replacing settings. Preserve an existing file link.
+  if (plan.status !== "linked") replaceWithBackup(file, plan.content);
+}
+
+/** Writes `content` over `file`, after a verified backup of what was there. Preserves a file link. */
+export function replaceWithBackup(file: string, content: string): void {
   if (fs.existsSync(file)) {
     const backup = backupDestination(file);
     fs.copyFileSync(file, backup);
-    if (!fs.readFileSync(file).equals(fs.readFileSync(backup))) throw new Error("Hook recovery verification failed.");
+    if (!fs.readFileSync(file).equals(fs.readFileSync(backup))) throw new Error("Recovery verification failed.");
     console.log(`backup: ${file} -> ${backup}`);
   }
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, plan.content);
+  fs.writeFileSync(file, content);
 }

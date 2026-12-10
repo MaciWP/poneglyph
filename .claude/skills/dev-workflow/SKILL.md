@@ -118,8 +118,8 @@ continue. Hard gates and blocking questions still apply.
 Before "done": run the project's checks, sweep the impact of every touched symbol,
 drive the real flow end-to-end when there is runtime surface, and declare residual
 risk. Full protocol: `Skill(changes-verify)`. Compliance is bidirectional: meet every agreed
-AC, and add NOTHING beyond them. On Claude, a feature or turn closes after a `critic` review
-(`references/03-critic-loop.md`).
+AC, and add NOTHING beyond them. On Claude, a feature, turn or PR (branch `<base>...<sha>`) closes
+after a `critic` review (`references/03-critic-loop.md`).
 
 **Diff review lens** (on request, "revisa este diff por sobreingeniería"): tags and
 scope in `references/02-on-request-lenses.md`.
@@ -170,7 +170,7 @@ A trivial change, and a small task with one loop-back in full and compact render
 - Maximum quality is the default for every task, the user's care budget is not
   inferred from how small the diff looks.
 - Git/PR and agent-spawn gates: CLAUDE.md §Hard rules and §Agents and skills. "Done" never
-  permits a commit; the native `Workflow` tool is denied, Team needs this-turn permission.
+  permits a commit.
 
 ## Anti-patterns
 

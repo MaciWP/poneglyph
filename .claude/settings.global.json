@@ -148,6 +148,16 @@
             "timeout": 10
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$HOME/.claude/hooks/critic-gate.ts\"",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [
@@ -324,7 +334,6 @@
     "changes-explain": "name-only",
     "changes-verify": "name-only",
     "compare-and-decide": "name-only",
-    "consult-model": "name-only",
     "deep-research": "name-only",
     "dev-workflow": "name-only",
     "diagrams-interactive": "name-only",

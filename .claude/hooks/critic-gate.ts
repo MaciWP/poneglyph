@@ -3,6 +3,10 @@
 // Critic gates (CLAUDE.md §Agents and skills; brief in dev-workflow references/03-critic-loop.md).
 // Two moments need a completed, answered review by the `critic` subagent on claude-opus-5-5:
 // - PreToolUse `ExitPlanMode`: deny until a `plan-` review counts.
+// - PreToolUse `Bash` opening a PR (`remoteActions`, shared with remote-git-gate): deny until the
+//   last `feature-` review covers the branch as `ARTEFACT: <base>...<sha>`, `<sha>` being the commit
+//   the PR proposes (`proposedHead`), is answered and is not a BLOCK. A commit git cannot read lets
+//   the PR through with a warning.
 // - Stop: block the end of a turn that edited files with no `feature-` review, unless an agent is
 //   still running, the session is in plan mode, or the session's unreviewed edits add up to
 //   SMALL_UNREVIEWED_LINES or fewer (logged as `close skip-small`). Workboard feature closes are not gated: a
@@ -15,10 +19,12 @@
 // session whose first prompt (an orchestrator's brief) carries `[critic-gate: off]`.
 // Each decision is one line (an opted-out session logs `optout`) in `<project>/.claude/learned/critic-gate.log`.
 import { appendFileSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { homedir } from "node:os";
+import { dirname, resolve } from "node:path";
 import { BASH_EDIT, type CriticMode, criticUnavailable, criticReviews, type Event, gateOptedOut, is, isWorkingNote, lastMode, parseEvents, pendingAgents, PLAN_PATH, type Review, reviewMismatch, rowLines, rowsProblem, turnStarts, withPlanRows } from "./lib/critic-events";
 import { readHookStdin } from "./lib/hook-stdin";
 import { learnedLog } from "./lib/paths";
+import { factoryReading, type Git, realGit, remoteActions } from "./lib/remote-git";
 import { isHeadlessSession } from "./lib/session-kind";
 
 const ROW = "one row `| H1 | ✅ aceptado / ❌ en disputa | fix or evidence |`.";
@@ -131,6 +137,41 @@ export function judgeStop(events: Event[], stopHookActive: boolean): Verdict {
   return { allow: false, reason: `Critic gate (close): ${gap.why}. ${gap.rows ? ANSWER : HOW(events, "feature")}` };
 }
 
+/**
+ * The commit a `gh pr create` proposes: its `--head` branch, else HEAD, read in the directory a
+ * leading `cd <dir> &&` moves to, else in `cwd`; null when git cannot read it.
+ */
+export function proposedHead(command: string, cwd: string | undefined, git: Git = realGit): string | null {
+  const to = command.match(/^\s*cd\s+(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))\s*&&/);
+  const target = to ? (to[1] ?? to[2] ?? to[3]).replace(/^~(?=\/|$)/, homedir()) : "";
+  const dir = resolve(cwd || ".", target);
+  const head = factoryReading(command).flatMap((i) => (i.kind === "pr-create" && i.head ? [i.head] : []))[0];
+  return head ? (git(dir, ["rev-parse", "--verify", `${head}^{commit}`]) ?? git(dir, ["rev-parse", "--verify", `origin/${head}^{commit}`])) : git(dir, ["rev-parse", "HEAD"]);
+}
+
+/**
+ * Before a PR: the last `feature` review must name the commit being proposed, as
+ * `ARTEFACT: <base>...<sha>`, and count (mode, model, rows, ASK-USER). A BLOCK needs its fix
+ * reviewed first. A commit made after the review, in this session or another, needs a new one.
+ */
+export function judgePrCreate(events: Event[], head: string | null): Verdict {
+  if (!head) return { allow: true, note: "Gate de PR: no pude leer HEAD; la PR pasa sin comprobar su revisión." };
+  const how = "Launch a `feature` review of the whole branch with `ARTEFACT: <base>...<sha>`, where <sha> is `git rev-parse HEAD`, answer it, then open the PR.";
+  const r = criticReviews(events).filter((x) => x.mode === "feature").at(-1);
+  if (!r) return { allow: false, reason: `Critic gate (PR): no \`feature\` review in this session. ${how}` };
+  const range = r.artefact?.match(/(\S+?)\.\.\.?([0-9a-f]{7,40})\b/i);
+  const sha = range?.[2].toLowerCase();
+  if (!range || !sha) return { allow: false, reason: `Critic gate (PR): the last review's ARTEFACT (\`${r.artefact ?? "none"}\`) is not a commit range ending in a sha. ${how}` };
+  // The base is the PR's base branch; `HEAD~1...` or `@^...` covers only the last commits.
+  if (/^(?:HEAD|@)|[~^]/.test(range[1])) return { allow: false, reason: `Critic gate (PR): the last review covers \`${range[1]}...\`, part of the branch. ${how}` };
+  if (!head.toLowerCase().startsWith(sha)) return { allow: false, reason: `Critic gate (PR): the last review covers ${sha}, but HEAD is ${head.slice(0, 10)}; the commits after it are unreviewed. ${how}` };
+  const problem = reviewMismatch(r, "feature") ?? (r.verdict === "BLOCK" ? "it is a BLOCK, and its fix needs one more review" : null) ?? rowsProblem(r);
+  return problem ? { allow: false, reason: `Critic gate (PR): the last review does not count: ${problem}.` } : { allow: true };
+}
+
+/** A Bash call that opens a PR, as `remote-git` reads it: `gh -R o/r pr create`, `gh pr new`, nested shells; never a quoted mention. */
+const opensPr = (payload: Payload) => remoteActions(String(payload.tool_input?.command ?? "")).includes("pr-create");
+
 export function gateEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   if (env.PONEGLYPH_CRITIC_GATE === "0") return false;
   if (env.PONEGLYPH_CRITIC_GATE === "1") return true;
@@ -150,7 +191,7 @@ interface Payload {
 }
 
 /** The hook's stdout ("" to stay silent) and its log line (null when nothing was gated). */
-export function decide(payload: Payload, events: Event[]): { out: string; log: string | null } {
+export function decide(payload: Payload, events: Event[], git: Git = realGit): { out: string; log: string | null } {
   const event = payload.hook_event_name;
   // An orchestrator that reserves review for a person opts its worker out in the prompt.
   if (gateOptedOut(events)) return { out: "", log: event === "Stop" || payload.tool_name === "ExitPlanMode" ? "optout allow" : null };
@@ -161,6 +202,9 @@ export function decide(payload: Payload, events: Event[]): { out: string; log: s
     // `plan:rows<N>` shows in the log whether the host's payload carried the plan's rows.
     kind = `plan:rows${rowLines(plan).length}`;
     v = judgePlanExit(events, plan);
+  } else if (event === "PreToolUse" && payload.tool_name === "Bash" && opensPr(payload)) {
+    kind = "pr";
+    v = judgePrCreate(events, proposedHead(String(payload.tool_input?.command), payload.cwd, git));
   } else if (event === "Stop") {
     // The final answer, which carries the answer rows, is often not in the transcript yet at Stop.
     const last = payload.last_assistant_message;
@@ -202,6 +246,8 @@ if (import.meta.main) {
   }
   // Subagents have their own transcript and never close the Lead's plan, feature or turn.
   if (payload.agent_id || !gateEnabled() || !payload.transcript_path) process.exit(0);
+  // Every Bash call reaches this hook: only `gh pr create` is worth reading the transcript for.
+  if (payload.tool_name === "Bash" && !opensPr(payload)) process.exit(0);
   let run: { out: string; log: string | null };
   try {
     run = await gateRun(payload, () => parseEvents(readFileSync(payload.transcript_path!, "utf8").split("\n")), Bun.sleep);

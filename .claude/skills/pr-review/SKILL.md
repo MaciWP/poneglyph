@@ -40,7 +40,8 @@ This skill is the repo-agnostic default, not an absorption layer.
 verifies via `git rev-parse --verify <arg>`. An existing file or folder, or a request about
 code rather than a change ("huele mal este módulo", "está lento") → **module mode**: run only
 steps 3 (read the code), 4 and 5 with the lenses, then report; there is no diff, ticket or
-score. Anything else (prose, empty) → **local mode**: current branch vs the base branch.
+score. Anything else (prose, empty) → **local mode**: current branch vs the base branch, plus,
+before a PR, the `critic` on `<base>...<sha>`.
 State the resolved mode and depth (`references/07-depth-and-verification.md`). A PR you already reviewed → follow-up round
 (`references/04-follow-up-round.md`).
 
@@ -48,13 +49,13 @@ State the resolved mode and depth (`references/07-depth-and-verification.md`). A
 Scan branch name + PR title for `[A-Z]{2,}-\d+`:
 - Ticket id in branch/PR → the ticket skill installed by the company plugin (digest with ACs); none installed → read the ticket from its URL or paste.
 - Other prefix → Atlassian MCP `getJiraIssue` directly, if connected.
-- Nothing / fetch fails → ask the user to paste the ACs, or proceed WITHOUT AC-trace
-  declaring it ("sin ticket: no hay trazado de requisitos").
+- Nothing / fetch fails → ask for the ACs, or proceed WITHOUT AC-trace declaring it
+  ("sin ticket: no hay trazado de requisitos").
 Never invent ticket content (protocol: `references/02-ticket-trace.md`).
 
 ### 3. Gather the diff + read changed files FULLY
 `<target>` is what step 1 resolved, not the local checkout: PR → `gh pr diff <n>` or its
-fetched head ref; branch → that branch; local mode → the current branch. Run
+fetched head ref; else that branch. Run
 `git log --oneline <base>..<target>` + `git diff --stat <base>...<target>` + full diff, state
 the range, then Read every changed file whole; findings need context, not hunks.
 

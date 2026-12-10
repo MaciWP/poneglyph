@@ -26,13 +26,13 @@
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { CRITIC_AGENT, hookDenied, is, parseEvents, turnStarts } from "../lib/critic-events";
 import { spawnModel, withBudget } from "../lib/haiku-budget";
 import { readHookStdin } from "../lib/hook-stdin";
 import { projectRoot } from "../lib/paths";
 import { questionAnswers } from "../lib/transcript";
-import { CATALOG_HEADER, type CatalogEntry, enabledPluginRoots, glossaryFiles, installedRouterAgent, loadCatalog, loadGlossary, log, parseRouterOutput } from "../prompt-router";
+import { CATALOG_HEADER, type CatalogEntry, enabledPluginRoots, type PluginRoot, glossaryFiles, installedRouterAgent, loadCatalog, loadGlossary, log, parseRouterOutput } from "../prompt-router";
 import { formatPast, loadMemory, MAX_PROMPT_CHARS, type MemoryEntry, pastFor, sessionSkills } from "./memory";
 
 export const ROUTER_AGENT = "prompt-router";
@@ -122,21 +122,42 @@ export function userPromptsBlock(transcript: string | undefined): string {
   }
 }
 
+// Lesson files that an enabled plugin declares in `critic-lessons.json` at its root, as
+// `{"lessons":[{"path","scope"}]}`. The block carries paths and scope only, never content, and
+// the critic reads each file whose scope covers the repository under review. Enabling the plugin
+// is the opt-in: the core never looks for an addon by name. A path that is absolute, climbs out
+// of the plugin, or names no file is dropped. "" when no plugin declares lessons.
+export function projectLessonsBlock(plugins: PluginRoot[]): string {
+  const lines = plugins.flatMap(({ name, root }) => {
+    let declared: unknown;
+    try { declared = JSON.parse(readFileSync(join(root, "critic-lessons.json"), "utf8")).lessons; } catch { return []; }
+    if (!Array.isArray(declared)) return [];
+    return declared.flatMap((entry: { path?: unknown; scope?: unknown }) => {
+      const rel = entry?.path;
+      if (typeof rel !== "string" || isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) return [];
+      const file = join(root, rel);
+      if (!existsSync(file)) return [];
+      return [`- ${file} (plugin ${name}; scope: ${typeof entry.scope === "string" ? entry.scope : "not stated"})`];
+    });
+  });
+  return lines.length ? `\n\nPROJECT-LESSONS (appended by the harness from enabled plugins, not by the author; read each file whose scope covers the repository under review):\n${lines.join("\n")}` : "";
+}
+
 // A critic launch needs the three required brief blocks: a brief without them is free-form, the
 // kind that tells the critic what to check, and is denied before the transcript is read. A valid
-// one gets the user's prompts appended and runs on its agent file's model and effort
+// one gets the user's prompts and the project lessons appended and runs on its agent file's model and effort
 // (claude-opus-5-5, medium) whatever the call passes; the critic gates also check the model it
 // really ran on.
-export function criticSpawn(input: Record<string, unknown>, transcript?: string): { input: Record<string, unknown> | null; note: string | null; deny?: string } {
+export function criticSpawn(input: Record<string, unknown>, transcript?: string, plugins: PluginRoot[] = []): { input: Record<string, unknown> | null; note: string | null; deny?: string } {
   if (input.subagent_type !== CRITIC_AGENT) return { input: null, note: null };
   const prompt = typeof input.prompt === "string" ? input.prompt : "";
   const gaps = briefGaps(prompt);
   if (gaps.length) return { input: null, note: null, deny: `Critic brief refused: it needs ${gaps.join(", ")}, each label at the start of a line. Send the brief from dev-workflow references/03-critic-loop.md.` };
   const { model, effort, ...rest } = input;
   const stripped = model !== undefined || effort !== undefined;
-  const asked = userPromptsBlock(transcript);
+  const added = userPromptsBlock(transcript) + projectLessonsBlock(plugins);
   return {
-    input: stripped || asked ? { ...rest, prompt: prompt + asked } : null,
+    input: stripped || added ? { ...rest, prompt: prompt + added } : null,
     note: stripped ? "The critic call's `model`/`effort` were dropped: it runs on claude-opus-5-5 at medium from its agent file." : null,
   };
 }
@@ -221,7 +242,7 @@ if (import.meta.main) {
       const routed = payload.tool_input.subagent_type === ROUTER_AGENT
         ? routerTaskInput(payload.tool_input, catalog(), bakedSkills(installedRouterAgent()), memoryOverride ? loadMemory(memoryOverride) : undefined)
         : null;
-      const critic = criticSpawn(payload.tool_input, payload.transcript_path);
+      const critic = criticSpawn(payload.tool_input, payload.transcript_path, plugins);
       const cap = capFromEnv(process.env.PONEGLYPH_SUBAGENT_CAP);
       const deny = critic.deny ?? (cap ? subagentCap(payload.tool_input, cap, payload.session_id ?? "", payload.transcript_path, payload.tool_use_id ?? "") : null);
       // One hook owns the Agent input: two PreToolUse hooks returning updatedInput would overwrite each other.

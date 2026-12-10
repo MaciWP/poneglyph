@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { criticReviews, parseEvents } from "../lib/critic-events";
+import { askUserQuestions, criticReviews, parseEvents } from "../lib/critic-events";
 import { decide, gateEnabled, gateRun, judgePlanExit, judgeStop } from "../critic-gate";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
 
@@ -47,6 +47,14 @@ describe("judgePlanExit", () => {
   it("allows after an answered plan review, and after later fixes in the same turn", () => {
     expect(judgePlanExit(ev(edit(PLAN_FILE, 40), review("c1", "plan"))).allow).toBe(true);
     expect(judgePlanExit(ev(edit(PLAN_FILE, 40), review("c1", "plan"), edit(PLAN_FILE, 12))).allow).toBe(true);
+  });
+
+  it("takes an ASK-USER answer row from the plan the exit submits, only when it quotes the user", () => {
+    const asking = `REVIEW-ID: plan-abc1234\nVERDICT: REVISE\nH1 [major] [style] x\nASK-USER: Is a bare id acceptable here?\nALTERNATIVE: none`;
+    const events = ev(edit(PLAN_FILE, 40), spawn("c1"), launch("c1"), deliver("c1", asking), prompt("urls siempre, nunca ids"));
+    const plan = (quote: string) => `${PLAN}\n| H1 | ✅ aceptado | hecho |\n| ASK-USER | resuelta | «${quote}» |`;
+    expect(judgePlanExit(events, plan("el id está justificado aquí"))).toMatchObject({ allow: false, reason: expect.stringContaining("ASK-USER 1 never reached") });
+    expect(judgePlanExit(events, plan("urls siempre, nunca ids")).allow).toBe(true);
   });
 
   it("re-arms only after a BLOCK, and at most twice per turn", () => {
@@ -203,6 +211,38 @@ describe("judgeStop coverage", () => {
 });
 
 describe("judgeStop", () => {
+  it("holds the close until every ASK-USER question reaches the user", () => {
+    const asking = `REVIEW-ID: feature-abc1234\nVERDICT: REVISE\nH1 [major] [style] raw id breaks the url convention\nQUESTIONS: none\nASK-USER: 1. Is a bare task id acceptable in the contract? 2. Keep the nested steps list?\nALTERNATIVE: none`;
+    const said = (text: string) => J({ type: "assistant", message: { content: [{ type: "text", text }] } });
+    const base = [prompt("usa urls como el resto, nunca ids sueltos"), edit(CODE, 30), spawn("c1"), launch("c1"), deliver("c1", asking)];
+    const rows = (a: string, b: string) => said(`| H1 | ✅ aceptado | hecho |\n| ASK-USER 1 | resuelta | «${a}» |\n| ASK-USER 2 | resuelta | «${b}» |`);
+    // A reason the Lead writes itself is not the user's answer.
+    expect(judgeStop(ev(base, said("| H1 | ✅ aceptado | añado la razón en la description |")), false)).toMatchObject({ allow: false, reason: expect.stringContaining("ASK-USER 1, 2 never reached the user") });
+    expect(judgeStop(ev(base, rows("el id está justificado aquí", "lista anidada se queda")), false).allow).toBe(false);
+    // Words the user typed before the question existed, or fewer than three, answer nothing.
+    expect(judgeStop(ev(base, rows("usa urls como el resto", "nunca ids sueltos")), false).allow).toBe(false);
+    const later = prompt("no, nada de ids: urls. Y la lista anidada se queda");
+    expect(judgeStop(ev(base, later, rows("nada de ids", "la lista anidada se queda")), false).allow).toBe(true);
+    const ask = (id: string, questions: string[], answers: Record<string, string> | null) => [
+      J({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "AskUserQuestion", input: { questions: questions.map((question) => ({ question, header: "x", options: [] })) } }] } }),
+      J({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "answered" }] }, ...(answers && { toolUseResult: { answers } }) }),
+    ];
+    const ok = said("| H1 | ✅ aceptado | hecho |");
+    // An unrelated question, or one the user never answered, does not carry the ASK-USER.
+    expect(judgeStop(ev(base, ask("q1", ["¿Abro la PR?"], { "¿Abro la PR?": "Sí" }), ok), false).allow).toBe(false);
+    const both = ["(ASK-USER 1) ¿Vale un id de tarea en el contract?", "¿Mantengo la lista de steps anidada (nested)?"];
+    expect(judgeStop(ev(base, ask("q2", both, null), ok), false).allow).toBe(false);
+    expect(judgeStop(ev(base, ask("q3", both, { [both[0]]: "No", [both[1]]: "Sí" }), ok), false).allow).toBe(true);
+    expect(judgeStop(ev(base, ask("q4", both.slice(0, 1), { [both[0]]: "No" }), ok), false)).toMatchObject({ allow: false, reason: expect.stringContaining("ASK-USER 2 never") });
+    expect(judgeStop(ev(base.slice(0, 4), deliver("c1", asking.replace(/ASK-USER: .*/, "ASK-USER: none")), ok), false).allow).toBe(true);
+  });
+
+  it("counts an ASK-USER question per numbered line or sentence, not per number inside one", () => {
+    expect(askUserQuestions("ASK-USER: Keep step 3) as is?\nALTERNATIVE: none")).toEqual(["Keep step 3) as is?"]);
+    expect(askUserQuestions("ASK-USER:\n1. First?\n2) Second?\nALTERNATIVE: none")).toEqual(["First?", "Second?"]);
+    expect(askUserQuestions("ASK-USER: none\nALTERNATIVE: none")).toEqual([]);
+  });
+
   it("allows a turn with no edits", () => {
     expect(judgeStop(ev(prompt("hola")), false).allow).toBe(true);
   });
@@ -419,6 +459,46 @@ describe("decide", () => {
   it("stays silent and unlogged on a workboard update and an ordinary Stop", () => {
     expect(decide({ hook_event_name: "PreToolUse", tool_name: "mcp__workboard__progress", tool_input: { update: { tasks: [{ id: "f1", state: "completed" }] } } }, ev(prompt(), edit(CODE, 50)))).toEqual({ out: "", log: null });
     expect(decide({ hook_event_name: "Stop" }, ev(prompt()))).toEqual({ out: "", log: null });
+  });
+});
+
+describe("judgePrCreate", () => {
+  const HEAD = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+  const branch = (id: string, artefact: string, verdict = "PROCEED") => [
+    J({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "Agent", input: { subagent_type: "critic", prompt: `MODE: feature\nGOAL: x\nARTEFACT: ${artefact}` } }] } }),
+    launch(id), deliver(id, report("feature", 1, verdict)), answer(1),
+  ];
+  const seen: string[][] = [];
+  const pr = (events: ReturnType<typeof ev>, head: string | null = HEAD, command = "gh pr create --draft --title x", git = (dir: string, args: string[]) => (seen.push([dir, ...args]), head)) =>
+    decide({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, cwd: "/r" }, events, git);
+  it("denies a PR with no review of the branch, one that names another commit, or only its last commits", () => {
+    expect(pr(ev(prompt("abre la pr"))).out).toContain("no `feature` review in this session");
+    expect(pr(ev(review("c1"))).out).toContain("is not a commit range ending in a sha");
+    expect(pr(ev(branch("c1", "origin/dev...0f0f0f0f"))).out).toContain("the last review covers 0f0f0f0f, but HEAD is a1b2c3d4e5");
+    expect(pr(ev(branch("c1", "HEAD~1...a1b2c3d4"))).out).toContain("part of the branch");
+  });
+  it("lets the PR through when the last review covers HEAD and counts", () => {
+    expect(pr(ev(branch("c1", "origin/dev...a1b2c3d4"))).out).toBe("");
+    expect(pr(ev(branch("c1", "origin/dev...a1b2c3d4"))).log).toBe("pr allow");
+    expect(pr(ev(branch("c1", "origin/dev...a1b2c3d4", "BLOCK"))).out).toContain("it is a BLOCK");
+    expect(pr(ev(branch("c1", "origin/dev...a1b2c3d4").slice(0, 3))).out).toContain("no answer row");
+  });
+  it("reads the commit the PR proposes: the repo a leading cd moves to, and its --head branch", () => {
+    seen.length = 0;
+    pr(ev(prompt("x")), HEAD, "cd ../other-repo && gh pr create --draft");
+    expect(seen.at(-1)).toEqual(["/other-repo", "rev-parse", "HEAD"]);
+    pr(ev(prompt("x")), HEAD, "gh -R o/r pr create --head feat/x");
+    expect(seen.at(-1)).toEqual(["/r", "rev-parse", "--verify", "feat/x^{commit}"]);
+  });
+  it("reads PR commands as remote-git does: options before pr, `pr new`; never a quoted mention", () => {
+    expect(pr(ev(prompt("x")), HEAD, "gh -R o/r pr create").out).toContain("no `feature` review");
+    expect(pr(ev(prompt("x")), HEAD, "gh pr new --fill").out).toContain("no `feature` review");
+    expect(pr(ev(prompt("x")), HEAD, 'git commit -m "feat(critic): gate gh pr create on a review"').log).toBeNull();
+  });
+  it("passes with a warning when HEAD cannot be read, and ignores other commands", () => {
+    expect(pr(ev(prompt("x")), null).out).toContain("no pude leer HEAD");
+    expect(pr(ev(prompt("x")), HEAD, "gh pr view 3").out).toBe("");
+    expect(pr(ev(prompt("x")), HEAD, "gh pr view 3").log).toBeNull();
   });
 });
 

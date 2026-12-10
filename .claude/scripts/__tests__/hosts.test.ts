@@ -15,11 +15,23 @@ const probe = (over: Partial<HostProbe> & { bins?: string[]; dirs?: string[] } =
 };
 
 describe("detectHosts", () => {
-  it("returns the three hosts in dependency order, none installed on a bare machine", () => {
+  it("returns the hosts in dependency order, none installed on a bare machine", () => {
     const hosts = detectHosts(probe());
+    expect(HOST_ORDER).toEqual(["claude", "codex", "grok", "agy", "freehand"]);
     expect(hosts.map((h) => h.name)).toEqual([...HOST_ORDER]);
     expect(hosts.every((h) => !h.installed)).toBe(true);
-    expect(hosts.map((h) => h.targets)).toEqual([[path.join(HOME, ".claude")], [path.join(HOME, ".codex")], [path.join(HOME, ".grok")]]);
+    expect(hosts.map((h) => h.targets)).toEqual([
+      [path.join(HOME, ".claude")], [path.join(HOME, ".codex")], [path.join(HOME, ".grok")],
+      [path.join(HOME, ".gemini", "config")], [path.join(HOME, ".freehand")],
+    ]);
+  });
+
+  it("Antigravity writes ~/.gemini/config but counts as installed only by its own CLI or folder", () => {
+    const agy = (p: HostProbe) => detectHosts(p).find((h) => h.name === "agy")!;
+    // Gemini CLI alone creates ~/.gemini/config.
+    expect(agy(probe({ dirs: [path.join(HOME, ".gemini", "config")] })).installed).toBe(false);
+    expect(agy(probe({ dirs: [path.join(HOME, ".gemini", "antigravity-cli")] })).installed).toBe(true);
+    expect(agy(probe({ bins: ["agy"] })).installed).toBe(true);
   });
 
   it("a CLI on PATH counts as installed even without a config home", () => {
@@ -30,8 +42,8 @@ describe("detectHosts", () => {
   });
 
   it("a config home counts as installed even without the CLI on PATH", () => {
-    const hosts = detectHosts(probe({ dirs: [path.join(HOME, ".codex"), path.join(HOME, ".grok")] }));
-    expect(hosts.map((h) => h.installed)).toEqual([false, true, true]);
+    const hosts = detectHosts(probe({ dirs: [path.join(HOME, ".codex"), path.join(HOME, ".grok"), path.join(HOME, ".freehand")] }));
+    expect(hosts.map((h) => h.installed)).toEqual([false, true, true, false, true]);
     expect(hosts[1].cli).toBeNull();
   });
 });
@@ -81,6 +93,17 @@ describe("host selection respects the twin dependency", () => {
 
   it("still pulls Claude in when only Grok is selected", () => {
     expect(selectHosts(detected, "grok").selected.map((h) => h.name)).toEqual(["claude", "grok"]);
+  });
+
+  it("pulls Claude in, once, for Antigravity and FreeHand too", () => {
+    const all = [
+      ...detected,
+      { name: "agy" as const, cli: "agy", targets: ["/h/.gemini/config"], installed: true },
+      { name: "freehand" as const, cli: "freehand", targets: ["/h/.freehand"], installed: true },
+    ];
+    const { selected, notes } = selectHosts(all, "freehand,agy");
+    expect(selected.map((h) => h.name)).toEqual(["claude", "agy", "freehand"]);
+    expect(notes).toHaveLength(1);
   });
 
   it("does not duplicate Claude when it is already selected", () => {

@@ -113,7 +113,7 @@ Verdict shapes: Proceed / Proceed with conditions / Investigate first / Reject.
 
 ## Related
 
-- `consult-model`: EXTERNAL second opinion (codex/grok); decide is the internal machinery. High-stakes calls can use both.
+- `aos-messages` consultation: EXTERNAL second opinion (Codex, Grok, agy); decide is the internal machinery. High-stakes calls can use both.
 - `drillme-clarify`: closes information gaps by asking the USER; decide weighs alternatives. Gaps first, decision second.
 - `flow` skill (plan phase): invokes the heavy tier when two or more technically reasonable alternatives surface.
 - `html-report`: renders the decision memo on request.

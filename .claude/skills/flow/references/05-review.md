@@ -101,7 +101,7 @@ the author's context) in mode `feature` over the whole approved diff, with the b
 answer table of `dev-workflow` `references/03-critic-loop.md`; its scope is full (path,
 solution, reuse, design, style, correctness, safety, evidence, scope). Record each finding and
 its answer in `review.md` with attribution; a disputed blocker or major goes to the user. On
-Codex and Grok, `consult-model` in refutation mode stands in, asked first. If no
+Codex and Grok, an `aos-messages` consultation in refutation mode stands in, asked first. If no
 agent can run, review inline and declare residual author bias in `review.md`; never skip the
 independence concern silently. Panels (≥4 perspectives) belong to decision review via
 `compare-and-decide`, never to code.

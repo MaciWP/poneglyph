@@ -43,7 +43,7 @@ const DESCRIPTION_CHARS = 600;
 
 const configDir = () => claudeConfigDir();
 
-export type RouterHost = "claude" | "codex" | "grok";
+export type RouterHost = "claude" | "codex" | "grok" | "agy";
 export interface CatalogEntry { name: string; description: string }
 // `effort`: why the task needs more reasoning than the session default ("" = it does not).
 export interface RouterResult { fixes: { heard: string; meant: string }[]; skills: { name: string; why: string }[]; effort?: string }
@@ -71,7 +71,7 @@ export function routablePrompt(raw: string, env: Record<string, string | undefin
   return text.slice(0, MAX_PROMPT_CHARS);
 }
 
-interface PluginRoot { name: string; root: string }
+export interface PluginRoot { name: string; root: string }
 
 // Enabled plugins installed for the user, or for the project that contains `cwd`.
 export function enabledPluginRoots(cwd: string, config = configDir()): PluginRoot[] {
@@ -252,6 +252,7 @@ const EFFORT_CALL: Record<RouterHost, string> = {
   claude: "`/effort high`",
   codex: "a restart with `-c model_reasoning_effort=xhigh`",
   grok: "a restart with `--effort xhigh`",
+  agy: "a restart with `--effort xhigh`",
 };
 export function effortLine(why: string, host: RouterHost = "claude"): string {
   return `Hard task (${why}): unless this session already runs at a higher effort, propose ${EFFORT_CALL[host]} to the user in one line before you start; the user decides.`;
@@ -382,6 +383,7 @@ const SKILL_CALL: Record<RouterHost, { line: (name: string) => string; how: stri
   claude: { line: (n) => `Skill(${n})`, how: "load the yes ones with the Skill tool" },
   codex: { line: (n) => `$${n}`, how: "read and follow the SKILL.md of the yes ones" },
   grok: { line: (n) => `/${n}`, how: "load the yes ones" },
+  agy: { line: (n) => n, how: "read and follow the SKILL.md of the yes ones" },
 };
 
 // The note names the prompt it belongs to: when the main model answers without a
@@ -417,6 +419,8 @@ export const ROUTER_PENDING_LINE =
 const routerDir = () => join(tmpdir(), "poneglyph-router");
 const NOTE_TTL_MS = 10 * 60_000;
 export const routerNoteFile = (session: string, dir = routerDir()) => join(dir, `${session.replace(/[^\w-]/g, "")}.note`);
+// agy: the prompt a session's last routed turn began with; a different one starts a new turn.
+export const routerTurnFile = (session: string, dir = routerDir()) => join(dir, `${session.replace(/[^\w-]/g, "")}.turn`);
 
 // Codex and Grok: the first tool call after the router finished takes the note, once.
 // A note older than NOTE_TTL_MS belongs to a prompt the model has long answered.
@@ -515,7 +519,7 @@ export function log(cwd: string, fields: Record<string, string | number>): void 
 if (import.meta.main) {
   const started = Date.now();
   const hostArg = process.argv[process.argv.indexOf("--host") + 1];
-  const host: RouterHost = hostArg === "codex" || hostArg === "grok" ? hostArg : "claude";
+  const host: RouterHost = hostArg === "codex" || hostArg === "grok" || hostArg === "agy" ? hostArg : "claude";
   let cwd = projectRoot(undefined);
   try {
     const raw = await readHookStdin();
@@ -544,7 +548,7 @@ if (import.meta.main) {
         ms: Date.now() - started, skills: result?.skills.map((s) => s.name).join(",") || "-", fixes: result?.fixes.length ?? 0, effort: result?.effort ? "high" : "-", past: past.length,
         attended: process.env.CLAUDE_CODE_SESSION_ATTENDED ?? "-", entry: process.env.CLAUDE_CODE_ENTRYPOINT ?? "-",
         ...costFields(run.stdout),
-        // The full id: Codex and Grok ids are UUIDv7, so sessions opened a minute apart share `session`.
+        // The full id: Codex and Grok ids are UUIDv7 (agy's are UUIDs too), so sessions opened a minute apart share `session`.
         sid: session || "-",
       });
       if (note && host === "claude") process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: note } }));

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUDGET_LINE, SONNET_BUDGET_LINE } from "../lib/haiku-budget";
-import { agentTask, bakedSkills, briefGaps, CRITIC_BRIEF, capFromEnv, criticSpawn, modelNudge, RETRY_REASON, routerTaskInput, subagentCap } from "../router/agent-hooks";
+import { agentTask, bakedSkills, briefGaps, CRITIC_BRIEF, capFromEnv, criticSpawn, modelNudge, projectLessonsBlock, RETRY_REASON, routerTaskInput, subagentCap } from "../router/agent-hooks";
 import { ignoreLearned } from "./learned-fixture";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
 
@@ -205,6 +205,25 @@ describe("criticSpawn", () => {
     const ok = call(brief);
     expect(ok.permissionDecision).toBe("allow");
     expect(ok.updatedInput).toEqual({ subagent_type: "critic", prompt: `${brief}\n\nUSER-PROMPTS (appended by the harness from the session transcript, not by the author):\n[1 of 1] implementa la parte b del plan` });
+  });
+  test("appends the lesson paths an enabled plugin declares, and drops paths that leave the plugin", () => {
+    const root = mkdtempSync(join(tmpdir(), "critic-lessons-"));
+    const addon = join(root, "addon");
+    mkdirSync(join(addon, "skills", "acme-lessons"), { recursive: true });
+    writeFileSync(join(addon, "skills", "acme-lessons", "SKILL.md"), "# lessons");
+    writeFileSync(join(root, "outside.md"), "# not the plugin's");
+    writeFileSync(join(addon, "critic-lessons.json"), JSON.stringify({ lessons: [
+      { path: "skills/acme-lessons/SKILL.md", scope: "acme repos" },
+      { path: "../outside.md", scope: "x" }, { path: join(root, "outside.md") }, { path: "skills/missing.md" }, { scope: "no path" },
+    ] }));
+    const plain = join(root, "plain");
+    mkdirSync(plain);
+    const plugins = [{ name: "acme", root: addon }, { name: "plain", root: plain }];
+    expect(projectLessonsBlock(plugins)).toBe(`\n\nPROJECT-LESSONS (appended by the harness from enabled plugins, not by the author; read each file whose scope covers the repository under review):\n- ${join(addon, "skills", "acme-lessons", "SKILL.md")} (plugin acme; scope: acme repos)`);
+    expect(String(criticSpawn({ subagent_type: "critic", prompt: brief }, undefined, plugins).input?.prompt)).toStartWith(`${brief}\n\nPROJECT-LESSONS`);
+    expect(projectLessonsBlock([{ name: "plain", root: plain }])).toBe("");
+    writeFileSync(join(addon, "critic-lessons.json"), "{ not json");
+    expect(projectLessonsBlock(plugins)).toBe("");
   });
   test("ignores other agents, and the model nudge skips the critic", () => {
     expect(criticSpawn({ subagent_type: "Explore", prompt: "x", model: "haiku" })).toEqual({ input: null, note: null });

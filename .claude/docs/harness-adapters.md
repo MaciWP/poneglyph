@@ -30,15 +30,12 @@ Claude settings recipes still configure Claude when read from another host.
 
 ## Consultations
 
-A bounded, read-only opinion from another model (“Consulta a Codex”) loads
-`consult-model`, which returns an opinion for the Lead to verify. The route
-depends on the user's action, not on the current host.
-
-For consultations, Claude Code uses the official Codex/Grok plugin bridges; other
-hosts use the [CLI adapters](../skills/consult-model/references/adapters.md).
-An explicitly requested plugin must be available before that route can proceed;
-if it is unavailable, ask before substituting a CLI. Explanations, quoted examples
-and hook hints authorize no launch.
+A bounded opinion from another model (“Consulta a Codex”) loads `aos-messages`: the Lead
+opens that model's session in its own Deck with `aos create` and talks to it by message
+([references/consult.md](../skills/aos-messages/references/consult.md)). The answer is a
+hypothesis for the Lead to verify. Without Agentic OS, Claude Code uses the official
+Codex/Grok plugins; with neither, report the gap and ask. Explanations, quoted examples and
+hook hints authorize no launch.
 
 ## Critic
 
@@ -46,7 +43,7 @@ and hook hints authorize no launch.
 |---|---|---|
 | `critic` agent (`agents/critic.md`, synced to `~/.claude/agents/`) and `critic-gate.ts` | ausente | ausente |
 
-On Codex and Grok the fallback is `consult-model` in refutation mode with the brief of
+On Codex and Grok the fallback is an `aos-messages` consultation in refutation mode with the brief of
 `dev-workflow` `references/03-critic-loop.md`; it is an other-provider call, so it is asked
 first. Port trigger: those hosts used for real work.
 
@@ -94,6 +91,30 @@ With the router in place, Codex keeps its skill catalog near names-only
 (`[skills] max_context_tokens`, set by sync-codex); Grok keeps its descriptions.
 [Grok hooks](https://docs.x.ai/build/features/hooks).
 
+### Antigravity (`agy`) and FreeHand
+
+Both read an AGENTS.md and Agent Skills directories from one config home, so one engine
+(`scripts/lib/agents-md-host.ts`) installs them: sync-codex's generated AGENTS.md and core
+skill links, without its `$name` wrappers. FreeHand also gets each shared command as
+`~/.freehand/commands/<name>.md`, a prompt that reads the source. agy fails the sync when the
+AGENTS.md passes its 24 KB read limit. Both run commands without asking, so their shell gate
+also denies a skipped git hook, `rm -rf` (`removesRecursively`, a guard, not a boundary) and
+remote git without the user's order.
+
+| Shared operation | Antigravity 1.5.26 | FreeHand 0.1.3 |
+|---|---|---|
+| Hook file | `~/.gemini/config/hooks.json`: the `poneglyph` group; other groups (Orca's) kept | `~/.freehand/config.json`: one `hooks.pre_bash` entry; other settings kept |
+| Shell gate | PreToolUse on `run_command`, `{"decision":"deny"}` | `pre_bash`: exit 2 and the reason on stderr; its own error exits 0 |
+| Remote git | Allowed when `lastUserInput` (the user's message) asks for it | Always denied: no user message reaches hooks |
+| Prompt router | PreInvocation: a new message starts it; a later call of the turn takes the note through `injectSteps` | None: its other events drop their output |
+| Secret heuristic | Injected into the model at the next message's first PreInvocation | Explicit review command |
+
+Probed on agy 1.5.26: a hook's non-zero exit does not block, and Stop's `systemMessage` is not
+shown. On FreeHand 0.1.3 (source read): `on_session_start`, `post_bash` and `post_turn`
+discard what a hook prints. FreeHand is an alpha: re-probe both after an update.
+ponytail: Poneglyph's subagents (critic, prompt-router) are not installed in either; install
+them when a crew runs agy or FreeHand as its lead.
+
 ## Install and verify
 
 Preview before execution. Preserve matching links, native settings and other
@@ -108,6 +129,8 @@ and verification:
 bun .claude/scripts/sync-claude.ts --status      # one host at a time
 bun .claude/scripts/sync-codex.ts --status
 bun .claude/scripts/sync-grok.ts --status
+bun .claude/scripts/sync-agy.ts --status
+bun .claude/scripts/sync-freehand.ts --status
 bun run check:config
 bun run doctor --ci
 bun run doctor
@@ -224,3 +247,5 @@ names from the active host at runtime, never from memory:
   `-m` only for a tier the user named, and never name a tier the host does not expose.
 - **Grok Build**: inspect `grok models` / `grok --help` and use an approved model
   with a supported effort. On a single-model host, model choice is N/A; say so.
+- **Antigravity** and **FreeHand**: no subagent tool is installed; the session's own model
+  is the only tier. A cheaper or stronger tier is a new session the user starts.

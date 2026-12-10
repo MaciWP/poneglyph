@@ -135,7 +135,7 @@ Numeric claims: quote-anchor or `[Suposición]` / `UNVERIFIED` (research-rigor P
 |-----------|-------------|
 | Trivial fact, one known file/URL | Answer inline, no skill ceremony |
 | Pre-code API/deprecation check inside a plan | `flow` (plan phase) → `references/plan/02-research.md` |
-| External model second opinion | `consult-model` |
+| External model second opinion | `aos-messages` (consult another model) |
 | Choose between options already researched | `compare-and-decide` |
 | User wants a full feature pipeline | `/flow-lifecycle` |
 
@@ -164,5 +164,5 @@ Numeric claims: quote-anchor or `[Suposición]` / `UNVERIFIED` (research-rigor P
 - `prompt-design`: delegation-prompt review (Context 3)
 - `flow/references/plan/02-research.md`: deep research *for planning code* (anti-obsolescence)
 - `/expert-role research` · `/expert-role shopping`, compose this skill + tools / `compare-and-decide`
-- `consult-model`: other-model hypothesis, not a substitute for primary sources
+- `aos-messages` consultation: other-model hypothesis, not a substitute for primary sources
 - `references/escalation.md`: budget table + agent prompt template

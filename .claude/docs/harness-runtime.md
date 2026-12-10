@@ -1,11 +1,11 @@
 # Shared runtime contract
 
-Delivered to Codex (inside the generated AGENTS.md) and Grok (`~/.grok/rules/`). Claude
+Delivered to Codex, Antigravity and FreeHand (inside the generated AGENTS.md) and Grok
+(`~/.grok/rules/`). Claude
 resolves these natively and does not load this file.
 
-The shared resource root is `<Poneglyph source root>/.claude` in Codex, and
-`~/.claude/` in Claude and Grok. Codex prints its source root in generated
-AGENTS.md.
+The shared resource root is `<Poneglyph source root>/.claude` in Codex, Antigravity and
+FreeHand, and `~/.claude/` in Claude and Grok. The generated AGENTS.md prints the source root.
 
 Resolve `${CLAUDE_SKILL_DIR}` to the directory of the loaded SKILL.md on every
 host. Resolve its relative resources there. Resolve Poneglyph `.claude/scripts/`
@@ -18,7 +18,8 @@ authoritative. A skill cannot provide a missing tool or authorize an agent launc
 If a named skill is absent from the host catalog, inspect enabled installed
 plugins for its SKILL.md. Verify its path and enabled state before reading it.
 
-Commands share their source. Claude/Grok use `/name`; Codex uses `$name`.
+Commands share their source. Claude, Grok and FreeHand use `/name`; Codex uses `$name`;
+Antigravity has none: read the command file under the resource root.
 Treat `$ARGUMENTS` as the supplied arguments when the host does not expand it.
 
 Before completing code changes in a Git worktree, run the project's checks and

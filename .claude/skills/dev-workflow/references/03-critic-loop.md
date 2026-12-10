@@ -51,13 +51,20 @@ finding's fix and reviews that change, on a budget of about 20 tool calls. Reche
 and relaunches 1.8, against 1.7 for a first review, and both found about 1.2 blockers and majors
 per dollar against 1.8. A new moment gets a full brief without `PRIOR`, and so does a relaunch of
 a run cut at its turn limit: it delivered no review to carry.
-ponytail: the Lead copies `PRIOR` by hand and no report splits follow-up rounds; at the next
-remeasure add a `PRIOR` split to `critic-report.ts`, and if copied findings drift, have
-`router/agent-hooks.ts` fill `PRIOR` from the transcript as it does `USER-PROMPTS`.
+`bun .claude/scripts/critic-trend.ts` gives cost and yield per week, follow-up rounds and their
+`PRIOR` share included, beside the week's critic config commits.
+ponytail: the Lead copies `PRIOR` by hand; when fewer than half the follow-up rounds carry it, or
+copied findings drift, have `router/agent-hooks.ts` fill `PRIOR` from the transcript as it does `USER-PROMPTS`.
 
 The hook appends `USER-PROMPTS` from the transcript: what the user typed, prompts and
 `AskUserQuestion` answers alike, the first entry and the last four. The critic holds `GOAL` and
-`USER-DECISIONS` against it.
+`USER-DECISIONS` against it. It also appends `PROJECT-LESSONS`: the lesson files that enabled
+plugins declare in a `critic-lessons.json` at their root, as paths with a scope.
+
+**Before a PR.** Before `gh pr create`, launch a `feature` review of the whole branch with
+`ARTEFACT: <base>...<sha>`, where `<base>` is the PR's base branch and `<sha>` the output of
+`git rev-parse HEAD` in the repository the PR comes from. A commit after that review needs a new one. On Claude, the gate denies `gh pr create` until the last `feature`
+review names the current `HEAD` and is fully answered.
 
 Forbidden in the brief: an opinion on the work ("I think it's fine", "already verified"), an
 instruction about what to check, what to skip or how to reply, the author's reasoning beyond
@@ -80,6 +87,9 @@ REVIEW-ID: feature-1a2b3c4
 ```
 
 - ✅ aceptado: the fix is made before moving on, or scheduled in the plan with its trigger.
+  A row that adds a reason, a comment or a description in place of the fix the finding asks for
+  is a dispute, whatever its icon: write it as ❌ with its evidence. A disputed blocker or major
+  goes to the user.
 - One row may answer several ids when they start it (`| H9, H10 | ✅ aceptado | … |`).
 - ❌ en disputa (also `rechazado`, `no aceptado`): needs evidence, not preference, beyond the
   choice words; a bare ❌ does not count. The gate reads the last row with a choice for each
@@ -90,10 +100,12 @@ REVIEW-ID: feature-1a2b3c4
   a repo rule, or behaviour), never "too small".
 - `QUESTIONS` asking for a command: run it and put the output in the row of the finding it settles.
 - `ASK-USER`: each question goes to the user through `AskUserQuestion` before the work moves on.
-  The Lead may close one only by quoting the user's own words from this session that settle it,
-  in a row `| ASK-USER n | resuelta | «quote» |`. Otherwise it asks, and never answers in the
-  user's place.
-- `VERDICT`: `BLOCK` is a blocker, `REVISE` a major, `PROCEED` neither. Minors come one line
+  Name it in the question (`ASK-USER 1`). The Lead may close one without asking only by quoting
+  three or more words the user typed after the review that settle it, in a row
+  `| ASK-USER n | resuelta | «quote» |`. It never answers in the user's place.
+- `VERDICT`: `BLOCK` is a blocker whose fix needs another review, `REVISE` a major or a blocker
+  with a local fix, `PROCEED` neither. A blocker under `REVISE` is fixed in the same turn, never
+  scheduled; a disputed one still goes to the user. Minors come one line
   each under any verdict, and each still needs its row.
 - `VERDICT: BLOCK`: fix it, then launch one more review of the fix (see Freshness).
 
@@ -103,9 +115,11 @@ A review counts when the critic's result was delivered complete with `VERDICT` a
 of the expected mode, it ran on `claude-opus-5-5`, and every `H#` has its `| H# |` row after the
 delivery and before the next review's. A spawn that is pending, killed, partial, denied for its
 brief or of another mode does not count, and neither does one cut at its 80 turns
-(its result says it stopped at its turn limit, no `VERDICT`): relaunch it with a narrower `ARTEFACT`. The gate checks that the row exists, not that the fix
-was made, that a dispute reached the user or that an `ASK-USER` question was asked: all three
-stay the Lead's duty.
+(its result says it stopped at its turn limit, no `VERDICT`): relaunch it with a narrower `ARTEFACT`. Each `ASK-USER` question of the
+last review also needs an answer: an `AskUserQuestion` after the delivery that the user answered
+and that names it or shares two words with it, or an `| ASK-USER n |` row whose «quote» of three
+or more words the user typed after the delivery. The gate checks that the row exists, not that
+the fix was made or that a dispute reached the user: both stay the Lead's duty.
 
 **Freshness.** One review per moment. Fixes after a `PROCEED` or `REVISE` stay covered at any size
 until a new turn opens (a human prompt, or a courier or peer message delivered while idle); the
@@ -121,5 +135,5 @@ Log: `<project>/.claude/learned/critic-gate.log`.
 
 ## Other hosts
 
-Codex and Grok have no `critic` (`docs/harness-adapters.md`). Fallback: `consult-model` in
+Codex and Grok have no `critic` (`docs/harness-adapters.md`). Fallback: an `aos-messages` consultation in
 refutation mode with the same brief, asked first like any unrequested other-provider call.

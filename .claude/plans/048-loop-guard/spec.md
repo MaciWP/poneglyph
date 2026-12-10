@@ -69,7 +69,7 @@ Executed disposable `claude -p --model haiku --settings "$TMPDIR/probe-settings.
 - Empirical proof from `~/.claude/learned/hook-runs/2026-12.jsonl`: in the initial 36-session audit, **188 of 188** `is_error=true` failures did not fire `PostToolUse` (the 21 within ±3 s were adjacent successful calls of the same tool; across all 79 Dec-2026 sessions with `hook-runs`, 497/498 isolated failures had 0 `PostToolUse` events within 1 s, and the live Claude Code 2.1.341 probe above directly confirmed failing `Bash` fires `PostToolUseFailure` and zero `PostToolUse`).
 - Secondary reasons against Design A: `turn-nudges.ts:169` skips all subagents (`if (payload.agent_id) return null;`, where error rate is 3× higher: 8.4% vs 2.8%), `turn-nudges.ts` parses Claude JSONL transcripts (`.claude/rules/paths/hooks.md:10` forbids parsing other hosts' transcripts), and `turn-nudges.ts:197` runs `learnedLog()` (`git check-ignore`) unconditionally on every invocation.
 
-**Measured latency baseline** (`bun .claude/plans/048-loop-guard/bench-hooks.ts --native-hook /Users/oriol/Desktop/Bjumper/PERSONAL/REPO/poneglyph/.claude/hooks/native-hook.ts`):
+**Measured latency baseline** (`bun .claude/plans/048-loop-guard/bench-hooks.ts --native-hook <repo-root>/.claude/hooks/native-hook.ts`):
 
 | Measurement | Runs | Mean | p50 | p95 | p99 |
 |---|---:|---:|---:|---:|---:|
@@ -190,7 +190,7 @@ All five hosts share `.claude/hooks/lib/loop-guard.ts`, adapted to each host's e
 
 No changes required to `CLAUDE.md`, `AGENTS.md`, `.claude/docs/system-inventory.md`, `.claude/skills/agent-routing/**`, `.claude/scripts/sync-*.ts`, `.claude/scripts/lib/hosts.ts`, `package.json`, or lock files.
 
-All diffs below are real unified diffs against `/Users/oriol/Desktop/Bjumper/PERSONAL/REPO/poneglyph` (main checkout copy as of 2026-12-10).
+All diffs below are real unified diffs against `<repo-root>` (main checkout copy as of 2026-12-10).
 
 ### 5.1 `.claude/settings.global.json`
 
@@ -396,7 +396,7 @@ All diffs below are real unified diffs against `/Users/oriol/Desktop/Bjumper/PER
 ### Reproducible scripts committed with this plan
 
 1. **Transcript audit & outcome metric**: `bun .claude/plans/048-loop-guard/scan-loops.ts --days 30` (`.claude/plans/048-loop-guard/scan-loops.ts`; promoted to `.claude/scripts/loop-scan.ts` in Phase 2).
-2. **Latency benchmark**: `bun .claude/plans/048-loop-guard/bench-hooks.ts --native-hook /Users/oriol/Desktop/Bjumper/PERSONAL/REPO/poneglyph/.claude/hooks/native-hook.ts` (`.claude/plans/048-loop-guard/bench-hooks.ts`).
+2. **Latency benchmark**: `bun .claude/plans/048-loop-guard/bench-hooks.ts --native-hook <repo-root>/.claude/hooks/native-hook.ts` (`.claude/plans/048-loop-guard/bench-hooks.ts`).
 
 ### Why `C-RETRY` cannot be the outcome metric (30-day split of the 23 failing turns)
 

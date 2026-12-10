@@ -181,6 +181,12 @@ async function main(): Promise<void> {
       const gx = await run(["bun", ".claude/scripts/sync-grok.ts", "--status"]);
       checks.push({ name: "Grok adapter (configuration)", status: statusFromSyncOutput(gx.out, gx.code), detail: "Style, native hook configuration, and Claude compatibility; no model or MCP connection." });
     } else checks.push(skipped("Grok adapter (configuration)"));
+    for (const [host, label] of [["agy", "Antigravity"], ["freehand", "FreeHand"]] as const) {
+      const name = `${label} adapter (sync-${host} --status)`;
+      if (!hosts.get(host)!.installed) { checks.push(skipped(name)); continue; }
+      const out = await run(["bun", `.claude/scripts/sync-${host}.ts`, "--status"]);
+      checks.push({ name, status: statusFromSyncOutput(out.out, out.code), detail: "Doctrine, skills and native hook configuration; no model call." });
+    }
   }
 
   if (hosts.get("claude")!.cli) {

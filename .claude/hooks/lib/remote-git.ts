@@ -266,6 +266,36 @@ export function remoteActions(command: string, depth = 0): RemoteAction[] {
   return [...found];
 }
 
+// `rm` with a recursive and a force flag, read like `remoteActions`: quotes respected, nested
+// shells (`bash -c`, `eval`, `$(…)`, a heredoc into a shell) to three levels, and a runner in
+// front (`sudo -u me rm`, `xargs rm`). For agents that run commands unasked (native-hook.ts).
+// A guard against the honest shortcut, not a boundary: a script or `find -delete` passes.
+const RUNNERS = new Set(["sudo", "doas", "command", "exec", "nohup", "env", "xargs", "time", "nice"]);
+export function recursiveRemoval(command: string, depth = 0): boolean {
+  const { statements, nested } = tokenize(command);
+  const bodies = [...nested];
+  for (const words of statements) {
+    nestedOf(words, bodies);
+    const first = commandIndex(words);
+    const texts = words.slice(first).map((w) => w.text);
+    const at = RUNNERS.has(commandName(texts[0] ?? "")) ? texts.findIndex((w) => commandName(w) === "rm") : commandName(texts[0] ?? "") === "rm" ? 0 : -1;
+    if (at < 0) continue;
+    let recursive = false;
+    let force = false;
+    for (const word of texts.slice(at + 1)) {
+      if (word === "--") break;
+      if (word === "--recursive") recursive = true;
+      else if (word === "--force") force = true;
+      else if (/^-[a-zA-Z]+$/.test(word)) {
+        recursive ||= /[rR]/.test(word);
+        force ||= word.includes("f");
+      }
+    }
+    if (recursive && force) return true;
+  }
+  return depth < 3 && bodies.some((body) => recursiveRemoval(body, depth + 1));
+}
+
 // A git hook is never skipped, asked or not (CLAUDE.md §Hard rules). The shapes read here:
 // `--no-verify` on the git commands that run hooks, `git commit -n`, a hook manager's off switch
 // (`SKIP=…`, `HUSKY=0`, `HUSKY_SKIP_HOOKS=…`, `LEFTHOOK=0`) that reaches a command that runs hooks,
@@ -553,7 +583,7 @@ export function factoryReading(command: string, depth = 0): FactoryItem[] {
 // One git query in `dir`: its trimmed stdout, or null when it fails. Injected so tests need no repo.
 export type Git = (dir: string, args: string[]) => string | null;
 
-const realGit: Git = (dir, args) => {
+export const realGit: Git = (dir, args) => {
   const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] });
   return r.status === 0 ? r.stdout.trim() : null;
 };
@@ -1022,7 +1052,7 @@ function denialReason(missing: RemoteAction[]): string {
   return `${names} publishes to the remote and the user did not ask for it in this turn's message (CLAUDE.md §Hard rules). Do not retry it in another form. Stop and ask the user, in chat or with AskUserQuestion; it runs once he asks for it in any wording that names the action ("haz push", "abre la PR", "mergea la PR"), says "sí" to your offer, or picks an answer that names it. A force push always needs the words ("haz push --force").`;
 }
 
-const BYPASS_REASON = "Skipping a git hook (`--no-verify`, `git commit -n`, `SKIP=`, `HUSKY=0`, `core.hooksPath`, `pre-commit uninstall`, removing or disabling a file in `.git/hooks`) is denied in every session, asked or not (CLAUDE.md §Hard rules). When a hook fails, fix what it reports. Do not retry it in another form; the user can run the command himself with the `!` prefix.";
+export const BYPASS_REASON = "Skipping a git hook (`--no-verify`, `git commit -n`, `SKIP=`, `HUSKY=0`, `core.hooksPath`, `pre-commit uninstall`, removing or disabling a file in `.git/hooks`) is denied in every session, asked or not (CLAUDE.md §Hard rules). When a hook fails, fix what it reports. Do not retry it in another form; the user can run the command himself with the `!` prefix.";
 
 const SUBAGENT_REASON = "Remote git (push, PR create/merge) never runs inside a subagent: its prompt comes from the Lead, not from the user. Report back and let the Lead run it after the user asks.";
 

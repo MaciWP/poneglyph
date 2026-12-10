@@ -1,11 +1,11 @@
 #!/usr/bin/env bun
 // .claude/commands/sync-poneglyph.ts, one sync for every installed harness.
 //
-// Detects Claude Code, Codex and Grok Build (CLI on PATH or config home present), shows the
-// detected set, asks once, then runs the per-host engines in dependency order:
-//   sync-claude → sync-codex (one run per profile) → sync-grok
+// Detects Claude Code, Codex, Grok Build, Antigravity (agy) and FreeHand (CLI on PATH or config
+// home present), shows the detected set, asks once, then runs the per-host engines in order:
+//   sync-claude → sync-codex (one run per profile) → sync-grok → sync-agy → sync-freehand
 // Engine-only flags (--check --unlink --validate-hooks --method --home-dir) stay on the
-// engines: bun .claude/scripts/sync-{claude,codex,grok}.ts --help
+// engines: bun .claude/scripts/sync-{claude,codex,grok,agy,freehand}.ts --help
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
@@ -31,9 +31,11 @@ const ENGINES: Record<HostName, string> = {
   claude: path.join(".claude", "scripts", "sync-claude.ts"),
   codex: path.join(".claude", "scripts", "sync-codex.ts"),
   grok: path.join(".claude", "scripts", "sync-grok.ts"),
+  agy: path.join(".claude", "scripts", "sync-agy.ts"),
+  freehand: path.join(".claude", "scripts", "sync-freehand.ts"),
 };
 
-// Default = every detected host. `--hosts a,b` overrides detection; `all` forces the three.
+// Default = every detected host. `--hosts a,b` overrides detection; `all` forces every host.
 // Grok reuses ~/.claude, so selecting it always pulls Claude in.
 export function selectHosts(detected: DetectedHost[], hostsFlag?: string): { selected: DetectedHost[]; notes: string[] } {
   const byName = new Map(detected.map((h) => [h.name, h]));
@@ -50,11 +52,12 @@ export function selectHosts(detected: DetectedHost[], hostsFlag?: string): { sel
     names.push("claude");
     notes.push("Grok reuses the shared Claude layer (~/.claude): Claude is synced first.");
   }
-  // sync-codex embeds the style twin that the Claude engine regenerates, so a Codex-only
-  // run would install whatever twin happens to be on disk.
-  if (names.includes("codex") && !names.includes("claude")) {
+  // sync-codex, sync-agy and sync-freehand embed the style twin that the Claude engine
+  // regenerates, so a run without Claude would install whatever twin happens to be on disk.
+  for (const twin of ["codex", "agy", "freehand"] as const) {
+    if (!names.includes(twin) || names.includes("claude")) continue;
     names.push("claude");
-    notes.push("Codex embeds the style twin the Claude engine regenerates: Claude is synced first.");
+    notes.push(`${twin === "codex" ? "Codex" : twin === "agy" ? "Antigravity" : "FreeHand"} embeds the style twin the Claude engine regenerates: Claude is synced first.`);
   }
   const selected = HOST_ORDER.filter((n) => names.includes(n)).map((n) => byName.get(n)!);
   return { selected, notes };
@@ -90,7 +93,8 @@ export function formatDetection(detected: DetectedHost[], selected: ReadonlySet<
 
 function usage(): void {
   console.log(`
-sync-poneglyph - sync Poneglyph into every installed harness (Claude Code, Codex, Grok Build)
+sync-poneglyph - sync Poneglyph into every installed harness (Claude Code, Codex, Grok Build,
+Antigravity, FreeHand)
 
 Usage:
   bun .claude/commands/sync-poneglyph.ts [--status|--execute] [--backup] [--force] [--hosts LIST] [--no-validate]
@@ -99,20 +103,23 @@ Options:
   (none)          Preview: detect hosts and show what each engine would change
   --status        Show the current state of every detected host
   --execute       Apply changes (asks once; add --force to skip the prompt)
-  --backup        Save existing content before replacing (required by Codex/Grok when a target exists)
+  --backup        Save existing content before replacing (required by Codex, Grok, agy and FreeHand when a target exists)
   --force         No confirmation prompt; required without an interactive terminal
-  --hosts LIST    Override detection: comma list of claude,codex,grok, or "all"
+  --hosts LIST    Override detection: comma list of claude,codex,grok,agy,freehand, or "all"
   --no-validate   Skip the 'claude doctor' acceptance check of the generated settings.json (Claude only)
   -h, --help      Show this help
 
 Detection: a host counts as installed when its CLI resolves on PATH or its config home exists
-(~/.claude · ~/.codex and $CODEX_HOME · ~/.grok). Codex runs once per existing profile, ~/.codex first.
-Order: claude → codex → grok (Codex embeds the style twin Claude regenerates; Grok reuses ~/.claude).
+(~/.claude · ~/.codex and $CODEX_HOME · ~/.grok · ~/.gemini/antigravity-cli · ~/.freehand). Codex
+runs once per existing profile, ~/.codex first. Order: claude → codex → grok → agy → freehand
+(Codex, agy and FreeHand embed the style twin Claude regenerates; Grok reuses ~/.claude).
 
 Per-host engines keep their own flags (--check, --unlink, --validate-hooks, --method, --home-dir):
   bun .claude/scripts/sync-claude.ts --help
   bun .claude/scripts/sync-codex.ts --help
   bun .claude/scripts/sync-grok.ts --help
+  bun .claude/scripts/sync-agy.ts --help
+  bun .claude/scripts/sync-freehand.ts --help
 `);
 }
 

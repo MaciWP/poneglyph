@@ -15,15 +15,18 @@
 // A spawn can therefore show several deliveries; consumers take the first complete one.
 // Shell commands name POSIX paths; win32 `join` would turn them into backslashes the note patterns miss.
 import { posix } from "node:path";
-import { isHumanOrigin, queuedPromptOf, tag, userPromptOf } from "./transcript";
+import { foldText } from "./language";
+import { isHumanOrigin, questionAnswers, queuedPromptOf, tag, userPromptOf } from "./transcript";
 
 export type CriticMode = "plan" | "feature" | "doubt";
 
 export type Event =
   | { kind: "edit"; idx: number; path: string; lines: number }
-  | { kind: "spawn"; idx: number; id: string; type: string; async: boolean; resolvedModel?: string }
+  /** `artefact`: the brief's `ARTEFACT:` line, for the gate before a PR. */
+  | { kind: "spawn"; idx: number; id: string; type: string; async: boolean; resolvedModel?: string; artefact?: string }
   | { kind: "result"; idx: number; id: string; status: string; text: string }
-  | { kind: "tool"; idx: number; id: string; name: string; input: Record<string, unknown>; ok?: boolean }
+  /** `answer`: what the user chose and typed in an `AskUserQuestion`; absent when the model prefilled it. */
+  | { kind: "tool"; idx: number; id: string; name: string; input: Record<string, unknown>; ok?: boolean; answer?: string }
   | { kind: "text"; idx: number; text: string }
   /** `| H# |` row lines found in a tool call's input: what was already written before a delivery. */
   | { kind: "rows"; idx: number; lines: string[] }
@@ -99,7 +102,9 @@ export function withPlanRows(r: Review, plan: string, events: Event[]): Review &
   // A plan row with evidence also replaces a visible bare ❌.
   const answers = r.answers.map(([h, a]) => [h, a === null || a === "disputed-no-evidence" ? (fresh && answerOf(h, fresh)) || a : a] as const);
   const unanswered = answers.filter(([, a]) => a === null).map(([h]) => h);
-  return { ...r, answers, unanswered, disputedNoEvidence: answers.filter(([, a]) => a === "disputed-no-evidence").map(([h]) => h), repeated: stale ? unanswered.filter((h) => answerOf(h, stale) !== null) : [] };
+  // An ASK-USER row quotes the user after the delivery, so an earlier review's row cannot pass as one.
+  const askUnanswered = r.askUnanswered?.length && plan ? askUserUnanswered(r.ask ?? [], plan, events, r.resultIdx).filter((n) => r.askUnanswered!.includes(n)) : r.askUnanswered;
+  return { ...r, answers, unanswered, askUnanswered, disputedNoEvidence: answers.filter(([, a]) => a === "disputed-no-evidence").map(([h]) => h), repeated: stale ? unanswered.filter((h) => answerOf(h, stale) !== null) : [] };
 }
 const unquote = (s: string) => s.replace(/^(['"])(.*)\1$/, "$2");
 
@@ -225,6 +230,7 @@ export function parseEvents(lines: Iterable<string>): Event[] {
   const tools = new Map<string, Of<"tool">>();
   const byAgentId = new Map<string, string>();
   const planFiles = new Map<string, string>();
+  const answersOf = questionAnswers();
   let idx = 0;
   for (const line of lines) {
     idx++;
@@ -273,7 +279,8 @@ export function parseEvents(lines: Iterable<string>): Event[] {
         const seen = strings(input).flatMap((v) => rowLines(v, true));
         if (seen.length) out.push({ kind: "rows", idx, lines: seen });
         if (b.name === "Agent" || b.name === "Task") {
-          const ev: Of<"spawn"> = { kind: "spawn", idx, id: String(b.id), type: String(input.subagent_type ?? "general-purpose"), async: false };
+          const artefact = typeof input.prompt === "string" ? input.prompt.match(/^ARTEFACT(?:\s*\([^)\n]*\))?:[ \t]*(.*)$/m)?.[1]?.trim() : undefined;
+          const ev: Of<"spawn"> = { kind: "spawn", idx, id: String(b.id), type: String(input.subagent_type ?? "general-purpose"), async: false, ...(artefact && { artefact }) };
           spawns.set(ev.id, ev);
           out.push(ev);
         } else if (EDIT_TOOLS.has(b.name)) {
@@ -296,6 +303,10 @@ export function parseEvents(lines: Iterable<string>): Event[] {
         if (b?.type !== "tool_result") continue;
         const tool = tools.get(String(b.tool_use_id));
         if (tool) tool.ok = b.is_error !== true;
+        if (tool?.name === "AskUserQuestion") {
+          const given = answersOf(r);
+          if (given.length) tool.answer = given.map(([, answer, note]) => `${answer}\n${note}`).join("\n");
+        }
         const spawn = spawns.get(String(b.tool_use_id));
         if (!spawn) continue;
         const tur = r.toolUseResult && typeof r.toolUseResult === "object" ? r.toolUseResult : {};
@@ -330,6 +341,11 @@ export interface Review {
   disputedNoEvidence: string[];
   /** Each finding with how the Lead answered it. */
   answers: ReadonlyArray<readonly [string, ReturnType<typeof answerOf>]>;
+  /** The brief's `ARTEFACT:` line. */
+  artefact?: string;
+  /** The reply's `ASK-USER` questions, and the labels ("1", "2"…) of those with no answer yet; see `askUserUnanswered`. */
+  ask?: string[];
+  askUnanswered?: string[];
 }
 
 export const CRITIC_AGENT = "critic";
@@ -385,6 +401,55 @@ export const CRITIC_MODEL_RE = /^claude-opus-5-5/;
 /** The result of an agent stopped at its `maxTurns`: "this agent stopped at its 80-turn limit before finishing" (CC 2.1.326, a completed result with no report), or `error_max_turns`. */
 export const MAX_TURNS_RE = /stopped at its \d+-turn limit|max[_ ]?turns/i;
 
+/**
+ * The `ASK-USER` questions of a critic reply; none for "none" or no block. A question numbered
+ * `1.` or `1)` starts a new one only at a line start or after a sentence end, so "step 3)" does not.
+ */
+export function askUserQuestions(text: string): string[] {
+  const body = text.match(/^ASK-USER:[ \t]*([\s\S]*?)(?=^(?:ALTERNATIVE|HOLDS|QUESTIONS):|(?![\s\S]))/m)?.[1].trim() ?? "";
+  if (!body || /^none\b/i.test(body)) return [];
+  return body.split(/(?:^|(?<=[?.!]))\s*\d+[.)]\s+/m).map((q) => q.trim()).filter(Boolean);
+}
+
+const fold = (s: string) => foldText(s).replace(/\s+/g, " ").trim();
+const terms = (s: string) => new Set(fold(s).match(/[\p{L}\p{N}_]{4,}/gu) ?? []);
+
+/**
+ * The labels ("1", "2"…) of `questions`, the `ASK-USER` block of a review delivered at `from`,
+ * that never reached the user before `to`. A question reached the user when an `AskUserQuestion`
+ * the user answered names it (`ASK-USER n`) or shares two words of four letters or more with it,
+ * or when a row `| ASK-USER n | resuelta | «quote» |` in `text` quotes three or more words the
+ * user typed or answered after the delivery. An unrelated question ("¿Abro la PR?"), a
+ * justification the Lead writes itself, or a decision quoted from before the question existed
+ * answers nothing: that is how a justified exception once got past review.
+ */
+export function askUserUnanswered(questions: string[], text: string, events: Event[], from: number, to = Infinity): string[] {
+  if (!questions.length) return [];
+  const asked = events.filter(is("tool")).filter((e) => e.name === "AskUserQuestion" && e.answer !== undefined && e.idx > from && e.idx < to);
+  const shown = asked.flatMap((e) => (Array.isArray(e.input.questions) ? e.input.questions : []).map((q) => String((q as { question?: unknown })?.question ?? "")));
+  const typed = fold([...events.filter(is("prompt")).filter((e) => e.idx > from).map((e) => e.text ?? ""), ...asked.map((e) => e.answer)].join("\n"));
+  return questions.map((q, i) => [q, String(i + 1)] as const).filter(([q, n]) => {
+    const want = terms(q);
+    if (shown.some((s) => new RegExp(`ASK-USER\\s*${n}\\b`, "i").test(s) || [...terms(s)].filter((t) => want.has(t)).length >= 2)) return false;
+    const id = questions.length === 1 ? `(?:\\s*${n})?` : `\\s*${n}`;
+    const rows = [...text.matchAll(new RegExp(`^\\|\\s*\\**ASK-USER${id}\\**\\s*\\|[^|\\n]*\\|\\s*[«"“]([^»"”\\n]+)[»"”]`, "gim"))];
+    return !rows.some((m) => fold(m[1]).split(" ").length >= 3 && typed.includes(fold(m[1])));
+  }).map(([, n]) => n);
+}
+
+/** Pure. The verdict, id, mode and findings of a critic reply; `verdict` is null when it has none. */
+export function parseCriticReply(text: string) {
+  const verdict = text.match(/^VERDICT:\s*(BLOCK|REVISE|PROCEED)\b/m)?.[1] ?? null;
+  const reviewId = text.match(/^REVIEW-ID:\s*(\S+)/m)?.[1] ?? null;
+  const prefix = reviewId?.split("-")[0];
+  const mode: CriticMode | null = prefix === "plan" || prefix === "feature" || prefix === "doubt" ? prefix : null;
+  // `H1 [major] [design] claim`; a line with neither tag is still a finding to answer.
+  const lines = [...text.matchAll(/^\s*(H\d+)\s+\[(?:(blocker|major|minor)\])?(?:\s*\[([^\]\n]+)\])?/gm)];
+  const findings = [...new Set(lines.map((m) => m[1]))];
+  const tags: Review["tags"] = Object.fromEntries(lines.toReversed().map((m) => [m[1], { severity: m[2] ?? null, perspective: m[3]?.match(/\p{L}+/u)?.[0].toLowerCase() ?? null }]));
+  return { verdict, reviewId, mode, findings, tags };
+}
+
 /** Every delivered, completed critic review, with the findings the Lead has not answered. */
 export function criticReviews(events: Event[]): Review[] {
   const spawns = new Map(events.filter(is("spawn")).filter((e) => e.type === CRITIC_AGENT).map((e) => [e.id, e]));
@@ -394,16 +459,9 @@ export function criticReviews(events: Event[]): Review[] {
     if (e.kind !== "result" || e.status !== "completed" || seen.has(e.id)) continue;
     const spawn = spawns.get(e.id);
     if (!spawn) continue;
-    const verdict = e.text.match(/^VERDICT:\s*(BLOCK|REVISE|PROCEED)\b/m)?.[1];
+    const { verdict, reviewId, mode, findings, tags } = parseCriticReply(e.text);
     if (!verdict) continue;
     seen.add(e.id);
-    const reviewId = e.text.match(/^REVIEW-ID:\s*(\S+)/m)?.[1] ?? null;
-    const prefix = reviewId?.split("-")[0];
-    const mode = prefix === "plan" || prefix === "feature" || prefix === "doubt" ? prefix : null;
-    // `H1 [major] [design] claim`; a line with neither tag is still a finding to answer.
-    const lines = [...e.text.matchAll(/^\s*(H\d+)\s+\[(?:(blocker|major|minor)\])?(?:\s*\[([^\]\n]+)\])?/gm)];
-    const findings = [...new Set(lines.map((m) => m[1]))];
-    const tags = Object.fromEntries(lines.toReversed().map((m) => [m[1], { severity: m[2] ?? null, perspective: m[3]?.match(/\p{L}+/u)?.[0].toLowerCase() ?? null }]));
     // A later review reuses H1, H2…: its answers must not count for this one. A spawn that failed,
     // was killed or that a hook denied delivered no findings, so it does not close this one's answers.
     const next = events.find((x) => x.kind === "result" && x.idx > e.idx && x.id !== e.id && x.status === "completed" && spawns.has(x.id))?.idx ?? Infinity;
@@ -411,7 +469,9 @@ export function criticReviews(events: Event[]): Review[] {
     const answers = findings.map((h) => [h, answerOf(h, later)] as const);
     const unanswered = answers.filter(([, a]) => a === null).map(([h]) => h);
     const disputedNoEvidence = answers.filter(([, a]) => a === "disputed-no-evidence").map(([h]) => h);
-    reviews.push({ id: e.id, spawnIdx: spawn.idx, resultIdx: e.idx, mode, reviewId, verdict, findings, tags, resolvedModel: spawn.resolvedModel, unanswered, disputedNoEvidence, answers });
+    const ask = askUserQuestions(e.text);
+    const askUnanswered = askUserUnanswered(ask, later, events, e.idx, next);
+    reviews.push({ id: e.id, spawnIdx: spawn.idx, resultIdx: e.idx, mode, reviewId, verdict, findings, tags, resolvedModel: spawn.resolvedModel, artefact: spawn.artefact, unanswered, disputedNoEvidence, answers, ask, askUnanswered });
   }
   return reviews;
 }
@@ -427,6 +487,7 @@ export function reviewMismatch(r: Review, mode: CriticMode): string | null {
 export function rowsProblem(r: Review): string | null {
   if (r.unanswered.length) return `findings ${r.unanswered.join(", ")} have no answer row (\`| H1 | ✅ aceptado / ❌ en disputa | ... |\`)`;
   if (r.disputedNoEvidence.length) return `findings ${r.disputedNoEvidence.join(", ")} are disputed without evidence; la disputa necesita evidencia en la fila`;
+  if (r.askUnanswered?.length) return `ASK-USER ${r.askUnanswered.join(", ")} never reached the user: ask it with AskUserQuestion, naming \`ASK-USER n\` in the question, or answer it in a row \`| ASK-USER n | resuelta | «three or more words the user typed after the review» |\``;
   return null;
 }
 

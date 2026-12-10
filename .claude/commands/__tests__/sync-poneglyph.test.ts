@@ -14,7 +14,13 @@ const host = (name: DetectedHost["name"], installed: boolean, targets = [`/home/
 const flags = (over: Partial<SyncFlags> = {}): SyncFlags => ({ status: false, execute: false, backup: false, noValidate: false, ...over });
 
 describe("selectHosts", () => {
-  const detected = [host("claude", true), host("codex", false), host("grok", true)];
+  const detected = [
+    host("claude", true),
+    host("codex", false),
+    host("grok", true),
+    host("agy", false),
+    host("freehand", false),
+  ];
 
   it("defaults to the detected hosts, in dependency order", () => {
     const { selected, notes } = selectHosts(detected);
@@ -28,8 +34,8 @@ describe("selectHosts", () => {
     expect(notes).toHaveLength(1);
   });
 
-  it("--hosts all forces the three regardless of detection; unknown names throw", () => {
-    expect(selectHosts(detected, "all").selected.map((h) => h.name)).toEqual(["claude", "codex", "grok"]);
+  it("--hosts all forces every host regardless of detection; unknown names throw", () => {
+    expect(selectHosts(detected, "all").selected.map((h) => h.name)).toEqual(["claude", "codex", "grok", "agy", "freehand"]);
     expect(selectHosts(detected, "codex, claude").selected.map((h) => h.name)).toEqual(["claude", "codex"]);
     expect(() => selectHosts(detected, "cursor")).toThrow(/Unknown host/);
   });

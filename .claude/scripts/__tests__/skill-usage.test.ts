@@ -13,10 +13,10 @@ const toolResult = JSON.stringify({ type: "user", message: { content: [{ type: "
 
 describe("skill-usage, parseSkillTurns", () => {
   it("attributes hints and Skill calls to the human prompt they follow", () => {
-    const turns = parseSkillTurns([human("revisa el codigo"), hint("flow-review"), call("flow-review"), toolResult, human("otra cosa"), call("consult-model")]);
+    const turns = parseSkillTurns([human("revisa el codigo"), hint("flow-review"), call("flow-review"), toolResult, human("otra cosa"), call("aos-messages")]);
     expect(turns).toEqual([
       { named: [], hinted: ["flow-review"], called: ["flow-review"] },
-      { named: [], hinted: [], called: ["consult-model"] },
+      { named: [], hinted: [], called: ["aos-messages"] },
     ]);
   });
 
@@ -117,14 +117,14 @@ describe("skill-usage, parseSkillTurns", () => {
 });
 
 describe("skill-usage, summarizeSkills", () => {
-  const known = new Set(["dev-workflow", "flow", "consult-model"]);
+  const known = new Set(["dev-workflow", "flow", "aos-messages"]);
   const turn = (named: string[], hinted: string[], called: string[]): SkillTurn => ({ named, hinted, called });
 
   it("splits followed hints, autonomous calls and calls the user asked for", () => {
     const s = summarizeSkills([
       turn([], ["flow"], ["flow"]), // followed
       turn([], ["flow"], []), // ignored
-      turn([], [], ["consult-model"]), // autonomous
+      turn([], [], ["aos-messages"]), // autonomous
       turn(["dev-workflow"], ["dev-workflow"], ["dev-workflow"]), // typed: neither followed nor autonomous
       turn(["clear"], [], []), // unknown slash command
     ], known);

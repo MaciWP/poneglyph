@@ -6,7 +6,7 @@ description: >-
   agentes. Aplica también cuando hay que preparar instrucciones para una IA aunque no se
   diga "prompt". Úsala para "genera un prompt para…", "mejora este prompt", "redacta las
   instrucciones del agente", "este prompt es vago", "cómo se lo pido mejor". No es para
-  pedir la opinión de otro modelo (consult-model).
+  pedir la opinión de otro modelo (aos-messages).
 argument-hint: "[prompt text or task description]"
 disable-model-invocation: false
 ---

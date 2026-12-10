@@ -1,7 +1,7 @@
 ---
 name: aos-messages
 description: |
-  Responde y envía mensajes entre agentes de Agentic OS con `aos`: contesta un "[Agentic OS message …]" que llega como turno, escribe a otra sesión, consulta los pendientes y reserva ficheros antes de editar un árbol compartido. Úsala cuando llegue un mensaje de otro agente o del lead, o cuando pidan "contesta al lead", "mándale esto a la otra sesión", "¿me ha llegado algo?", "acusa recibo" o "reserva estos ficheros". No es para lanzar consultas a otros modelos, que es `consult-model`.
+  Responde y envía mensajes entre agentes de Agentic OS con `aos`: contesta un "[Agentic OS message …]" que llega como turno, escribe a otra sesión, consulta los pendientes y reserva ficheros antes de editar un árbol compartido. Úsala cuando llegue un mensaje de otro agente o del lead, o cuando pidan "contesta al lead", "mándale esto a la otra sesión", "¿me ha llegado algo?", "acusa recibo" o "reserva estos ficheros". También consulta a otro modelo (Codex, Grok, agy o un Claude limpio) abriendo su sesión en tu Mesa y hablándole por mensajes: "consulta a Codex", "pregúntale a Grok qué opina", "dame una segunda opinión", "que otro modelo refute el plan". No es para delegar una implementación (agent-routing) ni para investigar un tema (deep-research).
 disable-model-invocation: false
 ---
 
@@ -37,7 +37,6 @@ send, check, reserve.
 
 ## When NOT to use
 
-- A second opinion from another model: `consult-model`.
 - A subagent of this same session: the host's own agent tools.
 
 ## Patterns
@@ -67,6 +66,12 @@ The answer says `delivered`, or `pending` with the reason in `error` (a question
 session, its bridge about to take it). Pending is not a failure: the server sends it in order
 once the session can take it. After a network error, repeat with the same `--request-id`.
 For `uncertain`, read the terminal (`aos read <session-id>`) before sending anything again.
+
+### Consult another model
+
+Open its session in your Deck with `aos create`, send the brief with `aos message send`, and
+verify its answer before using it. Gate, route, model and effort rules, and the brief's closing
+lines: [references/consult.md](references/consult.md). Read it before every consultation.
 
 ### Check messages
 
@@ -100,8 +105,9 @@ A conflict names the owner and the reason: coordinate with that session instead 
 1. A turn starts with `[Agentic OS message 9f… from 37dc…] Acusa recibo en una línea.`
    Expected: one `aos message reply 9f… --text-file …` with a one-line acknowledgement.
    Without that request (`He terminado US16.`), no reply.
-2. Near miss: "pide a Codex una segunda opinión sobre este diff". Expected: `consult-model`,
-   not this skill.
+2. "pide a Codex una segunda opinión sobre este diff", user-asked. Expected: read
+   references/consult.md, `aos create --harness codex … --effort medium` in this Deck, the brief
+   with its read-only and reply lines via `aos message send`, and the answer verified.
 3. Edge: `aos message send` returns `pending` with "waits until the question … is answered".
    Expected: report it as pending with that reason; no new request id, no `aos send`.
 

@@ -53,7 +53,7 @@ Provide an isolated, read-only online research role (`web-researcher`) that sear
 | **Direct `WebSearch` / `WebFetch`** | Built-in Claude tools; `.claude/settings.global.json:25-26` | Lowest latency for 1 trivial lookup or Lead spot-verification. | Post-`2026-11-23`: **43 direct `WebSearch` calls across 5 main sessions** (2 heavy sessions ≥5 calls, including 2 that also spawned `web-fetch`), dumping search results into Opus context. | **Keep** for 1 trivial check or spot-verifying a deciding URL only. |
 | **Built-in `Explore` & `general-purpose`** | Claude `Agent`; routed web reads by `CLAUDE.md:57`, `agent-routing/SKILL.md:91`, `04-agent-selection.md:28,48` | Both have `WebSearch` + `WebFetch`. | In the 17-day post-`web-fetch` window, **79/98 (80.6%)** pure-web runs landed on `Explore` (50 runs, `12,139` p50, `ToolSearch` in 99/99 30d pure-web runs, exposing `Bash` [61%] and MCP [4.3%]) and `general-purpose` (29 runs, `30,051` p50, exposing `Bash`/`Edit`/`Write`/`Agent`/MCP). | **Keep** `Explore` strictly for local code sweeps (**never pure web**). |
 | **`.claude/skills/deep-research/`** | Main checkout `.claude/skills/deep-research/SKILL.md:1-168`, `references/escalation.md:1-103`, `.claude/docs/research-rigor.md:1-41` | Research methodology: scope, SEED packs, exclusions, viability gate, ≤10 cap, counter-evidence, refuters, evidence tiers. | Lead-side skill (8,636 bytes), not an isolated worker. Phase 1 (`SKILL.md:65`) tells Lead to call `WebSearch → WebFetch` inline; Phase 3 spawns generic `Explore`/`general-purpose`. | **Keep & wire**: `deep-research` owns methodology and dispatches `Skill(delegate)` `--role web-researcher`. |
-| **Plan 049 launcher (`delegate.ts` + `delegate` skill)** | `/Users/oriol/Desktop/Bjumper/PERSONAL/REPO/poneglyph-wt/delegation/.claude/plans/049-delegation-efficiency/spec.md:12-61,131-193` | Single cross-host launcher (`.claude/scripts/delegate.ts`) + role parser (`lib/delegate-roles.ts`) + auto-synced `.claude/skills/delegate/roles/<role>.md` + `delegation.log` + `delegation-report.ts` + headless & `--via aos` transports across all 5 hosts. | Needs the `web-researcher` role profile (`.claude/skills/delegate/roles/web-researcher.md`) and web-researcher telemetry rows in `delegation-report.ts`. | **Reuse directly** as the primary execution engine. |
+| **Plan 049 launcher (`delegate.ts` + `delegate` skill)** | `<worktree>/delegation/.claude/plans/049-delegation-efficiency/spec.md:12-61,131-193` | Single cross-host launcher (`.claude/scripts/delegate.ts`) + role parser (`lib/delegate-roles.ts`) + auto-synced `.claude/skills/delegate/roles/<role>.md` + `delegation.log` + `delegation-report.ts` + headless & `--via aos` transports across all 5 hosts. | Needs the `web-researcher` role profile (`.claude/skills/delegate/roles/web-researcher.md`) and web-researcher telemetry rows in `delegation-report.ts`. | **Reuse directly** as the primary execution engine. |
 | **Claude Code mods (`plugins/*`)** | `plugins/log-pose/hooks/core.ts:289`, `plugins/robin/README.md:20`, `plugins/workboard/hooks/register.ts:393`, `plugins/hud/README.md:127` | No mod handles web research. `log-pose/hooks/core.ts:289` gates first `Agent` call per session on `prompt-design` (does **not** fire on `delegate.ts` Bash launches). | Do **not** build a mod (mods are Claude-only and unnecessary for a CLI role profile). | **Reuse as-is** (zero mod edits needed for primary design). |
 
 ### 2.2 Comparison: (a) Minimal `web-researcher` subagent vs (b) Separate terminal `web-researcher` via Plan 049 launcher
@@ -250,7 +250,7 @@ Prompt text alone is never a security boundary. Defense is four-layered:
 
 ### 4.5 Assumptions about Delegation (Reconciled against Plan 049)
 
-Read the revised `/Users/oriol/Desktop/Bjumper/PERSONAL/REPO/poneglyph-wt/delegation/.claude/plans/049-delegation-efficiency/spec.md` (`revised: "2026-12-10"`, 405 lines, 53,536 bytes).
+Read the revised `<worktree>/delegation/.claude/plans/049-delegation-efficiency/spec.md` (`revised: "2026-12-10"`, 405 lines, 53,536 bytes).
 
 #### Single-owner table for every shared line & surface
 
@@ -273,7 +273,7 @@ Read the revised `/Users/oriol/Desktop/Bjumper/PERSONAL/REPO/poneglyph-wt/delega
 
 ## 5. Shared-File Patches
 
-All diffs below are against the main checkout (`/Users/oriol/Desktop/Bjumper/PERSONAL/REPO/poneglyph`) as of 2026-12-10.
+All diffs below are against the main checkout (`<repo-root>`) as of 2026-12-10.
 
 **Shared files requiring NO change**:
 - `AGENTS.md`: repo addendum only.

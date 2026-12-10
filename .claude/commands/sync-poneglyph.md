@@ -1,6 +1,6 @@
 ---
-description: "Syncs Poneglyph into every installed harness (Claude Code, Codex, Grok Build): detects them, asks once, runs the per-host engines in order."
-argument-hint: "[--status|--execute] [--backup] [--force] [--hosts claude,codex,grok|all] [--no-validate]"
+description: "Syncs Poneglyph into every installed harness (Claude Code, Codex, Grok Build, Antigravity, FreeHand): detects them, asks once, runs the per-host engines in order."
+argument-hint: "[--status|--execute] [--backup] [--force] [--hosts claude,codex,grok,agy,freehand|all] [--no-validate]"
 ---
 
 # Sync Poneglyph
@@ -24,6 +24,8 @@ A host counts as **installed** when its CLI resolves on PATH **or** its config h
 | Claude Code | `claude` | `~/.claude` | `.claude/scripts/sync-claude.ts` |
 | Codex | `codex` | `~/.codex`, then `$CODEX_HOME`; one run per existing profile (the shared default first: an account profile may link its `AGENTS.md` to it) | `.claude/scripts/sync-codex.ts` |
 | Grok Build | `grok` | `~/.grok` | `.claude/scripts/sync-grok.ts` |
+| Antigravity | `agy` | `~/.gemini/config` (installed: the CLI or `~/.gemini/antigravity-cli`, as Gemini CLI shares `~/.gemini`) | `.claude/scripts/sync-agy.ts` |
+| FreeHand | `freehand` | `~/.freehand` (macOS, Linux; on Windows only inside WSL2) | `.claude/scripts/sync-freehand.ts` |
 
 The command prints the detected set as a table (host · CLI · targets · action) before doing
 anything. `--hosts` overrides detection (`--hosts claude,codex` or `--hosts all`). Nothing
@@ -53,7 +55,7 @@ A failing engine stops the run; the summary shows 🟢 ran / 🔴 failed (exit c
 | `--execute` | Apply changes; asks once for the whole set |
 | `--backup` | Save existing content before replacing; Codex and Grok **require** it when a target already exists |
 | `--force` | Skip the confirmation; **required** without an interactive terminal (exit 2 otherwise) |
-| `--hosts LIST` | Override detection: `claude,codex,grok` in any combination, or `all` |
+| `--hosts LIST` | Override detection: `claude,codex,grok,agy,freehand` in any combination, or `all` |
 | `--no-validate` | Skip the `claude doctor` acceptance check of the generated settings.json (Claude only) |
 
 The orchestrator asks once and then passes `--force` to every engine.
@@ -67,6 +69,7 @@ Per-host operations that do not make sense for the whole set stay on the engines
 | `bun .claude/scripts/sync-claude.ts` | `--check` · `--unlink` · `--validate-hooks` · `--method auto\|symlink\|junction\|copy` | System/permission check, remove links, verify hook paths, force a link method |
 | `bun .claude/scripts/sync-codex.ts` | `--unlink --backup` | Remove Poneglyph entries from one profile (`CODEX_HOME` selects it) |
 | `bun .claude/scripts/sync-grok.ts` | `--home-dir PATH` | Install into a disposable Grok home |
+| `bun .claude/scripts/sync-agy.ts`, `sync-freehand.ts` | `--home-dir PATH` | Install into a disposable home |
 
 Each engine prints its help with `--help`.
 
@@ -99,7 +102,7 @@ be created, with recommendations. Codex profiles on Windows install skills as ju
 | Symptom | Fix |
 |---------|-----|
 | `No interactive terminal and --force not set` (exit 2) | Re-run with `--force` |
-| Codex/Grok: `requires --backup` | A target already exists; add `--backup` |
+| Codex, Grok, Antigravity, FreeHand: `requires --backup` | A target already exists; add `--backup` |
 | `A different Poneglyph native hook is installed` | The hooks point at another checkout. Sync only from the canonical checkout, or remove the stale handlers first (see `docs/harness-adapters.md`) |
 | Windows: symlinks unavailable | Junctions are automatic; enable Developer Mode or use `--method copy` on the Claude engine |
 | Conflicting links | `--status` shows where they point; `--execute --backup` replaces them with a backup |

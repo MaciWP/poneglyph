@@ -281,7 +281,7 @@ $TMPDIR/probe-clear-mod/
 
 ## 5. Shared-File Patches
 
-No shared files were edited in Phase 1. The lead applies these diffs against the main checkout (`/Users/oriol/Desktop/Bjumper/PERSONAL/REPO/poneglyph`). Files not listed below (`CLAUDE.md`, `AGENTS.md`, `.claude/settings.global.json`, `.claude/docs/system-inventory.md`, `.claude/skills/agent-routing/**`, `.claude/scripts/sync-*.ts`, `.claude/scripts/lib/hosts.ts`, `.claude/scripts/lib/native-hooks.ts`, `package.json`, lock files) need **no changes** when `/handoff` is a `disable-model-invocation: true` skill.
+No shared files were edited in Phase 1. The lead applies these diffs against the main checkout (`<repo-root>`). Files not listed below (`CLAUDE.md`, `AGENTS.md`, `.claude/settings.global.json`, `.claude/docs/system-inventory.md`, `.claude/skills/agent-routing/**`, `.claude/scripts/sync-*.ts`, `.claude/scripts/lib/hosts.ts`, `.claude/scripts/lib/native-hooks.ts`, `package.json`, lock files) need **no changes** when `/handoff` is a `disable-model-invocation: true` skill.
 
 **Post-Phase-2 note for `.claude/scripts/lib/budget-snapshot.json`:** Adding `.claude/skills/handoff/SKILL.md` adds `0` bytes to `alwaysLoaded` (`budget.ts:77`) and one new `skillBodies.handoff` entry; after Phase 2 creates `SKILL.md`, the lead runs `bun .claude/scripts/budget.ts --update` on main (so the exact byte count is recorded cleanly without guessing it in Phase 1).
 

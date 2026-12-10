@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { handleNativeHook, patchPaths } from "../native-hook";
-import { routerNoteFile } from "../prompt-router";
+import { recursiveRemoval } from "../lib/remote-git";
+import { routerNoteFile, routerTurnFile } from "../prompt-router";
 import { analyzePayload } from "../skill-activation";
 import { ignoreLearned } from "./learned-fixture";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
@@ -176,5 +177,91 @@ describe("native hook design-file note", () => {
       sessionId: "g-1", cwd: dir, toolName: "apply_patch", toolInput: { command: "*** Update File: index.html\n" },
     })).toBeNull();
     expect(existsSync(logOf(dir))).toBe(false);
+  });
+});
+
+// agy and FreeHand run commands without asking: their gate also holds a skipped git hook,
+// `rm -rf` and remote git without the user's order (the user's «Sí, bloquear»).
+describe("native hook: agy and FreeHand shell gate", () => {
+  const agy = (command: string, lastUserInput = "arregla el test que falla") =>
+    handleNativeHook("agy", "PreToolUse", { conversationId: "c1", lastUserInput, toolCall: { name: "run_command", args: { CommandLine: command } } });
+  const freehand = (command: string) => handleNativeHook("freehand", "pre_bash", { event: "pre_bash", session: "s1", cwd: "/w", command });
+
+  it("denies what the gate holds and lets the rest run", async () => {
+    for (const command of ["claude -p test", "rm -rf build", "git commit --no-verify -m x", "git push"]) {
+      expect((await agy(command))?.decision).toBe("deny");
+      expect((await freehand(command))?.decision).toBe("deny");
+    }
+    for (const command of ["git status --short", "rm -r build", "bun test"]) {
+      expect(await agy(command)).toBeNull();
+      expect(await freehand(command)).toBeNull();
+    }
+    // Only agy's shell tool is judged.
+    expect(await handleNativeHook("agy", "PreToolUse", { toolCall: { name: "view_file", args: { AbsolutePath: "/w/a.ts" } } })).toBeNull();
+  });
+
+  it("agy pushes when the user's message asks for it; a force push needs the words", async () => {
+    expect(await agy("git push", "haz commit y push")).toBeNull();
+    expect((await agy("git push --force", "haz commit y push"))?.decision).toBe("deny");
+    expect(await agy("git push --force", "haz push --force")).toBeNull();
+    // FreeHand gives no message: never.
+    expect((await freehand("git push"))?.reason).toContain("FreeHand gives hooks no user message");
+  });
+
+  it("finds a recursive forced removal in any statement", () => {
+    for (const command of [
+      "rm -rf x", "rm -fr x", "rm -r -f x", "rm --recursive --force x", "sudo rm -Rf /", "sudo -u me rm -rf x",
+      "cd a && rm -rf b", "echo $(rm -rf x)", "find . | xargs rm -rf", "FOO=1 /bin/rm -rf x",
+      'bash -c "rm -rf build"', "sh -c 'rm -rf x'", "bash <<EOF\nrm -rf x\nEOF",
+    ]) {
+      expect(recursiveRemoval(command)).toBe(true);
+    }
+    for (const command of ["rm -r x", "rm -f x", "rm x -- -rf", "git rm -r --cached x", "echo rm -rf x", "trash -rf x", 'git commit -m "a; rm -rf b"']) {
+      expect(recursiveRemoval(command)).toBe(false);
+    }
+  });
+
+  it("FreeHand blocks with exit 2 and the reason on stderr, and never blocks on its own error", () => {
+    const run = (stdin: string) => Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../native-hook.ts"), "--host", "freehand", "--event", "pre_bash"], { stdin: Buffer.from(stdin) });
+    const denied = run(JSON.stringify({ event: "pre_bash", command: "rm -rf build" }));
+    expect(denied.exitCode).toBe(2);
+    expect(denied.stderr.toString()).toContain("rm -rf");
+    expect(denied.stdout.toString()).toBe("");
+    expect(run(JSON.stringify({ event: "pre_bash", command: "ls" })).exitCode).toBe(0);
+    const broken = run("{broken");
+    expect(broken.exitCode).toBe(0);
+    expect(broken.stderr.toString()).toContain("native-hook failed");
+  });
+
+  it("agy denies through JSON on stdout", () => {
+    const proc = Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../native-hook.ts"), "--host", "agy", "--event", "PreToolUse"], {
+      stdin: Buffer.from(JSON.stringify({ lastUserInput: "hola", toolCall: { name: "run_command", args: { CommandLine: "rm -rf build" } } })),
+    });
+    expect(proc.exitCode).toBe(0);
+    expect(JSON.parse(proc.stdout.toString())).toMatchObject({ decision: "deny" });
+  });
+});
+
+describe("native hook: agy context through PreInvocation", () => {
+  it("a new message brings the secret check; later calls of its turn take the router note once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "native-agy-"));
+    expect(Bun.spawnSync(["git", "init", "--quiet", dir]).exitCode).toBe(0);
+    writeFileSync(join(dir, "settings.ts"), 'const password = "' + "synthetic-" + "fixture-value" + '";\n');
+    const session = `agy-${process.pid}-${Date.now()}`;
+    // Two words: below the router gate, so nothing is spawned.
+    const call = (lastUserInput: string) => handleNativeHook("agy", "PreInvocation", { conversationId: session, cwd: dir, lastUserInput, invocationNum: 0 });
+    const first = await call("sigue así");
+    const text = first?.injectSteps?.[0]?.systemMessage.systemMessage ?? "";
+    expect(text).toContain("settings.ts:1");
+    expect(text).not.toContain("fixture-value");
+    expect(existsSync(routerTurnFile(session))).toBe(true);
+    // Same message: no second scan, the note once, then nothing.
+    expect(await call("sigue así")).toBeNull();
+    writeFileSync(routerNoteFile(session), "<prompt-router>note</prompt-router>");
+    expect((await call("sigue así"))?.injectSteps).toEqual([{ systemMessage: { systemMessage: "<prompt-router>note</prompt-router>" } }]);
+    expect(await call("sigue así")).toBeNull();
+    // Other events and a payload with no message add nothing.
+    expect(await handleNativeHook("agy", "Stop", { conversationId: session, cwd: dir })).toBeNull();
+    expect(await handleNativeHook("agy", "PreInvocation", { conversationId: session, cwd: dir })).toBeNull();
   });
 });

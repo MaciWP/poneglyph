@@ -310,7 +310,7 @@ delegate.ts
 
 ### A. Live Option D headless launch probes (measured 2026-12-10)
 
-Same small task against `/Users/oriol/Desktop/Bjumper/PERSONAL/REPO/poneglyph`: read `.claude/hooks/lib/haiku-budget.ts`, `.claude/hooks/lib/headless-models.ts`, `.claude/scripts/lib/hosts.ts` and return `BRAKE_TOKENS`, `CHEAP_TIER`, `HOST_ORDER` with exact `file:line`. Ground truth: `90_000` (`haiku-budget.ts:14`), `"claude-haiku-5-5"` (`headless-models.ts:8`), `["claude", "codex", "grok", "agy", "freehand"]` (`hosts.ts:12`).
+Same small task against `<repo-root>`: read `.claude/hooks/lib/haiku-budget.ts`, `.claude/hooks/lib/headless-models.ts`, `.claude/scripts/lib/hosts.ts` and return `BRAKE_TOKENS`, `CHEAP_TIER`, `HOST_ORDER` with exact `file:line`. Ground truth: `90_000` (`haiku-budget.ts:14`), `"claude-haiku-5-5"` (`headless-models.ts:8`), `["claude", "codex", "grok", "agy", "freehand"]` (`hosts.ts:12`).
 
 | Probe | Command shape | Turn-1 `firstCtx` | Turns | Wall time | Cost (list) | Result quality |
 |---|---|---:|---:|---:|---:|---|

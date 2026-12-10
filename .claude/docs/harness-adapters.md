@@ -30,15 +30,12 @@ Claude settings recipes still configure Claude when read from another host.
 
 ## Consultations
 
-A bounded, read-only opinion from another model (“Consulta a Codex”) loads
-`consult-model`, which returns an opinion for the Lead to verify. The route
-depends on the user's action, not on the current host.
-
-For consultations, Claude Code uses the official Codex/Grok plugin bridges; other
-hosts use the [CLI adapters](../skills/consult-model/references/adapters.md).
-An explicitly requested plugin must be available before that route can proceed;
-if it is unavailable, ask before substituting a CLI. Explanations, quoted examples
-and hook hints authorize no launch.
+A bounded opinion from another model (“Consulta a Codex”) loads `aos-messages`: the Lead
+opens that model's session in its own Deck with `aos create` and talks to it by message
+([references/consult.md](../skills/aos-messages/references/consult.md)). The answer is a
+hypothesis for the Lead to verify. Without Agentic OS, Claude Code uses the official
+Codex/Grok plugins; with neither, report the gap and ask. Explanations, quoted examples and
+hook hints authorize no launch.
 
 ## Critic
 
@@ -46,9 +43,29 @@ and hook hints authorize no launch.
 |---|---|---|
 | `critic` agent (`agents/critic.md`, synced to `~/.claude/agents/`) and `critic-gate.ts` | ausente | ausente |
 
-On Codex and Grok the fallback is `consult-model` in refutation mode with the brief of
+On Codex and Grok the fallback is an `aos-messages` consultation in refutation mode with the brief of
 `dev-workflow` `references/03-critic-loop.md`; it is an other-provider call, so it is asked
 first. Port trigger: those hosts used for real work.
+
+## Handoff
+
+| Claude Code | Codex | Grok Build | Antigravity (`agy`) | FreeHand |
+|---|---|---|---|---|
+| `handoff` mod (`plugins/handoff`) + `/handoff` skill | `$handoff` linked skill | `/handoff` via Claude compat | `handoff` linked skill (`~/.gemini/config/skills/handoff`) | `handoff` linked skill (`~/.freehand/skills/handoff`) |
+
+Automatic trigger detection, clear and resume exist only in Claude Code's `handoff` mod.
+On every host, the shared user-invocable skill `.claude/skills/handoff/SKILL.md` writes the
+same 8-section document (mode `0600`, no secrets); the user then clears and pastes the resume line.
+
+## Web researcher
+
+| Claude Code | Codex | Grok Build | Antigravity | FreeHand |
+|---|---|---|---|---|
+| `Skill(delegate)` `--role web-researcher` (`claude -p --restricted` Haiku, `--tools "WebSearch,WebFetch"`, `--json-schema`, ~6.5k; `--resume` for multi-turn); known URL: built-in `web-fetch` | `Skill(delegate)` `--role web-researcher` (`codex exec -s read-only -c web_search=live --output-schema` in empty `$TMPDIR`) | `Skill(delegate)` `--role web-researcher` (`grok -p --no-subagents --json-schema`, `allow_local = false`) | `Skill(delegate)` `--role web-researcher` (`agy -p --model gemini-4-carbon-medium --json-schema --sandbox --mode plan`) or inline `search_web` | `Skill(delegate)` `--role web-researcher` (`freehand -p` in empty `$TMPDIR`) or `deep-research` skill |
+
+Role source: `.claude/skills/delegate/roles/web-researcher.md` (auto-synced to all five hosts
+through `skills`; no `.claude/agents/web-researcher.md` file by default, so zero Grok agent
+collision). Never pass secrets or private source code in a web-researcher brief.
 
 Do not replace active global profiles with a development worktree to test
 installation; use disposable homes and the existing adapter integration tests.
@@ -68,6 +85,7 @@ secret detection.
 | Instruction-load telemetry | InstructionsLoaded | No equivalent installed | No equivalent installed |
 | Design-file note | PreToolUse context on the first UI-file contact per session (edit tools, or a UI path in a Bash command); never blocks | Native PreToolUse context on `apply_patch` (paths from `*** Add File:` / `*** Update File:`); needs `/hooks` trust | Not wired |
 | Turn reminders (router answer, es-ES note, `harness-config`, question tool) | PostToolUse and UserPromptSubmit context from `turn-nudges.ts`; never blocks | Not wired; duties stay in the doctrine | Not wired; duties stay in the doctrine |
+| Loop guard (repeated failures & shell debugging cycles) | PostToolUseFailure `additionalContext` from `loop-guard.ts` (main + subagents; turn-scoped via `prompt_id`, 0 ms on successes); never blocks | Thin PostToolUse `loop-guard.ts` `additionalContext` on error; UserPromptSubmit resets; needs `/hooks` trust (error shape `[unverified]` live) | Thin PostToolUse `loop-guard.ts` stages warning on error; next PreToolUse delivers `additionalContext`; UserPromptSubmit resets (error shape `[unverified]` live) |
 | Git-intent transcript warning | Existing Claude parser | No guessed transcript parser; shared approval doctrine | No guessed transcript parser; shared approval doctrine |
 
 The headless guard covers its existing command patterns. It does not prove
@@ -94,6 +112,31 @@ With the router in place, Codex keeps its skill catalog near names-only
 (`[skills] max_context_tokens`, set by sync-codex); Grok keeps its descriptions.
 [Grok hooks](https://docs.x.ai/build/features/hooks).
 
+### Antigravity (`agy`) and FreeHand
+
+Both read an AGENTS.md and Agent Skills directories from one config home, so one engine
+(`scripts/lib/agents-md-host.ts`) installs them: sync-codex's generated AGENTS.md and core
+skill links, without its `$name` wrappers. FreeHand also gets each shared command as
+`~/.freehand/commands/<name>.md`, a prompt that reads the source. agy fails the sync when the
+AGENTS.md passes its 24 KB read limit. Both run commands without asking, so their shell gate
+also denies a skipped git hook, `rm -rf` (`removesRecursively`, a guard, not a boundary) and
+remote git without the user's order.
+
+| Shared operation | Antigravity 1.5.26 | FreeHand 0.1.3 |
+|---|---|---|
+| Hook file | `~/.gemini/config/hooks.json`: the `poneglyph` group; other groups (Orca's) kept | `~/.freehand/config.json`: one `hooks.pre_bash` entry; other settings kept |
+| Shell gate | PreToolUse on `run_command`, `{"decision":"deny"}` | `pre_bash`: exit 2 and the reason on stderr; its own error exits 0 |
+| Remote git | Allowed when `lastUserInput` (the user's message) asks for it | Always denied: no user message reaches hooks |
+| Prompt router | PreInvocation: a new message starts it; a later call of the turn takes the note through `injectSteps` | None: its other events drop their output |
+| Secret heuristic | Injected into the model at the next message's first PreInvocation | Explicit review command |
+| Loop guard | Thin PostToolUse (`*`) `loop-guard.ts` records `error` (`exit status N`), resets on successful edits, and stages a warning once at 3; next PreInvocation delivers via `injectSteps`; new message resets | `pre_bash` soft one-shot block (exit 2 + stderr) on the 4th consecutive identical non-polling command within 2 min (5th allowed); no error/stderr visibility |
+
+Probed on agy 1.5.26: a hook's non-zero exit does not block, and Stop's `systemMessage` is not
+shown. On FreeHand 0.1.3 (source read): `on_session_start`, `post_bash` and `post_turn`
+discard what a hook prints. FreeHand is an alpha: re-probe both after an update.
+ponytail: Poneglyph's subagents (critic, prompt-router) are not installed in either; install
+them when a crew runs agy or FreeHand as its lead.
+
 ## Install and verify
 
 Preview before execution. Preserve matching links, native settings and other
@@ -108,6 +151,8 @@ and verification:
 bun .claude/scripts/sync-claude.ts --status      # one host at a time
 bun .claude/scripts/sync-codex.ts --status
 bun .claude/scripts/sync-grok.ts --status
+bun .claude/scripts/sync-agy.ts --status
+bun .claude/scripts/sync-freehand.ts --status
 bun run check:config
 bun run doctor --ci
 bun run doctor
@@ -224,3 +269,5 @@ names from the active host at runtime, never from memory:
   `-m` only for a tier the user named, and never name a tier the host does not expose.
 - **Grok Build**: inspect `grok models` / `grok --help` and use an approved model
   with a supported effort. On a single-model host, model choice is N/A; say so.
+- **Antigravity** and **FreeHand**: no subagent tool is installed; the session's own model
+  is the only tier. A cheaper or stronger tier is a new session the user starts.

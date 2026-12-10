@@ -1,20 +1,19 @@
 {
   "takenAt": "2026-12-10",
   "alwaysLoaded": {
-    "CLAUDE.md": 8121,
+    "CLAUDE.md": 8117,
     "output-styles/poneglyph.md": 7664,
-    "skills: description + when_to_use": 751
+    "skills: description + when_to_use": 270
   },
   "skillBodies": {
-    "agent-routing": 14137,
-    "aos-messages": 5340,
+    "agent-routing": 14131,
+    "aos-messages": 6022,
     "changes-explain": 9656,
     "changes-verify": 5170,
-    "compare-and-decide": 6714,
-    "consult-model": 5312,
-    "deep-research": 8601,
+    "compare-and-decide": 6732,
+    "deep-research": 8636,
     "delegate": 5056,
-    "dev-workflow": 12033,
+    "dev-workflow": 11992,
     "diagrams-interactive": 5028,
     "drillme-clarify": 11647,
     "flow": 6691,
@@ -24,8 +23,8 @@
     "lessons-learned": 16808,
     "natural-writing": 7358,
     "pr-comments": 9882,
-    "pr-review": 8029,
-    "prompt-design": 7397,
+    "pr-review": 8027,
+    "prompt-design": 7396,
     "security-audit": 10564,
     "troubleshooting": 4083,
     "ui-design": 4266,

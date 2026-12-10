@@ -1,7 +1,7 @@
 import { afterAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { askUserQuestions, criticReviews, parseEvents } from "../lib/critic-events";
 import { decide, gateEnabled, gateRun, judgePlanExit, judgeStop } from "../critic-gate";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
@@ -486,7 +486,7 @@ describe("judgePrCreate", () => {
   it("reads the commit the PR proposes: the repo a leading cd moves to, and its --head branch", () => {
     seen.length = 0;
     pr(ev(prompt("x")), HEAD, "cd ../other-repo && gh pr create --draft");
-    expect(seen.at(-1)).toEqual(["/other-repo", "rev-parse", "HEAD"]);
+    expect(seen.at(-1)).toEqual([resolve("/r", "../other-repo"), "rev-parse", "HEAD"]);
     pr(ev(prompt("x")), HEAD, "gh -R o/r pr create --head feat/x");
     expect(seen.at(-1)).toEqual(["/r", "rev-parse", "--verify", "feat/x^{commit}"]);
   });

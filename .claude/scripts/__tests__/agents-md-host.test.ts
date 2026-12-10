@@ -134,8 +134,8 @@ describe("sync-agy and sync-freehand on a temporary home", () => {
 
   it("refuses to install without a terminal unless forced", () => {
     const home = mkdtempSync(join(tmpdir(), "sync-tty-"));
-    const proc = run("freehand", home, "--execute");
+    const proc = run("agy", home, "--execute");
     expect(proc.exitCode).toBe(1);
-    expect(existsSync(join(home, ".freehand"))).toBe(false);
+    expect(existsSync(join(home, ".gemini"))).toBe(false);
   });
 });

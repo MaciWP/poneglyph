@@ -20,9 +20,14 @@ Merge micro-questions that share the same primary source or domain into **one** 
 (“auth docs + JWT deprecation” = 1, not 2). Split only when tool paths or domains
 diverge (e.g. in-repo T1 vs external vendor docs).
 
-## Prompt gate (mandatory)
+## Worker selection & prompt gate (mandatory)
 
-Before any `Agent()` / fan-out:
+Match each slot to its surface:
+- **Pure-web finder**: `Skill(delegate)` `--role web-researcher` (isolated headless cheapest tier, `WebSearch`+`WebFetch` only, `empty-tmp`, structured `A/B/C/D` tiers and `injection_flags`).
+- **Codebase or mixed finder**: `Explore` / `code-explorer` on the cheapest tier.
+- **Decision-grade refuter**: `Agent()` with explicit mid or top tier (`CLAUDE.md` §Agents and skills).
+
+Before any `Agent()`, `Skill(delegate)` or fan-out:
 
 1. Draft each prompt from the template below (SEED + gap + exclusion).
 2. **`Skill(prompt-design)`**: Context 3 (review delegation prompt). Score/fix until
@@ -100,4 +105,5 @@ CLAIMS:
 - Second wave “cleanup” agents without a new user ask.
 - Spawn Explore agents with empty objective (“look around”).
 - Spend the full 10 by default: the cap is a ceiling, not a target.
+- Route pure-web finders to `general-purpose` or lead `WebFetch` loops when `Skill(delegate)` `--role web-researcher` covers them.
 - Invoke agents without `Skill(prompt-design)` on their prompts.

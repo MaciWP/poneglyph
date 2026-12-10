@@ -75,6 +75,34 @@ export function modelNudge(input: Record<string, unknown>, cwd: string, envModel
   return `That ${type} Agent call named no model, so it ran on your own model. Name the model on every spawn (CLAUDE.md §Agents and skills): the cheapest tier unless the work is code or security. Pass \`model\` on your next Agent call.`;
 }
 
+// Security-related terms that must not silently be downgraded to Haiku (Haiku may refuse cyber/security work).
+const SECURITY_SWEEP_RE =
+  /\b(?:security\s+(?:audit|review|scan|check|sweep)|vulnerabilit(?:y|ies)|owasp|exploit|xss|sqli|sql\s+injection|csrf|ssrf|pentest|jwt\s+(?:auth|secret|token|security)|auth(?:entication|orization)\s+(?:bypass|audit|flaw|security)|secrets?\s+(?:leak|audit|scan)|cve-\d{4}-\d+)\b/i;
+
+export function isSecuritySweep(prompt: string): boolean {
+  return SECURITY_SWEEP_RE.test(prompt);
+}
+
+// Explore ignores CLAUDE_CODE_SUBAGENT_MODEL natively, so omitting `model` silently runs Opus (7 runs in 30d).
+// Default non-security Explore calls with no `model` to CLAUDE_CODE_SUBAGENT_MODEL; keep security sweeps untouched
+// with a warning so they never silently get Haiku.
+export function defaultExploreModel(
+  input: Record<string, unknown>,
+  envModel = process.env.CLAUDE_CODE_SUBAGENT_MODEL,
+): { input: Record<string, unknown> | null; note: string | null } {
+  if (input.subagent_type !== "Explore" || typeof input.model === "string" || !envModel || envModel === "inherit") {
+    return { input: null, note: null };
+  }
+  const prompt = typeof input.prompt === "string" ? input.prompt : "";
+  if (/haiku/i.test(envModel) && isSecuritySweep(prompt)) {
+    return {
+      input: null,
+      note: 'Security Explore call omitted `model`: not downgraded to Haiku. Pass explicit mid tier (`model: "sonnet"`) on security sweeps.',
+    };
+  }
+  return { input: { ...input, model: envModel }, note: null };
+}
+
 // The brief blocks the critic reads (dev-workflow references/03-critic-loop.md, agents/critic.md).
 export const CRITIC_BRIEF = ["MODE", "GOAL", "DOD", "USER-DECISIONS", "AUTHOR-PROPOSALS", "PATH", "ARTEFACT", "CHECKS", "PRIOR"];
 
@@ -222,12 +250,14 @@ if (import.meta.main) {
         ? routerTaskInput(payload.tool_input, catalog(), bakedSkills(installedRouterAgent()), memoryOverride ? loadMemory(memoryOverride) : undefined)
         : null;
       const critic = criticSpawn(payload.tool_input, payload.transcript_path);
+      const explored = defaultExploreModel(payload.tool_input);
       const cap = capFromEnv(process.env.PONEGLYPH_SUBAGENT_CAP);
       const deny = critic.deny ?? (cap ? subagentCap(payload.tool_input, cap, payload.session_id ?? "", payload.transcript_path, payload.tool_use_id ?? "") : null);
       // One hook owns the Agent input: two PreToolUse hooks returning updatedInput would overwrite each other.
-      const changed = routed ?? critic.input;
+      const changed = routed ?? critic.input ?? explored.input;
       const updatedInput = withBudget(changed ?? payload.tool_input, cwd) ?? changed;
-      const nudge = [modelNudge(payload.tool_input, cwd), critic.note].filter(Boolean).join("\n") || null;
+      const effectiveInput = updatedInput ?? payload.tool_input;
+      const nudge = [modelNudge(effectiveInput, cwd), critic.note, explored.note].filter(Boolean).join("\n") || null;
       const decision = deny ? { permissionDecision: "deny", permissionDecisionReason: deny } : updatedInput && { permissionDecision: "allow", updatedInput };
       if (decision || nudge) process.stdout.write(JSON.stringify({ hookSpecificOutput: {
         hookEventName: "PreToolUse", ...decision, ...(nudge && { additionalContext: nudge }),

@@ -57,6 +57,16 @@ export function languageOf(text: string): { lang: "es" | "en" | "none"; es: numb
   return { lang, ...counts };
 }
 
+/** Classifies a user prompt's language using `languageOf`, with a ratio guard so short technical
+ *  prompts in Spanish do not get tagged as English. */
+export function promptLanguageOf(text: string): "es" | "en" | "none" {
+  const det = languageOf(text);
+  if (det.words === 0) return "none";
+  if (det.lang === "en" && det.words >= 8 && det.en >= 2 && det.en >= det.es * 2) return "en";
+  if (det.es >= 1 && det.es >= det.en) return "es";
+  return "none";
+}
+
 export type Verdict = "ok" | "miss" | "wait" | "skip";
 
 export type Check = {

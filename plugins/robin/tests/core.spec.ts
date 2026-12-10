@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { boxOf, check, contextLine, extractRobin, KEEP, languageOf, remember, streakFromLog, turnOf } from "../hooks/core.ts";
+import { boxOf, check, contextLine, extractRobin, KEEP, languageOf, promptLanguageOf, remember, streakFromLog, turnOf } from "../hooks/core.ts";
 
 const ES = "He corregido la página y falta mirarla en el navegador, pero no hay errores en la consola.";
 const EN = "I fixed the page and it is ready for review, but the console still has one warning that we should check.";
@@ -22,6 +22,13 @@ test("languageOf ignores code and needs 8 words before calling a text English", 
   expect(languageOf("The fix is ready.").lang).toBe("es");
   expect(languageOf("```ts\nconst the = this.is.for.the.with.from.that;\n```").lang).toBe("none");
   expect(languageOf("| Mod | Estado |\n|---|---|\n| `workboard` | 🟢 hecho, falta probar la sesión |").lang).toBe("es");
+});
+
+test("promptLanguageOf classifies English prompts without false positives on Spanish technical prompts", () => {
+  expect(promptLanguageOf("Fix the failing test in core.ts and run the full test suite")).toBe("en");
+  expect(promptLanguageOf("Arregla el bug del hook de robin y lanza los tests")).toBe("es");
+  expect(promptLanguageOf("ok")).toBe("none");
+  expect(promptLanguageOf("```ts\nconst the = this.is.for.the.with.from.that;\n```")).toBe("none");
 });
 
 test("check: ok resets the streak, a miss counts, two in a row are lost", () => {

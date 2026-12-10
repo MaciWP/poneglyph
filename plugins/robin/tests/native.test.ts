@@ -34,8 +34,8 @@ function world(on: On, { log = "", deny = [] as string[] } = {}) {
   return { id, rows, context };
 }
 
-const prompt = ($: { prompt: { submit: (e: never) => Promise<unknown> } }, kind = "composer") =>
-  $.prompt.submit({ text: "haz la siguiente tarea del plan", origin: { kind } } as never);
+const prompt = ($: { prompt: { submit: (e: never) => Promise<unknown> } }, kind = "composer", text = "haz la siguiente tarea del plan") =>
+  $.prompt.submit({ text, origin: { kind } } as never);
 const turn = (answer: string, turnId = "t1", extra: object = {}) => ({ answer, durationMs: 1, isAborted: false, turnId, reason: "answer" as const, ...extra });
 const message = (text: string) =>
   ({ plugin: "robin", surface: "terminal" as const, component: "AssistantMessage" as const, requestId: `m-${text.length}`, viewport, props: { text, isFirstOfReply: true, onScreen: null } }) as never;
@@ -214,9 +214,10 @@ test(
       lost: false,
       lastVerdict: "miss",
       lastLang: "es",
+      lastPromptLang: "es",
       lastTurnId: "t1",
     });
-    await prompt($);
+    await prompt($, "composer", "Fix the failing test in core.ts and run the full test suite");
     await $.turn.complete(turn(EN, "t2"));
     expect(await readStatus("s1")).toMatchObject({
       sessionId: "s1",
@@ -224,6 +225,7 @@ test(
       lost: true,
       lastVerdict: "miss",
       lastLang: "en",
+      lastPromptLang: "en",
       lastTurnId: "t2",
     });
     // With handoff loaded, Robin suppresses `/compact` advice in both the chat box and the next prompt.
@@ -239,6 +241,7 @@ test(
       lost: false,
       lastVerdict: null,
       lastLang: null,
+      lastPromptLang: null,
       lastTurnId: null,
     });
   },

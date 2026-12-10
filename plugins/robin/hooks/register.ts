@@ -1,6 +1,6 @@
 import type { Robin, RobinStatus } from "../types/index.d.ts";
 import type { EngineInterface, Register, RenderElement } from "claude-code";
-import { boxOf, check, contextLine, extractRobin, remember, streakFromLog, turnOf, type Check, type Turn } from "./core.ts";
+import { boxOf, check, contextLine, extractRobin, promptLanguageOf, remember, streakFromLog, turnOf, type Check, type Turn } from "./core.ts";
 
 // Tools whose work outlives the turn: a turn that called one ends before its result, so a missing
 // ROBIN line there is an interim note, not a lost canary (the Stop hook's BACKGROUND_TOOLS plus
@@ -11,6 +11,7 @@ const TONE = { ok: "success", wait: "inactive", bad: "error" } as const;
 let session = "";
 let streak = 0;
 let last: Check | null = null;
+let lastPromptLang: "es" | "en" | "none" | null = null;
 let lastTurnId: string | null = null;
 let updatedAt = 0;
 let handoffLoaded = false;
@@ -27,6 +28,7 @@ function statusOf(requestedSessionId?: string): RobinStatus {
       lost: false,
       lastVerdict: null,
       lastLang: null,
+      lastPromptLang: null,
       lastWords: 0,
       lastEn: 0,
       lastEs: 0,
@@ -40,6 +42,7 @@ function statusOf(requestedSessionId?: string): RobinStatus {
     lost: last?.lost ?? false,
     lastVerdict: last?.verdict ?? null,
     lastLang: last?.lang ?? null,
+    lastPromptLang,
     lastWords: last?.words ?? 0,
     lastEn: last?.en ?? 0,
     lastEs: last?.es ?? 0,
@@ -71,6 +74,7 @@ async function follow($: EngineInterface) {
   if (id === session) return;
   session = id;
   last = null;
+  lastPromptLang = null;
   lastTurnId = null;
   updatedAt = 0;
   const file = await logFile($, id);
@@ -89,8 +93,11 @@ export const register: Register = (on) => {
 
   // The line Claude reads after a failed turn; nothing on any other prompt.
   on("prompt.submit", async ($, e, next) => {
-    // A notification opens the next turn, or joins the running one.
-    if (e.origin.kind === "task-notification") {
+    await follow($).catch(() => {});
+    if (e.origin.kind === "composer" || e.origin.kind === "bridge") {
+      lastPromptLang = promptLanguageOf(e.text);
+    } else if (e.origin.kind === "task-notification") {
+      // A notification opens the next turn, or joins the running one.
       if (working) waiting = true;
       else notified = true;
     }

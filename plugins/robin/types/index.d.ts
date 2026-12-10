@@ -4,6 +4,7 @@ export type RobinStatus = {
   lost: boolean;
   lastVerdict: "ok" | "miss" | "wait" | "skip" | null;
   lastLang: "es" | "en" | "none" | null;
+  lastPromptLang: "es" | "en" | "none" | null;
   lastWords: number;
   lastEn: number;
   lastEs: number;

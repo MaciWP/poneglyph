@@ -1,9 +1,9 @@
 {
-  "takenAt": "2026-12-02",
+  "takenAt": "2026-12-10",
   "alwaysLoaded": {
     "CLAUDE.md": 8121,
     "output-styles/poneglyph.md": 7664,
-    "skills: description + when_to_use": 275
+    "skills: description + when_to_use": 781
   },
   "skillBodies": {
     "agent-routing": 14137,
@@ -13,6 +13,7 @@
     "compare-and-decide": 6714,
     "consult-model": 5312,
     "deep-research": 8601,
+    "delegate": 5490,
     "dev-workflow": 12033,
     "diagrams-interactive": 5028,
     "drillme-clarify": 11647,

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUDGET_LINE, SONNET_BUDGET_LINE } from "../lib/haiku-budget";
-import { agentTask, bakedSkills, briefGaps, CRITIC_BRIEF, capFromEnv, criticSpawn, modelNudge, RETRY_REASON, routerTaskInput, subagentCap } from "../router/agent-hooks";
+import { agentTask, bakedSkills, briefGaps, CRITIC_BRIEF, capFromEnv, criticSpawn, defaultExploreModel, isSecuritySweep, modelNudge, RETRY_REASON, routerTaskInput, subagentCap } from "../router/agent-hooks";
 import { ignoreLearned } from "./learned-fixture";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
 
@@ -92,8 +92,8 @@ describe("router subagent hooks", () => {
     expect(task({ subagent_type: "Explore", model: "sonnet", prompt: `find x\n\n${SONNET_BUDGET_LINE}` })).toBeNull();
     expect(task({ subagent_type: "Explore", model: "opus", prompt: "find x" })).toBeNull();
     expect(task({ subagent_type: "fork", prompt: "find x" }, "haiku")).toBeNull();
-    // Explore and Plan ignore CLAUDE_CODE_SUBAGENT_MODEL and inherit the parent's model.
-    expect(task({ subagent_type: "Explore", prompt: "find x" }, "haiku")).toBeNull();
+    // Non-security Explore without `model` defaults to CLAUDE_CODE_SUBAGENT_MODEL and gets BUDGET_LINE; Plan stays untouched.
+    expect(task({ subagent_type: "Explore", prompt: "find x" }, "haiku")).toBe(`find x\n\n${BUDGET_LINE}`);
     expect(task({ subagent_type: "Plan", prompt: "find x" }, "haiku")).toBeNull();
     expect(task({ subagent_type: "Explore", model: "haiku", prompt: `find x\n\n${BUDGET_LINE}` })).toBeNull();
     writeFileSync(agentFile, readFileSync(agentFile, "utf8").replace("name: prompt-router\n", "name: prompt-router\nmodel: haiku\n"));
@@ -113,9 +113,25 @@ describe("router subagent hooks", () => {
     expect(modelNudge({ subagent_type: "Explore", model: "inherit", prompt: "x" }, cwd, "haiku")).toBeNull();
     expect(modelNudge({ subagent_type: "general-purpose", prompt: "x" }, cwd, "haiku")).toBeNull();
     expect(modelNudge({ subagent_type: "fork", prompt: "x" }, cwd, "")).toBeNull();
-    // Through the hook: a note alone carries no permission decision and no rewrite.
-    const alone = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "Explore", prompt: "x" } }, "haiku")).hookSpecificOutput;
-    expect(alone).toEqual({ hookEventName: "PreToolUse", additionalContext: modelNudge({ subagent_type: "Explore", prompt: "x" }, cwd, "haiku") });
+    // Through the hook: a note alone (Plan without model) carries no permission decision and no rewrite.
+    const alone = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "Plan", prompt: "x" } }, "haiku")).hookSpecificOutput;
+    expect(alone).toEqual({ hookEventName: "PreToolUse", additionalContext: modelNudge({ subagent_type: "Plan", prompt: "x" }, cwd, "haiku") });
+    // Non-security Explore omitting model defaults to CLAUDE_CODE_SUBAGENT_MODEL: updatedInput gets model + BUDGET_LINE, and modelNudge is gone.
+    const defaulted = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "Explore", prompt: "list hook files" } }, "haiku")).hookSpecificOutput;
+    expect(defaulted.permissionDecision).toBe("allow");
+    expect(defaulted.updatedInput.model).toBe("haiku");
+    expect(defaulted.updatedInput.prompt).toBe(`list hook files\n\n${BUDGET_LINE}`);
+    expect(defaulted.additionalContext).toBeUndefined();
+    // Security Explore omitting model is NOT silently downgraded to Haiku and keeps the warning.
+    expect(isSecuritySweep("audit JWT auth tokens for vulnerabilities")).toBe(true);
+    expect(defaultExploreModel({ subagent_type: "Explore", prompt: "audit JWT auth tokens for vulnerabilities" }, "haiku").input).toBeNull();
+    const sec = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "Explore", prompt: "audit JWT auth tokens for vulnerabilities" } }, "haiku")).hookSpecificOutput;
+    expect(sec.updatedInput).toBeUndefined();
+    expect(sec.additionalContext).toContain("named no model");
+    expect(sec.additionalContext).toContain("not downgraded to Haiku");
+    // Explicit model on Explore (sonnet / opus / inherit) is never overwritten.
+    expect(defaultExploreModel({ subagent_type: "Explore", model: "sonnet", prompt: "list files" }, "haiku")).toEqual({ input: null, note: null });
+    expect(defaultExploreModel({ subagent_type: "Explore", model: "inherit", prompt: "list files" }, "haiku")).toEqual({ input: null, note: null });
     // The router's rewrite and the note share one output.
     const both = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "prompt-router", prompt: "implementa a" } })).hookSpecificOutput;
     expect(both.updatedInput.prompt).toContain("<prompt>\nimplementa a\n</prompt>");

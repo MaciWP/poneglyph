@@ -109,11 +109,12 @@ test("nextEnglishStreak reuses Robin counts, ignores wait/skip, and respects exp
   expect(nextEnglishStreak(1, weakEn, false)).toBe(0);
   // Waiting turn leaves streak untouched.
   expect(nextEnglishStreak(1, waitEn, false)).toBe(1);
-  // Explicit user opt-in resets streak.
+  // Explicit user opt-in and implicit English user prompts reset streak.
   expect(isEnglishOptIn("Write the PR description in English please")).toBe(true);
   expect(isEnglishOptIn("Responde en inglés para el cliente")).toBe(true);
   expect(isEnglishOptIn("Arregla el bug del login")).toBe(false);
   expect(nextEnglishStreak(1, strongEn, true)).toBe(0);
+  expect(nextEnglishStreak(1, robin({ lastLang: "en", lastPromptLang: "en", lastWords: 25, lastEn: 6, lastEs: 0 }), false)).toBe(0);
 });
 
 test("evaluateTriggers fires pre-compact before N, backstop at N, canary, drift, plan switch, and optional plan end", () => {
@@ -134,8 +135,9 @@ test("evaluateTriggers fires pre-compact before N, backstop at N, canary, drift,
   };
   expect(evaluateTriggers(base)).toEqual([]);
 
-  // Cooldown blocks triggers.
+  // Cooldown blocks triggers until BOTH time AND turns have elapsed.
   expect(evaluateTriggers({ ...base, now: 1000, cooldownUntilMs: 1000 + COOLDOWN_MS, englishStreak: 2 })).toEqual([]);
+  expect(evaluateTriggers({ ...base, now: 500_000, cooldownUntilMs: 1000, turnsSinceReset: COOLDOWN_TURNS - 1, englishStreak: 2 })).toEqual([]);
 
   // Pre-compact fires at compactions = N - 1 (1) AND effectiveContext >= 80%.
   expect(evaluateTriggers({ ...base, compactions: 1, effectiveContextPct: 79 })).toEqual([]);
@@ -232,5 +234,7 @@ test("handoffPaths, formatFilesSection, formatWorkboardSection, formatTranscript
   expect(formatWorkboardSection(null)).toBe("None.");
   expect(formatTranscriptTail([{ role: "user", text: "hi" }, { role: "assistant", text: "hello" }])).toBe("[USER]\nhi\n\n[ASSISTANT]\nhello");
   expect(resumePrompt(paths.latest, true)).toContain("mcp__workboard__progress");
+  expect(resumePrompt(paths.latest, true, true)).toContain("restored automatically");
+  expect(resumePrompt(paths.latest, true, true)).not.toContain("mcp__workboard__progress");
   expect(resumePrompt(paths.latest, false)).not.toContain("mcp__workboard__progress");
 });

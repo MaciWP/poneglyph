@@ -12,9 +12,10 @@ handoff@poneglyph`.
 
 ## Triggers
 
-- **Language drift (`english-drift`)**: reuses Robin's per-answer `languageOf` verdict via
-  `$.robin.status()`; fires after `HANDOFF_ENGLISH_STREAK` (default `2`) consecutive strong
-  English answers unless the user prompt explicitly requested English.
+- **Language drift (`english-drift`)**: reuses Robin's per-answer `languageOf` verdict and
+  `lastPromptLang` via `$.robin.status()`; fires after `HANDOFF_ENGLISH_STREAK` (default `2`)
+  consecutive strong English answers unless the user explicitly asked for English or wrote the
+  prompt itself in English.
 - **Robin canary lost (`robin-lost`)**: fires when `$.robin.status().lost` is `true`
   (2 consecutive answers without `ROBIN:`).
 - **Workboard plan switch (`workboard-plan-switch`)**: fires when `$.workboard.plan()` records
@@ -29,10 +30,13 @@ handoff@poneglyph`.
 
 Documents are written to `~/.cache/poneglyph/handoff/<project-slug>/handoff.md` with mode
 `0600` (plus up to 10 timestamped archives). Primary writer uses `$.model.fork` (warm cache);
-fallback uses `$.model.complete({ model: "opus", effort: "low" })`. If `$.command.run({
-command: "clear" })` is disabled (`HANDOFF_AUTO_CLEAR=0`), rejects, times out (10 s), or leaves
-the session id unchanged, the mod degrades to an `AbovePrompt` banner + `/clear` draft fill and
-auto-resumes once the user runs `/clear`.
+fallback uses `$.model.complete({ model: "opus", effort: "low" })`. After `/clear`, the mod
+mechanically restores any open Workboard plan via `$.workboard.restore(...)` (keeping the JSON
+block inside `handoff.md` as backup). If `$.command.run({ command: "clear" })` is disabled
+(`HANDOFF_AUTO_CLEAR=0`), rejects, times out (10 s), or leaves the session id unchanged, the mod
+latches `autoClearBroken` for the process so later handoffs go straight to the `AbovePrompt`
+banner + `/clear` draft fill without waiting another 10 s, and auto-resumes once the user runs
+`/clear`.
 
 ## Verification
 

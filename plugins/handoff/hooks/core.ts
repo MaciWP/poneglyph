@@ -54,6 +54,7 @@ export type RobinSnapshot = {
   lost: boolean;
   lastVerdict: "ok" | "miss" | "wait" | "skip" | null;
   lastLang: "es" | "en" | "none" | null;
+  lastPromptLang?: "es" | "en" | "none" | null;
   lastWords: number;
   lastEn: number;
   lastEs: number;
@@ -134,7 +135,7 @@ export function nextEnglishStreak(
   if (!status || status.lastVerdict === "wait" || status.lastVerdict === "skip" || status.lastVerdict === null) {
     return streak;
   }
-  if (optIn) return 0;
+  if (optIn || status.lastPromptLang === "en") return 0;
   if (status.lastLang === "en" && status.lastWords >= 15 && status.lastEn >= 3 && status.lastEn >= status.lastEs * 2) {
     return streak + 1;
   }
@@ -158,8 +159,7 @@ export type TriggerInput = {
 };
 
 export function evaluateTriggers(input: TriggerInput): TriggerReason[] {
-  if (input.turnsSinceReset < COOLDOWN_TURNS && input.now < input.cooldownUntilMs) return [];
-  if (input.now < input.cooldownUntilMs) return [];
+  if (input.turnsSinceReset < COOLDOWN_TURNS || input.now < input.cooldownUntilMs) return [];
 
   const reasons: TriggerReason[] = [];
   if (
@@ -419,9 +419,11 @@ export function validateHandoffDoc(md: string): { ok: boolean; missing: string[]
   return { ok: missing.length === 0, missing };
 }
 
-export function resumePrompt(handoffPath: string, hasOpenWorkboard: boolean): string {
-  const boardStep = hasOpenWorkboard
-    ? " Republish the remaining Workboard plan via `mcp__workboard__progress` (`replace: true`) using the JSON payload in `## Workboard plan`."
-    : "";
+export function resumePrompt(handoffPath: string, hasOpenWorkboard: boolean, workboardRestored = false): string {
+  const boardStep = !hasOpenWorkboard
+    ? ""
+    : workboardRestored
+      ? " The remaining Workboard plan has already been restored automatically; update task states as you progress."
+      : " Republish the remaining Workboard plan via `mcp__workboard__progress` (`replace: true`) using the JSON payload in `## Workboard plan`.";
   return `Session resumed after automatic handoff. Read \`${handoffPath}\` in full.${boardStep} Follow every rule in \`## Rules the session gave itself\`, do not repeat anything in \`## What failed (do not retry it)\`, and continue immediately from \`## Next step\`.`;
 }

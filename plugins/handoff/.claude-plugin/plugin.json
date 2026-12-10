@@ -1,6 +1,6 @@
 {
   "name": "handoff",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Writes a structured handoff document, clears the session and resumes automatically on language drift, lost Robin canary, workboard plan switch, or pre-compaction context fill.",
   "author": { "name": "Oriol Macias" }
 }

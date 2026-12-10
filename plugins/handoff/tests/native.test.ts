@@ -51,16 +51,30 @@ const MOCK_WORKBOARD: Plugin = {
   name: "workboard",
   register(on) {
     let lastJson = "";
+    let restoreFails = false;
+    const restored: unknown[] = [];
     on("command.run", { command: "set-workboard" }, async (_, e) => {
       lastJson = e.args;
       return { text: "ok" };
     });
+    on("command.run", { command: "set-workboard-restore-fail" }, async (_, e) => {
+      restoreFails = e.args === "1";
+      return { text: "ok" };
+    });
+    on("command.run", { command: "get-workboard-restored" }, async () => ({
+      text: JSON.stringify(restored),
+    }));
     on("engine.create", async (_, e, next) => ({
       ...(await next(e)),
       workboard: {
         plan: async (input?: { sessionId?: string }) => {
           if (!lastJson) return { sessionId: input?.sessionId ?? "s1", ticket: null, tasks: [], checks: [], failure: null, planSwitchSeq: 0, planCompletedSeq: 0, open: 0, total: 0 };
           return JSON.parse(lastJson);
+        },
+        restore: async (input: { sessionId: string; ticket?: string | null; tasks: unknown[] }) => {
+          if (restoreFails) return { restored: false, count: 0, reason: "simulated failure" };
+          restored.push(input);
+          return { restored: true, count: input.tasks.length };
         },
       },
     }));
@@ -278,22 +292,30 @@ test("English drift streak via $.robin.status triggers at 2 turns, while explici
 
   // Explicit English opt-in prompt suppresses counting.
   await $.prompt.submit({ text: "Write this summary in English please", origin: { kind: "composer" } } as never);
-  await setRobin($, { sessionId: "s1", streak: 0, lost: false, lastVerdict: "ok", lastLang: "en", lastWords: 30, lastEn: 8, lastEs: 0, lastTurnId: "t1", updatedAt: NOW });
+  await setRobin($, { sessionId: "s1", streak: 0, lost: false, lastVerdict: "ok", lastLang: "en", lastPromptLang: "en", lastWords: 30, lastEn: 8, lastEs: 0, lastTurnId: "t1", updatedAt: NOW });
   await completeTurn($, "t1");
+  await w.clock.advance(100);
+  await w.clock.settle();
+  expect(w.clearCalls()).toBe(0);
+
+  // Implicit English user prompt (no "in English" phrase) also suppresses counting via Robin's lastPromptLang.
+  await $.prompt.submit({ text: "Fix the failing test in core.ts and run the full test suite", origin: { kind: "composer" } } as never);
+  await setRobin($, { sessionId: "s1", streak: 0, lost: false, lastVerdict: "ok", lastLang: "en", lastPromptLang: "en", lastWords: 30, lastEn: 8, lastEs: 0, lastTurnId: "t1b", updatedAt: NOW });
+  await completeTurn($, "t1b");
   await w.clock.advance(100);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(0);
 
   // Two Spanish prompts whose replies drift to English trigger handoff on the 2nd reply.
   await $.prompt.submit({ text: "Arregla la ruta ahora", origin: { kind: "composer" } } as never);
-  await setRobin($, { sessionId: "s1", streak: 0, lost: false, lastVerdict: "ok", lastLang: "en", lastWords: 28, lastEn: 7, lastEs: 0, lastTurnId: "t2", updatedAt: NOW });
+  await setRobin($, { sessionId: "s1", streak: 0, lost: false, lastVerdict: "ok", lastLang: "en", lastPromptLang: "es", lastWords: 28, lastEn: 7, lastEs: 0, lastTurnId: "t2", updatedAt: NOW });
   await completeTurn($, "t2");
   await w.clock.advance(100);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(0);
 
   await $.prompt.submit({ text: "Sigue con las pruebas", origin: { kind: "composer" } } as never);
-  await setRobin($, { sessionId: "s1", streak: 0, lost: false, lastVerdict: "ok", lastLang: "en", lastWords: 26, lastEn: 6, lastEs: 1, lastTurnId: "t3", updatedAt: NOW });
+  await setRobin($, { sessionId: "s1", streak: 0, lost: false, lastVerdict: "ok", lastLang: "en", lastPromptLang: "es", lastWords: 26, lastEn: 6, lastEs: 1, lastTurnId: "t3", updatedAt: NOW });
   await completeTurn($, "t3");
   await w.clock.advance(250);
   await w.clock.settle();
@@ -318,6 +340,21 @@ test("robin-lost read inside $.clock.after triggers handoff and cooldown blocks 
   await w.clock.advance(250);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(1);
+
+  // Even after 120s have elapsed, turnsSinceReset (< 3) still blocks re-trigger on turn 2.
+  await w.clock.advance(125_000);
+  await setRobin($, { sessionId: "s2", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t3", updatedAt: NOW + 125_000 });
+  await completeTurn($, "t3");
+  await w.clock.advance(250);
+  await w.clock.settle();
+  expect(w.clearCalls()).toBe(1);
+
+  // Turn 3 after /clear (with >120s elapsed) lifts cooldown and allows triggering again.
+  await setRobin($, { sessionId: "s2", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t4", updatedAt: NOW + 126_000 });
+  await completeTurn($, "t4");
+  await w.clock.advance(250);
+  await w.clock.settle();
+  expect(w.clearCalls()).toBe(2);
 });
 
 test("workboard plan switch embeds the new plan and resumes; plan-end fires only when HANDOFF_ON_PLAN_END=1", { plugins: SIBLINGS }, async ($, on) => {
@@ -335,7 +372,7 @@ test("workboard plan switch embeds the new plan and resumes; plan-end fires only
   await w.clock.settle();
   expect(w.clearCalls()).toBe(0);
 
-  // Disjoint plan switch: triggers and embeds the new open plan + instructs mcp__workboard__progress restore.
+  // Disjoint plan switch: triggers, embeds the new open plan, and mechanically restores it via $.workboard.restore.
   await setWorkboard($, {
     sessionId: "s1", ticket: "ABC-2", tasks: [{ id: "b1", title: "Billing export", state: "running" }],
     checks: [], failure: null, planSwitchSeq: 1, planCompletedSeq: 1, open: 1, total: 1,
@@ -345,6 +382,27 @@ test("workboard plan switch embeds the new plan and resumes; plan-end fires only
   await w.clock.settle();
   expect(w.clearCalls()).toBe(1);
   expect(w.written.get(HANDOFF_FILE)).toContain("Billing export");
+  expect(w.submits[0]).toContain("restored automatically");
+  expect(w.submits[0]).not.toContain("mcp__workboard__progress");
+  const restored = JSON.parse(String((await $.command.run({ command: "get-workboard-restored" } as never)).text));
+  expect(restored).toEqual([
+    { sessionId: "s2", ticket: "ABC-2", tasks: [{ id: "b1", title: "Billing export", state: "running" }] },
+  ]);
+});
+
+test("workboard restore failure falls back to instructing mcp__workboard__progress in the resume prompt", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  await $.session.start(START);
+  await w.clock.settle();
+  await $.command.run({ command: "set-workboard-restore-fail", args: "1" } as never);
+  await setWorkboard($, {
+    sessionId: "s1", ticket: "ABC-3", tasks: [{ id: "c1", title: "Retry fallback", state: "running" }],
+    checks: [], failure: null, planSwitchSeq: 1, planCompletedSeq: 0, open: 1, total: 1,
+  });
+  await completeTurn($, "t1");
+  await w.clock.advance(250);
+  await w.clock.settle();
+  expect(w.clearCalls()).toBe(1);
   expect(w.submits[0]).toContain("mcp__workboard__progress");
 });
 
@@ -449,4 +507,15 @@ test("Outcome B fallback renders AbovePrompt banner with Descartar only (no comp
   expect(w.sessionId()).toBe("s2");
   expect(w.submits).toHaveLength(1);
   expect(w.submits[0]).toContain(HANDOFF_FILE);
+
+  // Circuit breaker: a later handoff in the same process skips $.command.run("clear") entirely.
+  await w.clock.advance(125_000);
+  await completeTurn($, "t2");
+  await completeTurn($, "t3");
+  await setRobin($, { sessionId: "s2", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t4", updatedAt: NOW + 126_000 });
+  await completeTurn($, "t4");
+  await w.clock.advance(250);
+  await w.clock.settle();
+  expect(w.clearCalls()).toBe(1);
+  expect(w.fills).toEqual(["/clear", "/clear"]);
 });

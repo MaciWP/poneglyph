@@ -3,6 +3,7 @@ import {
   assembleHandoff,
   CLEAR_TIMEOUT_MS,
   COOLDOWN_MS,
+  COOLDOWN_TURNS,
   effectiveContext,
   evaluateTriggers,
   formatTranscriptTail,
@@ -22,6 +23,7 @@ import {
   type RobinSnapshot,
   type TriggerReason,
   type WorkboardSnapshot,
+  type WorkboardTask,
 } from "./core.ts";
 
 // Copied from plugins/robin/hooks/register.ts:7 and plugins/workboard/hooks/register.ts:454:
@@ -35,6 +37,8 @@ type PendingResume = {
   path: string;
   fromSessionId: string;
   hasOpenWorkboard: boolean;
+  workboard?: { ticket: string | null; tasks: WorkboardTask[] } | null;
+  workboardRestored?: boolean;
   reasons: TriggerReason[];
   createdAt: number;
 };
@@ -56,14 +60,16 @@ let lastPlanCompletedSeq = 0;
 let working = false;
 let waiting = false;
 let notified = false;
-let turnsSinceReset = 0;
+let turnsSinceReset = COOLDOWN_TURNS;
 let cooldownUntilMs = 0;
 let inFlight = false;
+let autoClearBroken = false;
 let consecutiveAutoHandoffs = 0;
 let pendingReasons: TriggerReason[] = [];
 let pendingResume: PendingResume | null = null;
 let bannerPath: string | null = null;
 let clearedSeq = 0;
+let pendingClearFollow = false;
 let draftToastShown = false;
 const touchedFiles = new Set<string>();
 let failedCalls: string[] = [];
@@ -89,6 +95,8 @@ function resetSessionState(now: number, armCooldown: boolean) {
   if (armCooldown) {
     turnsSinceReset = 0;
     cooldownUntilMs = now + COOLDOWN_MS;
+  } else {
+    turnsSinceReset = COOLDOWN_TURNS;
   }
 }
 
@@ -166,6 +174,10 @@ async function followSession($: EngineInterface) {
   const id = await $.session.id().catch(() => sessionId);
   if (!id || id === sessionId) return;
   sessionId = id;
+  if (pendingClearFollow) {
+    pendingClearFollow = false;
+    return;
+  }
   resetSessionState(await $.clock.now().catch(() => Date.now()), false);
 }
 
@@ -186,6 +198,21 @@ async function readWorkboard($: EngineInterface, id: string): Promise<WorkboardS
     return p && typeof p.sessionId === "string" ? p : null;
   } catch {
     return null;
+  }
+}
+
+async function restoreWorkboard(
+  $: EngineInterface,
+  newSessionId: string,
+  ticket: string | null,
+  tasks: WorkboardTask[],
+): Promise<boolean> {
+  try {
+    // @ts-expect-error workboard's noun, spelled literally as the engine requires
+    const res = (await $.workboard.restore({ sessionId: newSessionId, ticket, tasks })) as { restored?: boolean } | undefined;
+    return Boolean(res?.restored);
+  } catch {
+    return false;
   }
 }
 
@@ -252,18 +279,26 @@ async function resumeAfterClear($: EngineInterface, attempt: number) {
   }
   if (!pr) return;
 
+  if (pr.workboard && pr.workboard.tasks.length > 0 && !pr.workboardRestored) {
+    const newId = await $.session.id().catch(() => "");
+    if (newId && newId !== pr.fromSessionId) {
+      pr.workboardRestored = await restoreWorkboard($, newId, pr.workboard.ticket, pr.workboard.tasks);
+    }
+  }
+
   let dropReason = "";
   try {
-    const res = await $.prompt.submit({ text: resumePrompt(pr.path, pr.hasOpenWorkboard) });
+    const res = await $.prompt.submit({ text: resumePrompt(pr.path, pr.hasOpenWorkboard, Boolean(pr.workboardRestored)) });
     dropReason = res?.drop ?? "";
   } catch (err) {
     dropReason = String((err as Error)?.message ?? err);
   }
 
   if (!dropReason) {
+    const restored = Boolean(pr.workboardRestored);
     pendingResume = null;
     await $.store.delete(STORE_KEY).catch(() => {});
-    await appendLog($, { ev: "resumed", attempt, path: pr.path });
+    await appendLog($, { ev: "resumed", attempt, path: pr.path, workboardRestored: restored });
     return;
   }
 
@@ -353,13 +388,17 @@ async function executeHandoff(
       path: paths.latest,
       fromSessionId: fromId,
       hasOpenWorkboard: (workboard?.open ?? 0) > 0,
+      workboard:
+        workboard && workboard.open > 0 && workboard.tasks.length > 0
+          ? { ticket: workboard.ticket, tasks: workboard.tasks }
+          : null,
       reasons,
       createdAt: startedAt,
     };
     await $.store.set(STORE_KEY, pendingResume).catch(() => {});
 
     const chainCapped = consecutiveAutoHandoffs >= MAX_AUTO_CHAIN;
-    if (!config.autoClear || chainCapped) {
+    if (!config.autoClear || chainCapped || autoClearBroken) {
       const why = chainCapped ? "Handoff listo (límite de reinicios automáticos alcanzado)" : "Handoff listo";
       await appendLog($, {
         ev: "handoff",
@@ -368,6 +407,7 @@ async function executeHandoff(
         reasons,
         path: paths.latest,
         chainCapped,
+        autoClearBroken,
         ms: (await $.clock.now()) - startedAt,
       });
       await enterFallbackBanner($, paths.latest, why);
@@ -391,6 +431,7 @@ async function executeHandoff(
     const afterId = await $.session.id().catch(() => fromId);
     const cleared = clearOutcome === "ok" && (clearedSeq > seqBefore || afterId !== fromId);
     if (!cleared) {
+      autoClearBroken = true;
       await appendLog($, {
         ev: "handoff",
         mode: "fallback",
@@ -399,6 +440,7 @@ async function executeHandoff(
         path: paths.latest,
         clearOutcome,
         clearError: clearError || undefined,
+        autoClearBroken: true,
         ms: (await $.clock.now()) - startedAt,
       });
       await enterFallbackBanner($, paths.latest, "Handoff listo");
@@ -500,7 +542,7 @@ export const register: Register = (on) => {
   on("engine.create", async (_, e, next) => ({
     ...(await next(e)),
     handoff: {
-      status: async () => ({ active, inFlight, compactions, pendingResumePath: pendingResume?.path ?? null }),
+      status: async () => ({ active, inFlight, compactions, autoClearBroken, pendingResumePath: pendingResume?.path ?? null }),
     },
   }));
 
@@ -542,6 +584,7 @@ export const register: Register = (on) => {
       clearedSeq++;
       const now = await $.clock.now().catch(() => Date.now());
       resetSessionState(now, true);
+      pendingClearFollow = true;
       inFlight = false;
       $.ui.invalidate("ui.render");
       if (pendingResume) {

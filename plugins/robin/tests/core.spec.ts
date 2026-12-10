@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { boxOf, check, contextLine, extractRobin, KEEP, languageOf, remember, streakFromLog, turnOf } from "../hooks/core.ts";
+import { boxOf, check, contextLine, extractRobin, KEEP, languageOf, promptLanguageOf, remember, streakFromLog, turnOf } from "../hooks/core.ts";
 
 const ES = "He corregido la página y falta mirarla en el navegador, pero no hay errores en la consola.";
 const EN = "I fixed the page and it is ready for review, but the console still has one warning that we should check.";
@@ -22,6 +22,13 @@ test("languageOf ignores code and needs 8 words before calling a text English", 
   expect(languageOf("The fix is ready.").lang).toBe("es");
   expect(languageOf("```ts\nconst the = this.is.for.the.with.from.that;\n```").lang).toBe("none");
   expect(languageOf("| Mod | Estado |\n|---|---|\n| `workboard` | 🟢 hecho, falta probar la sesión |").lang).toBe("es");
+});
+
+test("promptLanguageOf classifies English prompts without false positives on Spanish technical prompts", () => {
+  expect(promptLanguageOf("Fix the failing test in core.ts and run the full test suite")).toBe("en");
+  expect(promptLanguageOf("Arregla el bug del hook de robin y lanza los tests")).toBe("es");
+  expect(promptLanguageOf("ok")).toBe("none");
+  expect(promptLanguageOf("```ts\nconst the = this.is.for.the.with.from.that;\n```")).toBe("none");
 });
 
 test("check: ok resets the streak, a miss counts, two in a row are lost", () => {
@@ -47,6 +54,9 @@ test("contextLine speaks only after a failure and names each cause", () => {
   expect(contextLine(check(ES, fresh))).toContain("did not end with a `ROBIN:` line");
   expect(contextLine(check(ok(EN), fresh))).toContain("in English");
   expect(contextLine(check(ES, { ...fresh, streak: 1 }))).toContain("/compact");
+  const withHandoff = contextLine(check(ES, { ...fresh, streak: 1 }), true);
+  expect(withHandoff).toContain("handoff mod will reset");
+  expect(withHandoff).not.toContain("/compact");
 });
 
 test("boxOf: green with the summary, grey while waiting, red with the reason", () => {
@@ -56,6 +66,9 @@ test("boxOf: green with the summary, grey while waiting, red with the reason", (
   const lost = boxOf(check(ES, { ...fresh, streak: 1 }))!;
   expect(lost.tone).toBe("bad");
   expect(lost.lines.join(" ")).toContain("conviene /compact");
+  const lostHandoff = boxOf(check(ES, { ...fresh, streak: 1 }), true)!;
+  expect(lostHandoff.lines.join(" ")).toContain("handoff reiniciará");
+  expect(lostHandoff.lines.join(" ")).not.toContain("/compact");
   expect(boxOf(check(ok(EN), fresh))).toMatchObject({ tone: "bad", title: "ROBIN ✗ idioma" });
 });
 

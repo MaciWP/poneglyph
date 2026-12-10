@@ -3,7 +3,7 @@
   "alwaysLoaded": {
     "CLAUDE.md": 8120,
     "output-styles/poneglyph.md": 7664,
-    "skills: description + when_to_use": 262
+    "skills: description + when_to_use": 738
   },
   "skillBodies": {
     "agent-routing": 14137,
@@ -12,10 +12,12 @@
     "changes-verify": 5170,
     "compare-and-decide": 6732,
     "deep-research": 8636,
+    "delegate": 5056,
     "dev-workflow": 11992,
     "diagrams-interactive": 5028,
     "drillme-clarify": 11647,
     "flow": 6691,
+    "handoff": 3908,
     "harness-config": 6206,
     "html-report": 18811,
     "lessons-learned": 16808,

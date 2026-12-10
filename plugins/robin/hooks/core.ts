@@ -57,6 +57,16 @@ export function languageOf(text: string): { lang: "es" | "en" | "none"; es: numb
   return { lang, ...counts };
 }
 
+/** Classifies a user prompt's language using `languageOf`, with a ratio guard so short technical
+ *  prompts in Spanish do not get tagged as English. */
+export function promptLanguageOf(text: string): "es" | "en" | "none" {
+  const det = languageOf(text);
+  if (det.words === 0) return "none";
+  if (det.lang === "en" && det.words >= 8 && det.en >= 2 && det.en >= det.es * 2) return "en";
+  if (det.es >= 1 && det.es >= det.en) return "es";
+  return "none";
+}
+
 export type Verdict = "ok" | "miss" | "wait" | "skip";
 
 export type Check = {
@@ -91,17 +101,22 @@ export function check(answer: string, { streak, waiting, answered }: { streak: n
 }
 
 // The line Claude reads with the next prompt, only after a failed turn.
-export function contextLine(c: Check): string | null {
+export function contextLine(c: Check, handoffLoaded = false): string | null {
   if (!c.fail) return null;
   const parts: string[] = [];
   if (c.verdict === "miss") parts.push("your last answer did not end with a `ROBIN:` line; end every answer with it");
   if (c.lang === "en") parts.push("your last answer was in English; answer in es-ES (Spain)");
-  if (c.lost) parts.push(`${c.streak} answers in a row lacked the ROBIN line, so the context may be degraded: tell the user and propose /compact`);
+  if (c.lost)
+    parts.push(
+      handoffLoaded
+        ? `${c.streak} answers in a row lacked the ROBIN line, so the context may be degraded: the handoff mod will reset the session`
+        : `${c.streak} answers in a row lacked the ROBIN line, so the context may be degraded: tell the user and propose /compact`,
+    );
   return `Robin: ${parts.join(". ")}.`;
 }
 
 // What the box in the chat says: a tone, a title and the lines under it.
-export function boxOf(c: Check): { tone: "ok" | "wait" | "bad"; title: string; lines: string[] } | null {
+export function boxOf(c: Check, handoffLoaded = false): { tone: "ok" | "wait" | "bad"; title: string; lines: string[] } | null {
   if (c.verdict === "skip") return null;
   if (!c.fail) {
     if (c.verdict === "wait") return { tone: "wait", title: "ROBIN · esperando", lines: ["El turno espera trabajo en segundo plano; no cuenta como fallo."] };
@@ -111,7 +126,12 @@ export function boxOf(c: Check): { tone: "ok" | "wait" | "bad"; title: string; l
   if (c.robin) lines.push(c.robin);
   if (c.verdict === "miss") lines.push("La respuesta no acaba en una línea ROBIN.");
   if (c.lang === "en") lines.push("La respuesta está en inglés.");
-  if (c.lost) lines.push(`${c.streak} seguidas sin ROBIN: el contexto puede estar degradado; conviene /compact.`);
+  if (c.lost)
+    lines.push(
+      handoffLoaded
+        ? `${c.streak} seguidas sin ROBIN: el contexto puede estar degradado; handoff reiniciará la sesión.`
+        : `${c.streak} seguidas sin ROBIN: el contexto puede estar degradado; conviene /compact.`,
+    );
   return { tone: "bad", title: c.verdict === "miss" ? "ROBIN ✗ falta" : "ROBIN ✗ idioma", lines };
 }
 

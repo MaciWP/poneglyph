@@ -58,12 +58,12 @@ that any research would miss, one `AskUserQuestion` round, then continue.
 
 ### 1. Session pass: main Lead only
 
-No Workflow or finders. Volume reads (wide sweep, long page or log) go to `Explore` on
-the cheapest tier, one narrow question each; the rest the Lead reads:
+No Workflow or finders. Volume reads go to cheapest-tier scouts (one narrow question each):
+`Explore` for repo/logs, `Skill(delegate)` `--role web-researcher` for web sweeps; Lead does:
 
 1. **Codebase first** (T1): Grep / Read / Glob when the question touches this repo.
-2. **Web when needed**: WebSearch → WebFetch primary sources (official docs, RFCs, release
-   notes, reputable posts). Prefer fewer high-quality fetches over many shallow hits.
+2. **Web when needed**: built-in `web-fetch` for 1 known URL; `Skill(delegate)`
+   `--role web-researcher` for search/multi-page primary docs (keeps raw pages out of Lead).
 3. **Stop conditions for this pass** (any one is enough to move to the gate):
    - The deliverable can be answered with cited evidence; or
    - Remaining unknowns are explicit and named; or
@@ -104,11 +104,11 @@ Read `references/escalation.md` when this phase runs. Summary:
    - Many gaps → merge into ≤8 finder clusters; keep ≥1 slot free for a refuter if needed
 3. **Draft** each agent prompt from the SEED + gap-only objective + exclusion + deliverable
    schema (template in the ref). Raw findings for the Lead, not user prose.
-4. **`Skill(prompt-design)` before every spawn**, Context 3: review the
-   delegation prompt(s) (Arch H, criteria pass). Fix weak prompts; only then call `Agent()`
-   or the fan-out panel, with an explicit `model` (cheapest tier for finders, top tier
-   for a refuter). Results arrive as task notifications. Batch-review is fine (one prompt-design pass over all drafts);
-   skipping the skill is not. Refuter prompts go through the same gate.
+4. **`Skill(prompt-design)` before every spawn**, Context 3 (Arch H, criteria pass). Fix
+   weak prompts, then dispatch: `Skill(delegate)` `--role web-researcher` for pure-web
+   finders, `Explore` for repo/mixed, or `Agent()` with explicit `model` (cheapest tier
+   for finders, top tier for a refuter; per `CLAUDE.md`). Batch-review of all drafts is
+   fine; skipping the gate is not. Refuters pass through this gate.
 5. **Refuter** (optional, from research-rigor rule 3): only for decision-changing claims;
    counts toward the 10. Instruct REFUTE against primary sources; fail closed.
 6. **After agents return**: Lead merges; does **not** re-run the whole search. Spot-verify

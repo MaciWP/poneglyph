@@ -26,18 +26,29 @@ export function hookCommand(host: NativeHost, coreRoot: string, event: string): 
   return `bun "${script}" --host ${host} --event ${event}`;
 }
 
+/** Thin standalone PostToolUse loop-guard command (avoids native-hook.ts module load on every tool call). */
+export function loopGuardCommand(host: NativeHost, coreRoot: string, event: string): string {
+  const script = path.resolve(coreRoot, ".claude/hooks/loop-guard.ts").replaceAll("\\", "/");
+  if (/["`$%!\r\n]/.test(script)) throw new Error("Installation path cannot be safely quoted for a hook command.");
+  return `bun "${script}" --host ${host} --event ${event}`;
+}
+
 /** A command another checkout's or version's native hook installed. */
-export const NATIVE_HOOK_COMMAND = /[\\/]native-hook\.ts["']?\s+--host\s/;
+export const NATIVE_HOOK_COMMAND = /[\\/](?:native-hook|loop-guard)\.ts["']?\s+--host\s/;
 
 export function nativeHookConfig(host: NativeHost, coreRoot: string): RecordValue {
   const entry = (event: string, matcher?: string) => ({
     ...(matcher ? { matcher } : {}),
     hooks: [{ type: "command", command: hookCommand(host, coreRoot, event), timeout: 10 }],
   });
+  const postLoop = {
+    hooks: [{ type: "command", command: loopGuardCommand(host, coreRoot, "PostToolUse"), timeout: 5 }],
+  };
   return { hooks: {
     // Every tool: the shell judge and the design note pick their tools; the router note
     // (started on UserPromptSubmit) rides the first tool call of the turn.
     PreToolUse: [entry("PreToolUse")],
+    PostToolUse: [postLoop],
     UserPromptSubmit: [entry("UserPromptSubmit")],
     ...(host === "codex" ? { Stop: [entry("Stop")] } : {}),
   } };

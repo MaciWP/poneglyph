@@ -25,7 +25,7 @@ Before any exploration, decide HOW to read the codebase. **The exploration primi
 | **LOW volume** (1-2 files) | Lead `Read` directly: no delegation | Lead `Read`/Grep inline, or `Explore` |
 | **HIGH volume** (≥3 files, long logs or outputs) | `Explore` on the cheapest tier: best fit | `Explore` on the cheapest tier, one per area; mid tier only for security work |
 
-Plus: design-doc audits, cross-file consistency checks, and full-file reads → `Explore` (one per independent unit, in one message). WebSearch/WebFetch is **not** a discriminator (both have those tools).
+Plus: design-doc audits, cross-file consistency checks, and full-file reads → `Explore` or `Skill(delegate)` (`code-explorer`/`doc-reader`). **Never route pure web research to `Explore`** (it carries `Bash` and MCP tools): route search+fetch to `Skill(delegate)` `--role web-researcher` (~6.5k lean session, all 5 hosts) and single known URLs to built-in `web-fetch` (~5.9k). Never pass secrets or private code in a web-researcher brief.
 
 ### Derived rules
 
@@ -45,7 +45,10 @@ Plus: design-doc audits, cross-file consistency checks, and full-file reads → 
 | Fresh-context review (plan, feature, design doubt) | `critic` (`dev-workflow` `references/03-critic-loop.md`) | none passed: the agent file pins it |
 | Other adversarial check | `general-purpose` | explicit: top tier for a verify/judge (`CLAUDE_CODE_SUBAGENT_MODEL` would silently give it the cheap tier) |
 | Read-only sweep over the session's own thread | `subagent_type: "fork"` (inherits conversation + prompt cache) | parent's model, override ignored |
-| Read-only codebase exploration, thread not needed | `Explore` | explicit cheapest tier (locate, inventory, summarise, web); mid tier only for security work |
+| Separate-session read-only worker (any host, lowest floor / cross-quota) | `Skill(delegate)` (`--role code-explorer \| doc-reader`) | role default (`claude-haiku-5-5` ~6.5k / `agy` Gemini 4 Carbon); mid tier for security |
+| Local codebase sweep (in-process Claude, no pure web) | `Explore` (~12.5k floor; includes `Bash` and MCP) | explicit cheapest tier; **security sweeps must pass explicit mid tier (`sonnet`) and never omit `model`** |
+| Pure web search + fetch (untrusted pages, all 5 hosts) | `Skill(delegate)` `--role web-researcher` (headless default; `--resume` / `--via aos` for multi-turn) | role default (`claude-haiku-5-5` ~6.5k / `agy` Gemini 4 Carbon); mid tier for dense RFC/refuter |
+| Single known URL fetch (Claude Code, no search) | `web-fetch` (~5.9k built-in) | explicit cheapest tier (`haiku`) |
 | Quick read-only question | `Explore` | explicit cheapest tier, `effort: "medium"` (`03-complexity-routing.md` §Model Routing) |
 
 All three run in the background by default, the result arrives as a task notification; never predict it. All three are built-in agents: no approval needed (CLAUDE.md §Agents and skills).

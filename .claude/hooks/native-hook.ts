@@ -12,6 +12,7 @@ import { noteOnce, noteOutput } from "./design-file-hint";
 import { readHookStdin } from "./lib/hook-stdin";
 import { ROUTER_PENDING_LINE, routablePrompt, routerNoteFile, routerTurnFile, takeRouterNote } from "./prompt-router";
 import { BYPASS_REASON, hookBypasses, judge, recursiveRemoval, remoteActions } from "./lib/remote-git";
+import { recordFreehandPreBash, resetLoopState, takeLoopNote } from "./lib/loop-guard";
 
 export type NativeHost = "codex" | "grok" | "agy" | "freehand";
 type Payload = Record<string, unknown>;
@@ -87,10 +88,11 @@ function startRouter(host: NativeHost, payload: Payload, routable: boolean): voi
 // The router note and another note (the Codex design-file note) share one context field.
 function withRouterNote(host: NativeHost, payload: Payload, output: HookOutput | null): HookOutput | null {
   const session = sessionOf(payload);
-  const note = session ? takeRouterNote(session) : null;
-  if (!note) return output;
+  const notes = [session ? takeRouterNote(session) : null, session ? takeLoopNote(host, session) : null].filter(Boolean);
+  if (!notes.length) return output;
   const other = output?.hookSpecificOutput?.additionalContext;
-  return { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: other ? `${other}\n\n${note}` : note } };
+  const joined = notes.join("\n\n");
+  return { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: other ? `${other}\n\n${joined}` : joined } };
 }
 
 function object(value: unknown): Payload {
@@ -152,9 +154,10 @@ async function handleAgy(event: string, payload: Payload): Promise<HookOutput | 
   const mark = createHash("sha256").update(`${session}\n${prompt}`).digest("hex");
   let last: string | null = null;
   try { last = readFileSync(turnFile, "utf8"); } catch { /* first turn */ }
-  if (last === mark) return injected([takeRouterNote(session) ?? ""]);
+  if (last === mark) return injected([takeRouterNote(session) ?? "", takeLoopNote("agy", session) ?? ""]);
   mkdirSync(dirname(turnFile), { recursive: true });
   writeFileSync(turnFile, mark);
+  resetLoopState("agy", session);
   const routerPayload = { prompt, session_id: session, cwd: payload.cwd };
   const routable = routablePrompt(JSON.stringify(routerPayload), process.env, process.platform, "agy") !== null;
   startRouter("agy", routerPayload, routable);
@@ -173,7 +176,10 @@ export async function handleNativeHook(host: NativeHost, event: string, input: u
     if (event !== "pre_bash") return null;
     if (typeof payload.command !== "string") throw new Error("Expected a shell command string.");
     const reason = await shellVerdict("freehand", payload.command, null);
-    return reason ? { decision: "deny", reason } : null;
+    if (reason) return { decision: "deny", reason };
+    const session = typeof payload.session === "string" && payload.session ? payload.session : "default";
+    const loopReason = recordFreehandPreBash(session, payload.command, payload.cwd);
+    return loopReason ? { decision: "deny", reason: loopReason } : null;
   }
   if (event === "PreToolUse") {
     const tool = host === "grok" ? payload.toolName : payload.tool_name;
@@ -192,7 +198,11 @@ export async function handleNativeHook(host: NativeHost, event: string, input: u
     };
   }
   const routable = event === "UserPromptSubmit" && routablePrompt(JSON.stringify(payload), process.env, process.platform, host) !== null;
-  if (event === "UserPromptSubmit") startRouter(host, payload, routable);
+  if (event === "UserPromptSubmit") {
+    const session = sessionOf(payload);
+    if (session) resetLoopState(host, session);
+    startRouter(host, payload, routable);
+  }
   // Grok takes no UserPromptSubmit or Stop context. Routing and review use the shared runtime rule.
   if (host === "grok") return null;
   if (event === "UserPromptSubmit") {

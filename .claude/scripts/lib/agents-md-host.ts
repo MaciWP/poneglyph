@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import type { NativeHost } from "../../hooks/native-hook";
 import { frontmatter } from "./skill-metadata";
 import { buildCodexLinks, type CodexLink, createLink, generatedContent, linkStatus, removeStaleSkillLinks } from "../sync-codex";
-import { hookCommand, NATIVE_HOOK_COMMAND, replaceWithBackup } from "./native-hooks";
+import { hookCommand, loopGuardCommand, NATIVE_HOOK_COMMAND, replaceWithBackup } from "./native-hooks";
 
 type Json = Record<string, unknown>;
 export type HookPlan = { status: "linked" | "missing" | "stale"; content: string };
@@ -99,7 +99,8 @@ export const AGY: AgentsHost = {
   hookFile: (h) => path.join(h, ".gemini", "config", "hooks.json"),
   mergeHooks: (existing, root) => {
     const handler = (event: string) => ({ type: "command", command: hookCommand("agy", root, event), timeout: 10 });
-    const ours = new Set(["PreToolUse", "PreInvocation"].map((e) => hookCommand("agy", root, e)));
+    const postHandler = { type: "command", command: loopGuardCommand("agy", root, "PostToolUse"), timeout: 5 };
+    const ours = new Set([...["PreToolUse", "PreInvocation"].map((e) => hookCommand("agy", root, e)), postHandler.command]);
     for (const command of commandsIn(existing?.poneglyph)) {
       if (NATIVE_HOOK_COMMAND.test(command) && !ours.has(command)) throw new Error("A different Poneglyph native hook is installed; review its source before replacing it.");
     }
@@ -107,6 +108,7 @@ export const AGY: AgentsHost = {
       ...(existing ?? {}),
       poneglyph: {
         PreToolUse: [{ matcher: "run_command", hooks: [handler("PreToolUse")] }],
+        PostToolUse: [{ matcher: "*", hooks: [postHandler] }],
         PreInvocation: [handler("PreInvocation")],
       },
     };

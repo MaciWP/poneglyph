@@ -28,12 +28,12 @@ describe("host-owned configuration preservation", () => {
   it("T5.4 hooks every tool call and the prompt on both hosts, and merges idempotently", () => {
     const desired = nativeHookConfig("codex", "/source");
     expect(desired.hooks.PreToolUse.map((g: any) => g.matcher)).toEqual([undefined]);
-    expect(Object.keys(desired.hooks)).toEqual(["PreToolUse", "UserPromptSubmit", "Stop"]);
+    expect(Object.keys(desired.hooks)).toEqual(["PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"]);
     const merged = mergeNativeHooks({}, desired);
     expect(mergeNativeHooks(merged, desired)).toEqual(merged);
     const grok = nativeHookConfig("grok", "/source");
     expect(grok.hooks.PreToolUse.map((g: any) => g.matcher)).toEqual([undefined]);
-    expect(Object.keys(grok.hooks)).toEqual(["PreToolUse", "UserPromptSubmit"]);
+    expect(Object.keys(grok.hooks)).toEqual(["PreToolUse", "PostToolUse", "UserPromptSubmit"]);
   });
 
   it("rejects malformed settings and a previous core's hook before overwriting", () => {
@@ -50,7 +50,7 @@ describe("host-owned configuration preservation", () => {
     expect(hookFilePlan(file, desired).status).toBe("missing");
     installHookFile(file, desired);
     const before = readFileSync(file, "utf8");
-    expect(Object.keys(JSON.parse(before).hooks)).toEqual(["PreToolUse", "UserPromptSubmit"]);
+    expect(Object.keys(JSON.parse(before).hooks)).toEqual(["PreToolUse", "PostToolUse", "UserPromptSubmit"]);
     expect(hookFilePlan(file, desired).status).toBe("linked");
     installHookFile(file, desired);
     expect(readFileSync(file, "utf8")).toBe(before);

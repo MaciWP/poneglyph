@@ -44,6 +44,11 @@
       "name": "robin",
       "source": "./plugins/robin",
       "description": "Draws each answer's closing ROBIN line as a box in the chat and watches the canary: a missing line, an English answer or two misses in a row turn it red and tell Claude on the next prompt."
+    },
+    {
+      "name": "handoff",
+      "source": "./plugins/handoff",
+      "description": "Writes a structured handoff document, clears the session and resumes automatically on language drift, lost Robin canary, workboard plan switch, or pre-compaction context fill."
     }
   ]
 }

@@ -86,10 +86,10 @@ Three axes, large read context?, read-only?, negotiate interfaces?, diagram in `
 
 | # | Principio | Regla |
 |---|---|---|
-| **P1** | 1 agente integrado vale si aísla **contexto grande** | Lectura pesada (barrido amplio, logs largos, web) → 1 agente integrado con modelo barato explícito; el Lead conserva su contexto (`/clear` perdería la conversación). También el **fresh-context reviewer** de `flow` (review phase). 1–2 ficheros conocidos o un grep rápido → inline. |
-| **P2** | El motivo es el **volumen** de lectura | Para leer, lo que decide es cuánto contexto ahorra al Lead, no el número de unidades. Escritura: P8. |
-| **P3** | Lectura: regla de **volumen** | ≥3 ficheros, ubicación desconocida, logs o web → `Explore` con el tier barato, uno por zona, mismo mensaje. Lo que no escribe va a `Explore`, no a `general-purpose` (un tercio del contexto). ≥4 solo rige escritura (P8) y paneles (P4). |
-| **P4** | research sí, code-review NO se delega en panel | Research delegada → agentes `Explore`/`general-purpose` en paralelo, uno por zona. Code review = checks mecánicos + **1 fresh-context reviewer**; panel ≥4 SOLO para decisiones (`compare-and-decide` (heavy tier)). |
+| **P1** | 1 agente vale si aísla **contexto grande** | Lectura pesada (barrido, logs, web) → 1 worker barato (`Explore`/`delegate` local, `web-researcher` web); conserva contexto (`/clear` perdería la conversación). También **fresh-context reviewer** de `flow`. 1–2 ficheros/grep → inline. |
+| **P2** | El motivo es el **volumen** de lectura | Para leer decide cuánto contexto ahorra al Lead, no el nº de unidades. Escritura: P8. |
+| **P3** | Lectura: regla de **volumen** | ≥3 ficheros, zona desconocida o logs → `Skill(delegate)` (`code-explorer`/`doc-reader`, ~6,5k) o `Explore` con `model` explícito (seguridad: tier medio); web → `Skill(delegate)` `--role web-researcher` (URL conocida: `web-fetch`), nunca `Explore`/`general-purpose`. ≥4: solo escritura (P8) y paneles (P4). |
+| **P4** | research sí, code-review NO en panel | Research → `web-researcher` (web) o `Explore`/`code-explorer` (código), 1 por zona. Code review = checks + **1 fresh-context reviewer**; panel ≥4 SOLO para decisiones (`compare-and-decide` heavy). |
 | **P5** | Core en CLAUDE.md, detalle aquí | El núcleo operacional vive always-loaded en CLAUDE.md; este árbol es la referencia expandida. El resto enlaza aquí para el detalle, no redefine umbrales. |
 | **P6** | Fix = borrado + enlazar | Sin maquinaria de enforcement; los patrones de orquestación se **enlazan**, no se copian. |
 | **P7** | spawn-decision ≠ intra-orchestration | El árbol gobierna la DECISIÓN de spawnear. Agentes coordinándose **dentro** de un team ya spawneado (p.ej. Four-Eyes generator→validator) no son un nuevo spawn. |
@@ -130,8 +130,9 @@ Full Arch H template with all blocks, propagation model, skill discovery: `refer
 
 | Tool | Usage |
 |---|---|
-| Parallel `Agent` calls (independent **read-only** units, one per area, one message) | Fan-out: research sweeps / exploration / decision-review panel (`general-purpose`, or built-ins like `Explore`). Write fan-out: explicit user opt-in only (`isolation: 'worktree'` on file collision) |
-| `Explore` | Read-only codebase sweep (built-in); name the model explicitly (CLAUDE.md §Agents and skills) |
+| Parallel `Agent` calls (read-only, one message) | Fan-out: exploration/decision panels (`Explore`, `general-purpose`). Write fan-out: opt-in only (`isolation: 'worktree'`) |
+| `Explore` | Local read-only sweep (built-in); name `model` explicitly (CLAUDE.md §Agents and skills) |
+| `Skill(delegate)` | Isolated session (~6.5k Haiku / cross-host): `code-explorer`, `doc-reader`, `web-researcher` (URL: `web-fetch`) |
 | `Agent(subagent_type: "fork")` | Read-only sweep that needs the session's thread (inherits conversation + cache, parent model). Never for the fresh-context reviewer |
 | `Skill(flow, "plan")` | Plan complex tasks: Lead inline, no dedicated agent |
 | `Skill('troubleshooting')` | Diagnose failures: Lead inline, no dedicated agent |

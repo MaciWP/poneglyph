@@ -11,6 +11,7 @@
     "doctor:fast": "bun .claude/scripts/doctor.ts --fast",
     "budget": "bun .claude/scripts/budget.ts",
     "usage": "bun .claude/scripts/usage-profile.ts",
+    "delegation": "bun .claude/scripts/delegation-report.ts",
     "skill-usage": "bun .claude/scripts/skill-usage.ts",
     "compliance": "bun .claude/scripts/compliance.ts",
     "check:config": "bun .claude/scripts/check-config.ts",

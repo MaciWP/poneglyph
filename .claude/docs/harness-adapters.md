@@ -47,6 +47,26 @@ On Codex and Grok the fallback is an `aos-messages` consultation in refutation m
 `dev-workflow` `references/03-critic-loop.md`; it is an other-provider call, so it is asked
 first. Port trigger: those hosts used for real work.
 
+## Handoff
+
+| Claude Code | Codex | Grok Build | Antigravity (`agy`) | FreeHand |
+|---|---|---|---|---|
+| `handoff` mod (`plugins/handoff`) + `/handoff` skill | `$handoff` linked skill | `/handoff` via Claude compat | `handoff` linked skill (`~/.gemini/config/skills/handoff`) | `handoff` linked skill (`~/.freehand/skills/handoff`) |
+
+Automatic trigger detection, clear and resume exist only in Claude Code's `handoff` mod.
+On every host, the shared user-invocable skill `.claude/skills/handoff/SKILL.md` writes the
+same 8-section document (mode `0600`, no secrets); the user then clears and pastes the resume line.
+
+## Web researcher
+
+| Claude Code | Codex | Grok Build | Antigravity | FreeHand |
+|---|---|---|---|---|
+| `Skill(delegate)` `--role web-researcher` (`claude -p --restricted` Haiku, `--tools "WebSearch,WebFetch"`, `--json-schema`, ~6.5k; `--resume` for multi-turn); known URL: built-in `web-fetch` | `Skill(delegate)` `--role web-researcher` (`codex exec -s read-only -c web_search=live --output-schema` in empty `$TMPDIR`) | `Skill(delegate)` `--role web-researcher` (`grok -p --no-subagents --json-schema`, `allow_local = false`) | `Skill(delegate)` `--role web-researcher` (`agy -p --model gemini-4-carbon-medium --json-schema --sandbox --mode plan`) or inline `search_web` | `Skill(delegate)` `--role web-researcher` (`freehand -p` in empty `$TMPDIR`) or `deep-research` skill |
+
+Role source: `.claude/skills/delegate/roles/web-researcher.md` (auto-synced to all five hosts
+through `skills`; no `.claude/agents/web-researcher.md` file by default, so zero Grok agent
+collision). Never pass secrets or private source code in a web-researcher brief.
+
 Do not replace active global profiles with a development worktree to test
 installation; use disposable homes and the existing adapter integration tests.
 
@@ -65,6 +85,7 @@ secret detection.
 | Instruction-load telemetry | InstructionsLoaded | No equivalent installed | No equivalent installed |
 | Design-file note | PreToolUse context on the first UI-file contact per session (edit tools, or a UI path in a Bash command); never blocks | Native PreToolUse context on `apply_patch` (paths from `*** Add File:` / `*** Update File:`); needs `/hooks` trust | Not wired |
 | Turn reminders (router answer, es-ES note, `harness-config`, question tool) | PostToolUse and UserPromptSubmit context from `turn-nudges.ts`; never blocks | Not wired; duties stay in the doctrine | Not wired; duties stay in the doctrine |
+| Loop guard (repeated failures & shell debugging cycles) | PostToolUseFailure `additionalContext` from `loop-guard.ts` (main + subagents; turn-scoped via `prompt_id`, 0 ms on successes); never blocks | Thin PostToolUse `loop-guard.ts` `additionalContext` on error; UserPromptSubmit resets; needs `/hooks` trust (error shape `[unverified]` live) | Thin PostToolUse `loop-guard.ts` stages warning on error; next PreToolUse delivers `additionalContext`; UserPromptSubmit resets (error shape `[unverified]` live) |
 | Git-intent transcript warning | Existing Claude parser | No guessed transcript parser; shared approval doctrine | No guessed transcript parser; shared approval doctrine |
 
 The headless guard covers its existing command patterns. It does not prove
@@ -108,6 +129,7 @@ remote git without the user's order.
 | Remote git | Allowed when `lastUserInput` (the user's message) asks for it | Always denied: no user message reaches hooks |
 | Prompt router | PreInvocation: a new message starts it; a later call of the turn takes the note through `injectSteps` | None: its other events drop their output |
 | Secret heuristic | Injected into the model at the next message's first PreInvocation | Explicit review command |
+| Loop guard | Thin PostToolUse (`*`) `loop-guard.ts` records `error` (`exit status N`), resets on successful edits, and stages a warning once at 3; next PreInvocation delivers via `injectSteps`; new message resets | `pre_bash` soft one-shot block (exit 2 + stderr) on the 4th consecutive identical non-polling command within 2 min (5th allowed); no error/stderr visibility |
 
 Probed on agy 1.5.26: a hook's non-zero exit does not block, and Stop's `systemMessage` is not
 shown. On FreeHand 0.1.3 (source read): `on_session_start`, `post_bash` and `post_turn`

@@ -192,6 +192,17 @@
         ]
       }
     ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun \"$HOME/.claude/hooks/loop-guard.ts\"",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "SubagentStop": [
       {
         "matcher": "prompt-router",
@@ -334,6 +345,7 @@
     "changes-explain": "name-only",
     "changes-verify": "name-only",
     "compare-and-decide": "name-only",
+    "delegate": "name-only",
     "deep-research": "name-only",
     "dev-workflow": "name-only",
     "diagrams-interactive": "name-only",

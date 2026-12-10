@@ -1,12 +1,12 @@
 {
   "takenAt": "2026-12-10",
   "alwaysLoaded": {
-    "CLAUDE.md": 8120,
+    "CLAUDE.md": 8117,
     "output-styles/poneglyph.md": 7664,
-    "skills: description + when_to_use": 738
+    "skills: description + when_to_use": 270
   },
   "skillBodies": {
-    "agent-routing": 14137,
+    "agent-routing": 14131,
     "aos-messages": 6022,
     "changes-explain": 9656,
     "changes-verify": 5170,

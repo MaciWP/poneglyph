@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { AGY, checkDocBudget, FREEHAND, hookPlan, hostLinks } from "../lib/agents-md-host";
-import { hookCommand } from "../lib/native-hooks";
+import { hookCommand, loopGuardCommand } from "../lib/native-hooks";
 
 setDefaultTimeout(60_000);
 
@@ -16,6 +16,7 @@ describe("agy hook group", () => {
     expect(merged["orca-status"]).toEqual(ORCA["orca-status"]);
     expect(merged.poneglyph).toEqual({
       PreToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command: hookCommand("agy", ROOT, "PreToolUse"), timeout: 10 }] }],
+      PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: loopGuardCommand("agy", ROOT, "PostToolUse"), timeout: 5 }] }],
       PreInvocation: [{ type: "command", command: hookCommand("agy", ROOT, "PreInvocation"), timeout: 10 }],
     });
   });

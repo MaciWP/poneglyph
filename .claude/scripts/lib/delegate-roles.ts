@@ -1,7 +1,7 @@
 // Role profile schema, parser, validator, guardrails, host argv builders, and stream parsers
 // for `.claude/scripts/delegate.ts` (Plan 049: Option D separate-terminal/process delegation).
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { EXPENSIVE_MODEL_RE } from "../../hooks/lib/headless-models";
 import { CONTEXT_POLICY } from "./host-config";
 import { frontmatter } from "./skill-metadata";
@@ -12,6 +12,7 @@ export type DelegateEffort = "low" | "medium" | "high";
 export type DelegateWorkspace = "empty-tmp" | "cwd" | "worktree";
 export type DelegateTransport = "headless" | "aos";
 export type ClaudePermissionMode = "dontAsk" | "acceptEdits" | "auto";
+export type RoleTrust = "trusted-local" | "untrusted-web";
 
 export interface RoleProfile {
   name: string;
@@ -27,8 +28,9 @@ export interface RoleProfile {
   maxBudgetUsd: number;
   timeoutSec: number;
   transport: DelegateTransport;
-  outputSchemaPath?: string;
-  trust?: string;
+  trust: RoleTrust;
+  outputSchema?: string;
+  outputSchemaCompact?: string;
   hostOverrides: Partial<Record<DelegateHarness, string>>;
   body: string;
   sourcePath: string;
@@ -46,6 +48,8 @@ export interface LaunchOptions {
   transport?: DelegateTransport;
   location?: string;
   worktree?: string;
+  keepSession?: boolean;
+  resumeSessionId?: string;
   allowRoBash?: boolean;
   allowWrite?: boolean;
   allowExpensive?: boolean;
@@ -71,6 +75,7 @@ export interface StreamMetrics {
   turns: number;
   costUsd: number | null;
   answer: string;
+  sessionId?: string;
 }
 
 const VALID_HARNESSES = new Set<string>(["claude", "agy", "codex", "grok", "freehand"]);
@@ -78,6 +83,7 @@ const VALID_EFFORTS = new Set<string>(["low", "medium", "high"]);
 const VALID_WORKSPACES = new Set<string>(["empty-tmp", "cwd", "worktree"]);
 const VALID_TRANSPORTS = new Set<string>(["headless", "aos"]);
 const VALID_PERM_MODES = new Set<string>(["dontAsk", "acceptEdits", "auto"]);
+const VALID_TRUSTS = new Set<string>(["trusted-local", "untrusted-web"]);
 const AOS_HARNESSES = new Set<DelegateHarness>(["claude", "codex", "grok", "agy"]);
 const LEAN_FORBIDDEN_TOOLS = new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Agent"]);
 const KEBAB_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -178,6 +184,36 @@ export function parseRoleProfile(text: string, sourcePath: string): RoleProfile 
     throw new Error(`Role "${name}": timeoutSec must be a positive number.`);
   }
 
+  const trust = fields.trust ?? "trusted-local";
+  if (typeof trust !== "string" || !VALID_TRUSTS.has(trust)) {
+    throw new Error(`Role "${name}": trust must be trusted-local|untrusted-web.`);
+  }
+
+  let outputSchema: string | undefined;
+  let outputSchemaCompact: string | undefined;
+  if (fields.outputSchema !== undefined) {
+    if (typeof fields.outputSchema !== "string" || !fields.outputSchema.trim() || isAbsolute(fields.outputSchema) || fields.outputSchema.includes("..")) {
+      throw new Error(`Role "${name}": outputSchema must be a relative schema filename without "..".`);
+    }
+    const schemaPath = resolve(dirname(sourcePath), fields.outputSchema.trim());
+    if (!existsSync(schemaPath)) {
+      throw new Error(`Role "${name}": outputSchema file not found at "${schemaPath}".`);
+    }
+    let parsedSchema: unknown;
+    try {
+      parsedSchema = JSON.parse(readFileSync(schemaPath, "utf8"));
+    } catch {
+      throw new Error(`Role "${name}": outputSchema "${schemaPath}" is not valid JSON.`);
+    }
+    if (!parsedSchema || typeof parsedSchema !== "object" || Array.isArray(parsedSchema)) {
+      throw new Error(`Role "${name}": outputSchema "${schemaPath}" must be a JSON object.`);
+    }
+    outputSchema = schemaPath;
+    // Strip meta-schema URI so AJV draft-07 validators (e.g. claude --json-schema) do not fail resolving draft/2020-12.
+    const { $schema: _ignored, ...portableSchema } = parsedSchema as Record<string, unknown>;
+    outputSchemaCompact = JSON.stringify(portableSchema);
+  }
+
   const hostOverrides: Partial<Record<DelegateHarness, string>> = {};
   if (fields.hostOverrides !== undefined) {
     if (!fields.hostOverrides || typeof fields.hostOverrides !== "object" || Array.isArray(fields.hostOverrides)) {
@@ -189,22 +225,6 @@ export function parseRoleProfile(text: string, sourcePath: string): RoleProfile 
       }
       hostOverrides[k as DelegateHarness] = v.trim();
     }
-  }
-
-  let outputSchemaPath: string | undefined;
-  if (fields.outputSchema !== undefined) {
-    if (typeof fields.outputSchema !== "string" || !fields.outputSchema.trim() || isAbsolute(fields.outputSchema) || fields.outputSchema.split(/[\\/]/).includes("..")) {
-      throw new Error(`Role "${name}": outputSchema must be a relative filename inside the role directory.`);
-    }
-    outputSchemaPath = join(dirname(sourcePath), fields.outputSchema.trim());
-  }
-
-  let trust: string | undefined;
-  if (fields.trust !== undefined) {
-    if (typeof fields.trust !== "string" || !fields.trust.trim()) {
-      throw new Error(`Role "${name}": trust must be a non-empty string.`);
-    }
-    trust = fields.trust.trim();
   }
 
   if (!body.trim()) throw new Error(`Role "${name}": system prompt body must not be empty.`);
@@ -223,8 +243,8 @@ export function parseRoleProfile(text: string, sourcePath: string): RoleProfile 
     maxBudgetUsd,
     timeoutSec,
     transport: transport as DelegateTransport,
-    ...(outputSchemaPath ? { outputSchemaPath } : {}),
-    ...(trust ? { trust } : {}),
+    trust: trust as RoleTrust,
+    ...(outputSchema ? { outputSchema, outputSchemaCompact } : {}),
     hostOverrides,
     body: body.trim(),
     sourcePath,
@@ -347,6 +367,10 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
   const includeRoleInBrief = transport === "aos" || harness !== "claude";
   const briefText = buildBrief(role, opts.task, opts.cwd, transport, includeRoleInBrief);
 
+  if (transport === "aos" && opts.resumeSessionId) {
+    throw new Error("--resume is supported only for headless transport; use aos message send for live AOS sessions.");
+  }
+
   if (transport === "aos") {
     if (!opts.location) throw new Error("--via aos requires --location <id> (or discoverable via `aos self`).");
     const argv = ["aos", "create", "--harness", harness, "--location", opts.location];
@@ -355,11 +379,8 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
     return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, briefText };
   }
 
-  const schemaPath = role.outputSchemaPath && existsSync(role.outputSchemaPath) ? role.outputSchemaPath : undefined;
-  const schemaInline = schemaPath ? JSON.stringify(JSON.parse(readFileSync(schemaPath, "utf8"))) : undefined;
-
   if (harness === "claude") {
-    // Keep Haiku's 120k auto-compaction ceiling active even when --setting-sources "" strips user settings
+    // Keep Haiku's 120k auto-compaction ceiling active even when --restricted / --setting-sources "" strips user settings
     // so a large doc-reader run cannot silently cross Haiku's 100k 5x billing cliff.
     const leanSettings = !loadSettings && /haiku/i.test(model)
       ? ["--settings", JSON.stringify({ modelSettings: { "claude-haiku-5-5": { autoCompactWindow: CONTEXT_POLICY.claudeHaikuTokens } } })]
@@ -372,13 +393,19 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
       "--strict-mcp-config",
       ...(loadSettings
         ? ["--append-system-prompt", role.body]
-        : ["--setting-sources", "", ...leanSettings, "--system-prompt", role.body]),
-      ...(schemaInline ? ["--json-schema", schemaInline] : []),
+        : role.readOnly
+          ? ["--restricted", ...leanSettings, "--system-prompt", role.body]
+          : ["--setting-sources", "", ...leanSettings, "--system-prompt", role.body]),
       "--permission-mode", role.permissionMode,
       "--max-budget-usd", String(role.maxBudgetUsd),
+      ...(role.outputSchemaCompact ? ["--json-schema", role.outputSchemaCompact] : []),
       "--output-format", "stream-json",
       "--verbose",
-      "--no-session-persistence",
+      ...(opts.resumeSessionId
+        ? ["--resume", opts.resumeSessionId]
+        : opts.keepSession
+          ? []
+          : ["--no-session-persistence"]),
       ...(opts.worktree ? ["--worktree", opts.worktree] : []),
       briefText,
     ];
@@ -392,18 +419,26 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
       "--effort", effort,
       "--output-format", "stream-json",
       "--disable-slash-commands",
-      ...(schemaPath ? ["--json-schema", schemaPath] : []),
+      ...(role.readOnly ? ["--sandbox", "--mode", "plan"] : []),
+      ...(role.outputSchema ? ["--json-schema", role.outputSchema] : []),
+      ...(opts.resumeSessionId ? ["--resume", opts.resumeSessionId] : []),
       `-p=${briefText}`,
     ];
     return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, briefText };
   }
 
   if (harness === "codex") {
+    if (opts.resumeSessionId) {
+      const argv = ["codex", "exec", "resume", opts.resumeSessionId, "-"];
+      return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, stdin: briefText, briefText };
+    }
     const argv = ["codex", "exec"];
     if (model !== "default" && model !== "baseline") argv.push("-m", model);
     argv.push("-c", `model_reasoning_effort=${effort}`);
+    if (tools.includes("WebSearch")) argv.push("-c", "web_search=live");
     if (role.readOnly) argv.push("-s", "read-only");
-    if (schemaPath) argv.push("--output-schema", schemaPath);
+    if (!opts.keepSession) argv.push("--ephemeral");
+    if (role.outputSchema) argv.push("--output-schema", role.outputSchema);
     argv.push("-C", opts.workDir, "-");
     return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, stdin: briefText, briefText };
   }
@@ -414,7 +449,8 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
       "--model", model,
       "--effort", effort,
       "--no-subagents",
-      ...(schemaInline ? ["--json-schema", schemaInline] : []),
+      ...(role.outputSchemaCompact ? ["--json-schema", role.outputSchemaCompact] : []),
+      ...(opts.resumeSessionId ? ["--resume", opts.resumeSessionId] : []),
       "-p", briefText,
     ];
     return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, briefText };
@@ -423,7 +459,9 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
   // freehand
   const argv = ["freehand"];
   if (model !== "default" && model !== "baseline") argv.push("--model", model);
-  argv.push("--effort", effort, "-p", briefText);
+  argv.push("--effort", effort);
+  if (opts.resumeSessionId) argv.push("--resume", opts.resumeSessionId);
+  argv.push("-p", briefText);
   return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, briefText };
 }
 
@@ -433,11 +471,15 @@ export function parseClaudeStream(text: string): StreamMetrics {
   let turns = 0;
   let costUsd: number | null = null;
   let answer = "";
+  let sessionId: string | undefined;
   const seen = new Set<string>();
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let o: any;
     try { o = JSON.parse(line); } catch { continue; }
+    if (!sessionId && typeof o.session_id === "string" && o.session_id) {
+      sessionId = o.session_id;
+    }
     if (o.type === "assistant" && o.message?.usage && !(o.message.id && seen.has(o.message.id))) {
       if (o.message.id) seen.add(o.message.id);
       const u = o.message.usage;
@@ -449,10 +491,15 @@ export function parseClaudeStream(text: string): StreamMetrics {
     }
     if (o.type === "result") {
       if (typeof o.total_cost_usd === "number") costUsd = o.total_cost_usd;
-      if (typeof o.result === "string") answer = o.result;
+      if (typeof o.session_id === "string" && o.session_id) sessionId = o.session_id;
+      if (o.structured_output !== undefined && o.structured_output !== null) {
+        answer = typeof o.structured_output === "string" ? o.structured_output : JSON.stringify(o.structured_output, null, 2);
+      } else if (typeof o.result === "string") {
+        answer = o.result;
+      }
     }
   }
-  return { firstCtx, turns, costUsd, answer };
+  return { firstCtx, turns, costUsd, answer, ...(sessionId ? { sessionId } : {}) };
 }
 
 /** Parse Antigravity (`agy`) `--output-format stream-json` stdout. */
@@ -460,10 +507,15 @@ export function parseAgyStream(text: string): StreamMetrics {
   let firstCtx = 0;
   let turns = 0;
   let answer = "";
+  let sessionId: string | undefined;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let o: any;
     try { o = JSON.parse(line); } catch { continue; }
+    if (!sessionId) {
+      const sid = o.conversation_id ?? o.session_id ?? o.result?.conversation_id ?? o.result?.session_id;
+      if (typeof sid === "string" && sid) sessionId = sid;
+    }
     if (o.event === "step_update" && o.step_update?.usage) {
       const u = o.step_update.usage;
       const ctx = (u.input_tokens ?? 0) + (u.cache_read_tokens ?? 0);
@@ -476,5 +528,5 @@ export function parseAgyStream(text: string): StreamMetrics {
       answer = o.result.response;
     }
   }
-  return { firstCtx, turns, costUsd: null, answer };
+  return { firstCtx, turns, costUsd: null, answer, ...(sessionId ? { sessionId } : {}) };
 }

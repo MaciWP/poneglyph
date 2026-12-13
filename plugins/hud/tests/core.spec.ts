@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   addSample,
+  aiBase,
   asWork,
   bar,
   cacheLeft,
@@ -9,6 +10,7 @@ import {
   fixedParts,
   fullAt,
   imageNumbers,
+  lastSpeed,
   layout,
   framed,
   left,
@@ -75,6 +77,30 @@ test("the bar names each figure in reading order, each with its tone", () => {
   expect(segs[4]).toMatchObject({ tone: "planMode" });
   expect(segs[5]).toMatchObject({ dim: true });
   expect(bar({ ...busy, effort: 2048 }, NOW)[0]?.trail).toBe("2048");
+});
+
+test("the session shows the last answer's speed after the cache", () => {
+  const local = { ...busy, model: "local", costUsd: undefined, tokensPerSecond: 224.6 };
+  expect(bar(local, NOW).map((s) => [s.id, s.value])).toEqual([
+    ["model", "local"],
+    ["context", "26 %"],
+    ["five", "31 %"],
+    ["week", "13 %"],
+    ["cache", "54 min"],
+    ["speed", "225 tok/s"],
+  ]);
+  expect(bar({ ...busy, tokensPerSecond: 50 }, NOW).map((s) => s.id).slice(-2)).toEqual(["speed", "cost"]);
+  expect(text(layout(bar(local, NOW), 200))).toContain("225 tok/s");
+});
+
+test("the speed is read only from Agentic OS's relay on loopback, and only a real figure is kept", () => {
+  expect(aiBase("http://127.0.0.1:4317/api/machines/win/ai")).toBe("http://127.0.0.1:4317/api/machines/win/ai");
+  expect(aiBase("http://127.0.0.1:4317/api/ai")).toBe("http://127.0.0.1:4317/api/ai");
+  for (const bad of [undefined, "", "https://api.anthropic.com", "http://evil.example/api/ai", "http://127.0.0.1:4317/api/ai?x=1", "http://u:p@127.0.0.1/api/ai", "http://127.0.0.1:4317/api/terminals", "not a url"])
+    expect(aiBase(bad)).toBeUndefined();
+  expect(lastSpeed({ state: "ready", speed: { last: { genTps: 224.6 }, session: null } })).toBe(224.6);
+  for (const none of [null, {}, { speed: { last: null } }, { speed: { last: { genTps: "fast" } } }, { speed: { last: { genTps: 0 } } }])
+    expect(lastSpeed(none)).toBeUndefined();
 });
 
 test("the layout keeps the widest level that fits: full, mid, compact or minimal", () => {

@@ -113,6 +113,29 @@ export interface HandoffTelemetry {
   workboardRestored: number;
   aborts: number;
   medianMs: number | null;
+  /** Rows of a kind this report knows: zero means the mod left no trace. */
+  events: number;
+  /** Times the mod switched on (one per launch): the denominator for "never fired". */
+  activations: number;
+  /**
+   * Compactions seen: the highest count of each stretch, summed. A stretch ends at an `active` or
+   * `follow` row or when the count stops rising (the session was left and re-entered); a jump from 0
+   * to 2 counts 2.
+   */
+  compactionsSeen: number;
+  compactionsBySource: Record<string, number>;
+  armed: number;
+  deferredByWhy: Record<string, number>;
+  writer: { started: number; ended: number; failed: number };
+  resumeRetries: number;
+  /** A resume whose message had already landed, so it was not sent again. */
+  resumeDuplicatesSkipped: number;
+  renameFailed: number;
+  /** A terminal told that a newer mod is installed than the one it runs. */
+  staleVersion: number;
+  errorsByStep: Record<string, number>;
+  /** Transcript read problems: scan-error by reason, plus shrunk and switched files. */
+  transcriptIssues: Record<string, number>;
 }
 
 export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): HandoffTelemetry {
@@ -128,9 +151,33 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
   let workboardRestored = 0;
   let aborts = 0;
   const durations: number[] = [];
+  let events = 0;
+  let activations = 0;
+  let compactionsSeen = 0;
+  let armed = 0;
+  let resumeRetries = 0;
+  let resumeDuplicatesSkipped = 0;
+  let renameFailed = 0;
+  let staleVersion = 0;
+  const writer = { started: 0, ended: 0, failed: 0 };
+  const compactionsBySource: Record<string, number> = {};
+  const deferredByWhy: Record<string, number> = {};
+  const errorsByStep: Record<string, number> = {};
+  const transcriptIssues: Record<string, number> = {};
+  const bump = (m: Record<string, number>, k: unknown) => {
+    const key = typeof k === "string" && k ? k : "unknown";
+    m[key] = (m[key] ?? 0) + 1;
+  };
 
   for (const lines of fileLines) {
     files++;
+    let highest = 0;
+    let lastN = 0;
+    const endStretch = () => {
+      compactionsSeen += highest;
+      highest = 0;
+      lastN = 0;
+    };
     for (const line of lines) {
       if (!line.trim()) continue;
       let row: any;
@@ -139,6 +186,7 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
       } catch {
         continue;
       }
+      events++;
       if (row?.ev === "handoff") {
         totalHandoffs++;
         if (row.via === "fork") byVia.fork++;
@@ -160,8 +208,47 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
         resumeFailed++;
       } else if (row?.ev === "abort") {
         aborts++;
+      } else if (row?.ev === "active") {
+        activations++;
+        endStretch();
+      } else if (row?.ev === "follow") {
+        endStretch();
+      } else if (row?.ev === "compaction") {
+        bump(compactionsBySource, row.source ?? "event");
+        if (typeof row.n === "number") {
+          if (row.n <= lastN) endStretch();
+          lastN = row.n;
+          highest = Math.max(highest, row.n);
+        }
+      } else if (row?.ev === "armed") {
+        armed++;
+      } else if (row?.ev === "deferred") {
+        bump(deferredByWhy, row.why);
+      } else if (row?.ev === "writer-start") {
+        writer.started++;
+      } else if (row?.ev === "writer-end") {
+        writer.ended++;
+        if (!row.via) writer.failed++;
+      } else if (row?.ev === "resume-retry") {
+        resumeRetries++;
+      } else if (row?.ev === "resume-duplicate-skipped") {
+        resumeDuplicatesSkipped++;
+      } else if (row?.ev === "rename-failed") {
+        renameFailed++;
+      } else if (row?.ev === "stale-version") {
+        staleVersion++;
+      } else if (row?.ev === "error") {
+        bump(errorsByStep, row.step);
+      } else if (row?.ev === "scan-error") {
+        bump(transcriptIssues, `scan-error: ${String(row.reason ?? "unknown").slice(0, 60)}`);
+      } else if (row?.ev === "transcript-shrunk" || row?.ev === "transcript-switch" || row?.ev === "scan-recovered") {
+        bump(transcriptIssues, row.ev);
+      } else if (row?.ev !== "cooldown-end" && row?.ev !== "resume-dropped" && row?.ev !== "version-check") {
+        // A row of a kind this report does not know is no event.
+        events--;
       }
     }
+    endStretch();
   }
 
   durations.sort((a, b) => a - b);
@@ -180,6 +267,19 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
     workboardRestored,
     aborts,
     medianMs,
+    events,
+    activations,
+    compactionsSeen,
+    compactionsBySource,
+    armed,
+    deferredByWhy,
+    writer,
+    resumeRetries,
+    resumeDuplicatesSkipped,
+    renameFailed,
+    staleVersion,
+    errorsByStep,
+    transcriptIssues,
   };
 }
 
@@ -251,11 +351,14 @@ export function buildReport(
   };
 }
 
-export function formatMarkdownReport(r: HandoffReport): string {
-  const triggerText = Object.entries(r.handoff.byTrigger)
+const countsText = (m: Record<string, number>) =>
+  Object.entries(m)
     .sort((a, b) => b[1] - a[1])
     .map(([k, v]) => `${k}: ${v}`)
     .join(", ");
+
+export function formatMarkdownReport(r: HandoffReport): string {
+  const triggerText = countsText(r.handoff.byTrigger);
   const resumeRate =
     r.handoff.resumedTotal + r.handoff.resumeFailed > 0
       ? `${r.handoff.resumedAttempt1}/${r.handoff.resumedTotal + r.handoff.resumeFailed} (${Math.round((r.handoff.resumedAttempt1 / (r.handoff.resumedTotal + r.handoff.resumeFailed)) * 100)} %)`
@@ -281,16 +384,28 @@ export function formatMarkdownReport(r: HandoffReport): string {
     "",
   ];
 
-  if (r.handoff.totalHandoffs === 0 && r.handoff.aborts === 0) {
+  const h = r.handoff;
+  if (!h.events) {
     lines.push("No handoff events logged in this window yet (`~/.cache/poneglyph/handoff/*.jsonl`).");
   } else {
     lines.push("| Signal | Value |", "|---|---:|");
+    lines.push(`| Mod activations | ${h.activations} |`);
+    lines.push(`| Compactions seen | ${h.compactionsSeen} (rows by source: ${countsText(h.compactionsBySource) || "none"}) |`);
+    lines.push(`| Triggers armed | ${h.armed} |`);
+    lines.push(`| Deferred (by cause) | ${countsText(h.deferredByWhy) || "none"} |`);
+    lines.push(`| Writer (started / ended / failed) | ${h.writer.started} / ${h.writer.ended} / ${h.writer.failed} |`);
+    lines.push(`| Resume retries | ${h.resumeRetries} |`);
+    lines.push(`| Resume duplicates skipped | ${h.resumeDuplicatesSkipped} |`);
+    lines.push(`| Session renames failed | ${h.renameFailed} |`);
+    lines.push(`| Terminals told to restart | ${h.staleVersion} |`);
+    lines.push(`| Errors (by step) | ${countsText(h.errorsByStep) || "none"} |`);
+    lines.push(`| Transcript read issues | ${countsText(h.transcriptIssues) || "none"} |`);
     lines.push(`| Total handoffs | ${r.handoff.totalHandoffs} |`);
     lines.push(`| Triggers | ${triggerText || "none"} |`);
     lines.push(`| Writer (fork / opus-fallback) | ${r.handoff.byVia.fork} / ${r.handoff.byVia.opusFallback} |`);
     lines.push(`| Mode (auto-clear / fallback) | ${r.handoff.byMode.autoClear} / ${r.handoff.byMode.fallback} |`);
     lines.push(`| Auto-clear circuit breaker hits | ${r.handoff.autoClearBrokenCount} |`);
-    lines.push(`| Resume attempt-1 success | ${resumeRate} |`);
+    lines.push(`| Resume prompt accepted on first attempt | ${resumeRate} |`);
     lines.push(`| Workboard mechanical restores | ${r.handoff.workboardRestored} |`);
     lines.push(`| Aborts | ${r.handoff.aborts} |`);
     lines.push(`| Median handoff duration | ${r.handoff.medianMs !== null ? `${r.handoff.medianMs} ms` : "n/a"} |`);

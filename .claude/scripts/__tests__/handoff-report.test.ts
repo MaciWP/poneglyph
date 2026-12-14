@@ -71,6 +71,19 @@ test("analyzeHandoffLogs aggregates triggers, writer paths, clear mode, restores
     workboardRestored: 1,
     aborts: 1,
     medianMs: 6800,
+    events: 5,
+    activations: 0,
+    compactionsSeen: 0,
+    compactionsBySource: {},
+    armed: 0,
+    deferredByWhy: {},
+    writer: { started: 0, ended: 0, failed: 0 },
+    resumeRetries: 0,
+    resumeDuplicatesSkipped: 0,
+    renameFailed: 0,
+    staleVersion: 0,
+    errorsByStep: {},
+    transcriptIssues: {},
   });
 
   const report = buildReport(
@@ -89,12 +102,99 @@ test("analyzeHandoffLogs aggregates triggers, writer paths, clear mode, restores
 
   const md = formatMarkdownReport(report);
   expect(md).toContain("## Handoff report (last 14 days)");
+  expect(md).toContain("| Resume prompt accepted on first attempt | 1/2 (50 %) |");
   expect(md).toContain("| Workboard mechanical restores | 1 |");
   expect(md).toContain("| Auto-clear circuit breaker hits | 1 |");
+});
+
+test("user requests count in the existing handoff lifecycle and trigger breakdown", () => {
+  const rows = ["armed", "handoff"].map((ev) => JSON.stringify({ ev, reasons: ["user-request"] }));
+  const stats = analyzeHandoffLogs([rows]);
+  expect(stats.events).toBe(2);
+  expect(stats.byTrigger).toEqual({ "user-request": 1 });
+  expect(formatMarkdownReport(buildReport(14, [], [], stats))).toContain("| Triggers | user-request: 1 |");
 });
 
 test("formatMarkdownReport handles empty telemetry cleanly without throwing", () => {
   const empty = buildReport(14, [], [], analyzeHandoffLogs([]));
   const md = formatMarkdownReport(empty);
   expect(md).toContain("No handoff events logged in this window yet");
+});
+
+test("analyzeHandoffLogs counts the mod's lifecycle so an active mod that never fires is visible", () => {
+  const session = [
+    JSON.stringify({ ev: "active" }),
+    JSON.stringify({ ev: "compaction", n: 1, source: "transcript" }),
+    JSON.stringify({ ev: "compaction", n: 2, source: "event", trigger: "auto" }),
+    JSON.stringify({ ev: "armed", reasons: ["compact-limit"] }),
+    JSON.stringify({ ev: "deferred", why: "agents" }),
+    JSON.stringify({ ev: "deferred", why: "agents" }),
+    JSON.stringify({ ev: "error", step: "evaluate", error: "boom" }),
+    JSON.stringify({ ev: "writer-start" }),
+    JSON.stringify({ ev: "writer-end", via: null, ms: 9 }),
+    JSON.stringify({ ev: "resume-retry", attempt: 0 }),
+    JSON.stringify({ ev: "resume-duplicate-skipped", attempt: 1 }),
+    JSON.stringify({ ev: "rename-failed", reason: "unknown command" }),
+    JSON.stringify({ ev: "stale-version", running: "0.2.10", installed: "0.2.11" }),
+    JSON.stringify({ ev: "scan-error", reason: "EACCES" }),
+    JSON.stringify({ ev: "transcript-shrunk", size: 10 }),
+  ];
+  const jump = [JSON.stringify({ ev: "compaction", n: 2, source: "transcript" })];
+  const stats = analyzeHandoffLogs([session, [JSON.stringify({ ev: "active" })], jump]);
+  expect(stats.activations).toBe(2);
+  expect(stats.compactionsSeen).toBe(4);
+  expect(stats.compactionsBySource).toEqual({ transcript: 2, event: 1 });
+  expect(stats.writer).toEqual({ started: 1, ended: 1, failed: 1 });
+  expect(stats.resumeRetries).toBe(1);
+  expect(stats.resumeDuplicatesSkipped).toBe(1);
+  expect(stats.renameFailed).toBe(1);
+  expect(stats.staleVersion).toBe(1);
+  expect(stats.events).toBe(session.length + 2);
+  expect(stats.transcriptIssues).toEqual({ "scan-error: EACCES": 1, "transcript-shrunk": 1 });
+  expect(stats.armed).toBe(1);
+  expect(stats.deferredByWhy).toEqual({ agents: 2 });
+  expect(stats.errorsByStep).toEqual({ evaluate: 1 });
+
+  const md = formatMarkdownReport(buildReport(14, [], [], stats));
+  expect(md).not.toContain("No handoff events logged");
+  expect(md).toContain("| Mod activations | 2 |");
+  expect(md).toContain("| Writer (started / ended / failed) | 1 / 1 / 1 |");
+  expect(md).toContain("| Resume duplicates skipped | 1 |");
+  expect(md).toContain("| Session renames failed | 1 |");
+  expect(md).toContain("| Terminals told to restart | 1 |");
+
+  // A log holding only a compaction or a deferral is still an event.
+  for (const only of [[JSON.stringify({ ev: "compaction", n: 1 })], [JSON.stringify({ ev: "deferred", why: "draft" })]]) {
+    expect(formatMarkdownReport(buildReport(14, [], [], analyzeHandoffLogs([only])))).not.toContain("No handoff events logged");
+  }
+  expect(md).toContain("| Deferred (by cause) | agents: 2 |");
+  expect(md).toContain("| Errors (by step) | evaluate: 1 |");
+});
+
+test("analyzeHandoffLogs sums each activation's compactions and counts every row it knows as an event", () => {
+  // One log across a relaunch (active, n=1, active, n=1) and a session left and re-entered
+  // without an active row (n=2 falls back to n=1).
+  const resumed = [
+    JSON.stringify({ ev: "active" }),
+    JSON.stringify({ ev: "compaction", n: 1, source: "transcript" }),
+    JSON.stringify({ ev: "active" }),
+    JSON.stringify({ ev: "compaction", n: 1, source: "transcript" }),
+    JSON.stringify({ ev: "compaction", n: 2, source: "transcript" }),
+    JSON.stringify({ ev: "compaction", n: 1, source: "transcript" }),
+  ];
+  expect(analyzeHandoffLogs([resumed]).compactionsSeen).toBe(4);
+  // After a relaunch two compactions in one scan log n=2 straight away: still a new stretch.
+  const relaunch = ["active", 1, "active", 2].map((x) => JSON.stringify(typeof x === "string" ? { ev: x } : { ev: "compaction", n: x }));
+  expect(analyzeHandoffLogs([relaunch]).compactionsSeen).toBe(3);
+  // Left and re-entered: the mod logs a follow row, then two compactions in one scan log n=2.
+  const reentered = [{ ev: "compaction", n: 1 }, { ev: "follow" }, { ev: "compaction", n: 2 }].map((r) => JSON.stringify(r));
+  expect(analyzeHandoffLogs([reentered]).compactionsSeen).toBe(3);
+
+  expect(analyzeHandoffLogs([[JSON.stringify({ ev: "not-a-handoff-row" })]]).events).toBe(0);
+  const recovered = analyzeHandoffLogs([[JSON.stringify({ ev: "scan-recovered" })]]);
+  expect(recovered.transcriptIssues).toEqual({ "scan-recovered": 1 });
+  for (const ev of ["writer-end", "scan-recovered", "cooldown-end", "resume-dropped"]) {
+    const md = formatMarkdownReport(buildReport(14, [], [], analyzeHandoffLogs([[JSON.stringify({ ev, via: "fork" })]])));
+    expect(md).not.toContain("No handoff events logged");
+  }
 });

@@ -1,5 +1,5 @@
 {
-  "takenAt": "2026-12-10",
+  "takenAt": "2026-12-17",
   "alwaysLoaded": {
     "CLAUDE.md": 8117,
     "output-styles/poneglyph.md": 7664,
@@ -20,7 +20,7 @@
     "handoff": 3908,
     "harness-config": 6206,
     "html-report": 18811,
-    "lessons-learned": 16808,
+    "lessons-learned": 16508,
     "natural-writing": 7358,
     "pr-comments": 9882,
     "pr-review": 8027,

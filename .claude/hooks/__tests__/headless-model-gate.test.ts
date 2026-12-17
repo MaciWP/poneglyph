@@ -14,6 +14,9 @@ describe("headless-model-gate: judgeCommand", () => {
     "bun .claude/evals/run.ts --model claude-sonnet-5-5",
     'claude -p --model claude-fable-5-1 --allow-expensive "x"',
     "bun .claude/evals/probe-activation.ts after --model claude-fable-5-1 --allow-expensive",
+    'timeout 60 claude -p --model claude-haiku-5-5 "x"', // a wrapper with a cheap model
+    "echo -n claude -p", // a flag before claude, but echo is the command
+    "ls 5 claude -p",
     'echo "claude -p is documented here" > notes.md', // mentions claude but does not run it headless… wait: it contains -p? no, echo is the command',
   ];
   for (const cmd of allowed) {
@@ -32,6 +35,12 @@ describe("headless-model-gate: judgeCommand", () => {
     ["bun .claude/evals/compare.ts x --model=claude-opus-5", /never the default/],
     ["cd scratch && bun probe-activation.ts after claude-fable-5-1 --model claude-fable-5-1", /never the default/],
     ['C:\\Users\\Oriol\\.local\\bin\\claude.exe -p "x"', /without --model/],
+    // Wrappers and env assignments before the command word still run claude.
+    ['timeout 1500 claude -p --model opus "x"', /--allow-expensive/],
+    ['cd repo && timeout 60s claude -p --model opus "x"', /--allow-expensive/],
+    ['nice -n 10 claude -p "x"', /without --model/],
+    ['FOO=1 claude -p --model opus "x"', /--allow-expensive/],
+    ['env FOO=1 nohup claude -p "x"', /without --model/],
   ];
   for (const [cmd, re] of denied) {
     it(`denies: ${cmd}`, () => {

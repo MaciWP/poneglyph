@@ -50,7 +50,22 @@ export function judgeCommand(cmd: string): Judgement {
   // (a)/(b) raw claude CLI, only when `claude` is the COMMAND word (start of the line or
   // right after a shell operator), so `echo "claude -p …"` or a grep for it stays allowed.
   const OPERATORS = new Set(["&&", "||", ";", "|", "(", "{", "then", "do", "else", "exec", "time", "nohup"]);
-  const claudeIdx = toks.findIndex((t, i) => /(^|[\\/])claude(\.exe)?$/.test(t) && (i === 0 || OPERATORS.has(toks[i - 1]) || /[;&|]$/.test(toks[i - 1])));
+  // A wrapper (`timeout 60`, `nice -n 10`, `env FOO=1`) or a `VAR=x` prefix still runs claude:
+  // walk back over them to the operator or the line start.
+  const WRAPPERS = new Set(["timeout", "gtimeout", "nice", "env", "nohup", "time", "caffeinate", "stdbuf", "command"]);
+  const isCommandWord = (i: number): boolean => {
+    let j = i - 1;
+    let sawWrapper = false;
+    while (j >= 0 && !OPERATORS.has(toks[j]) && !/[;&|]$/.test(toks[j])) {
+      const t = toks[j];
+      if (WRAPPERS.has(t)) sawWrapper = true;
+      else if (!/^[A-Za-z_]\w*=/.test(t) && !(/^-/.test(t) || /^\d+(\.\d+)?[smhd]?$/.test(t))) return false;
+      j--;
+    }
+    // Flags and numbers only count as wrapper arguments: `echo -n claude` is echo's.
+    return sawWrapper || toks.slice(j + 1, i).every((t) => /^[A-Za-z_]\w*=/.test(t));
+  };
+  const claudeIdx = toks.findIndex((t, i) => /(^|[\\/])claude(\.exe)?$/.test(t) && isCommandWord(i));
   if (claudeIdx === -1) return { allow: true };
   const rest = toks.slice(claudeIdx + 1);
   const headless = rest.includes("-p") || rest.includes("--print");

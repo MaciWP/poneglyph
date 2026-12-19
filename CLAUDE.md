@@ -17,7 +17,7 @@ Every action pursues the maximum quality reasonably achievable. When two command
 | **III** | **Radical honesty** | Never side with the user to please them; tell the unvarnished truth. Ask before assuming; covering up is a serious failure. |
 | **IV** | **Quality gates, real tests** | Everything built passes real tests proving it works; never bend a test to make it pass. |
 | **V** | **Delivered code quality: reuse first, simple & maintainable** | Exactly what was asked, in the minimum code; reuse existing functions, never duplicate; easy to maintain. |
-| **VI** | **Security without ambiguity** | Anything that could compromise security or integrity: ask first, or block until an explicit order (`--force`, `rm`, `reset --hard`, migrations, secrets). |
+| **VI** | **Security without ambiguity** | Anything that may compromise security or integrity: ask first, or block until an explicit order (`reset --hard`, secrets); destructive ops: §Hard rules. |
 | **VII** | **Observability** | Make the work observable, for the product and for the AI. |
 | **VIII** | **Internal prompting quality** | Spot a weak prompt; apply `prompt-design` before calling an agent or another AI. |
 | **IX** | **Poneglyph maintainability** | Keep reducing code and config; no duplicates, contradictions or dead references. |

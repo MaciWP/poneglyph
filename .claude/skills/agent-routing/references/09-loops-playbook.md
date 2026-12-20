@@ -77,7 +77,7 @@ Poll a CI run or remote queue and resume when state flips. Use the `Monitor` too
 - **`/goal` is not per-subagent** (that would be `SubagentStop`); you cannot put `/goal`/`/loop` inside a subagent, they are interactive-session commands.
 - **This reinforces inline-first.** A goal-loop is most reliable when the maker runs inline (the Lead surfaces tests/outputs/verdict to the transcript). With write fan-out, the oracle only sees summaries (summary degradation).
 - **Rule**: inside a loop, use agents only for read-only fan-out; the Lead must **re-verify inline** anything the stop condition depends on (run the test itself, print the output), never trust an agent's "I did it".
-- **Stronger judge**: don't try to make the evaluator smarter (its model is the global small-fast slot, no per-goal effort control). Put the strong judgment in a `flow` (review phase) step (top tier, inline) and let the evaluator only check "is the review verdict APPROVE?", a cheap read over evidence already in the transcript.
+- **Stronger judge**: don't try to make the evaluator smarter (its model is the global small-fast slot, no per-goal effort control). Put the strong judgment in a `flow` (review phase) step (the Lead, inline) and let the evaluator only check "is the review verdict APPROVE?", a cheap read over evidence already in the transcript.
 
 ## Effort selection for loops
 

@@ -56,14 +56,16 @@ const markerDir = () => join(tmpdir(), "poneglyph-memory");
  * and `PONEGLYPH_MEMORY_NOTE=0` turns it off. */
 export function takeMemoryNote(host: string, session: string | null, cwd: string, dir: string = markerDir()): string | null {
   if (!session || process.env.PONEGLYPH_DELEGATE === "1" || process.env.PONEGLYPH_MEMORY_NOTE === "0") return null;
-  const marker = join(dir, `${host}-${createHash("sha256").update(session).digest("hex").slice(0, 32)}`);
-  mkdirSync(dirname(marker), { recursive: true });
-  // One atomic claim: parallel tool calls of one session (Grok) must not each carry the note.
-  try { writeFileSync(marker, "", { flag: "wx" }); } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "EEXIST") return null;
-    throw e;
+  // Fail open: a read-only temp folder or a sandbox refusal costs the note, never the hook's other output.
+  try {
+    const marker = join(dir, `${host}-${createHash("sha256").update(session).digest("hex").slice(0, 32)}`);
+    mkdirSync(dirname(marker), { recursive: true });
+    // One atomic claim: parallel tool calls of one session (Grok) must not each carry the note.
+    writeFileSync(marker, "", { flag: "wx" });
+    return memoryNote(repoMemoryDir(cwd));
+  } catch {
+    return null;
   }
-  return memoryNote(repoMemoryDir(cwd));
 }
 
 // `bun memory-note.ts [cwd]` prints the note, for a host whose hooks cannot inject it (FreeHand).

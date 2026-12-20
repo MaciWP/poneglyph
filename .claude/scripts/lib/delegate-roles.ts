@@ -391,7 +391,14 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
 
   // A Codex alias runs on the profile's model, so the guard judges that one.
   const alias = harness === "codex" && (model === "baseline" || model === "default");
-  const guarded = alias ? (codexBaselineModel(opts.codexHome) ?? model) : model;
+  const resolved = alias ? codexBaselineModel(opts.codexHome) : model;
+  // An alias config.toml does not resolve runs on Codex's built-in default, which may be expensive.
+  if (resolved === null && !opts.allowExpensive) {
+    throw new Error(
+      `Refusing Codex ${model}: config.toml sets no model, so Codex picks its own default. Pass --model with a cheaper Codex model, or --allow-expensive.`,
+    );
+  }
+  const guarded = resolved ?? model;
   if (EXPENSIVE_MODEL_RE.test(guarded) && !opts.allowExpensive) {
     const source = guarded === model ? "" : ` (Codex ${model}, from config.toml; pass --model with a cheaper Codex model)`;
     throw new Error(
@@ -472,7 +479,7 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
       "--disable-slash-commands",
       // `--mode plan` has no effect next to `--disable-slash-commands` (agy 1.5.29 warns); a
       // read-only role is held by the sandbox plus deny rules, which win over any allow.
-      ...(role.readOnly ? ["--sandbox", "--settings", JSON.stringify({ permissions: { deny: opts.allowRoBash ? ["write_file(*)"] : ["command(*)", "write_file(*)"] } })] : []),
+      ...(role.readOnly ? ["--sandbox", "--settings", JSON.stringify({ permissions: { deny: opts.allowRoBash ? ["write_file(*)", "edit_file(*)"] : ["command(*)", "write_file(*)", "edit_file(*)"] } })] : []),
       ...(role.outputSchema ? ["--json-schema", role.outputSchema] : []),
       ...(opts.resumeSessionId ? ["--resume", opts.resumeSessionId] : []),
       `-p=${briefText}`,

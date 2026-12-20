@@ -52,10 +52,11 @@ export function parseTurnEvents(lines: Iterable<string>): Event[] {
       if (id && spawns.has(id)) out.push({ kind: "result", idx, id, status: tag(message, "status") ?? "unknown", text: tag(message, "result") ?? "" });
       continue;
     }
+    // A subagent's reply is its result; a message from anyone else falls through and opens a turn like any idle delivery.
     const from = message?.match(/<agent-message from="([^"]+)">/)?.[1];
-    if (from) {
-      const id = byAgentId.get(from);
-      if (id) out.push({ kind: "result", idx, id, status: "completed", text: message! });
+    const replyTo = from ? byAgentId.get(from) : undefined;
+    if (replyTo) {
+      out.push({ kind: "result", idx, id: replyTo, status: "completed", text: message! });
       continue;
     }
     const queued = queuedPromptOf(r);

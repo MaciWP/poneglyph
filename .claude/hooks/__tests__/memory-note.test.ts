@@ -104,6 +104,11 @@ describe("takeMemoryNote", () => {
     delete process.env.PONEGLYPH_DELEGATE;
     process.env.PONEGLYPH_MEMORY_NOTE = "0";
     expect(takeMemoryNote("codex", "s3", cwd, marks)).toBeNull();
+    delete process.env.PONEGLYPH_MEMORY_NOTE;
+    // A marker folder that cannot be created costs the note, never the hook: a file sits where the folder goes.
+    const blocked = join(marks, "codex-s1-file");
+    writeFileSync(blocked, "");
+    expect(takeMemoryNote("codex", "s4", cwd, join(blocked, "sub"))).toBeNull();
   });
 });
 

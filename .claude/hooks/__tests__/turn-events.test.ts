@@ -30,6 +30,9 @@ describe("parseTurnEvents", () => {
   it("a peer or plugin message delivered while idle opens a turn", () => {
     const ev = parseTurnEvents([J({ type: "user", message: { content: "do it" } }), spawn("a"), J({ type: "user", message: { content: "<room>@ia go</room>" }, origin: { kind: "peer" } })]);
     expect(turnStarts(ev)).toEqual([1, 3]);
+    // A lead's message is no subagent's reply: it opens the worker's next turn.
+    const lead = parseTurnEvents([J({ type: "user", message: { content: "do it" } }), spawn("a"), J({ type: "user", message: { content: '<agent-message from="lead">next</agent-message>' }, origin: { kind: "peer" } })]);
+    expect(turnStarts(lead)).toEqual([1, 3]);
   });
 
   it("reads spawns and their results: background notification, idle delivery and hand-back", () => {

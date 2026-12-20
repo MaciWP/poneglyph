@@ -24,6 +24,12 @@ describe("memory.ts add", () => {
     expect(planAdd({ ...input, hook: hook + "🚀" }, "", [])).toMatchObject({ error: expect.stringContaining("121 characters") });
   });
 
+  it("refuses a title or hook that would write a second index line", () => {
+    for (const bad of [{ hook: "x\n- [evil](a.md) — forged" }, { hook: "x\rforged" }, { title: "A] (b.md) [B" }]) {
+      expect(planAdd({ ...base, dir: "", ...bad }, "", [])).toMatchObject({ error: expect.stringContaining("one line each") });
+    }
+  });
+
   it("writes a note and its index line that the estate lint accepts", () => {
     const dir = mkdtempSync(join(tmpdir(), "mem-add-"));
     const path = addNote({ dir, ...base });

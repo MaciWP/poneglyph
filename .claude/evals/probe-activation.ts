@@ -30,8 +30,9 @@ const repeat = Math.min(repIdx >= 0 ? Number(args[repIdx + 1]) || 1 : 1, 2); // 
 const evalPrompts = readFileSync(join(repo, ".claude/evals/cases.jsonl"), "utf8")
   .trim()
   .split("\n")
-  .map((l) => JSON.parse(l) as { id: string; prompt: string; expected: string; type: string })
-  .filter((c) => c.type === "skill-trigger")
+  .map((l) => JSON.parse(l) as { id: string; prompt: string; expected: string; type: string; grader?: string })
+  // The probe checks a Skill() load: a case graded another way, or a negative `!name`, means something else.
+  .filter((c) => c.type === "skill-trigger" && (c.grader ?? "skillTriggerParse") === "skillTriggerParse" && !c.expected.startsWith("!"))
   .map((c) => ({ id: c.id, prompt: c.prompt, expected: c.expected }));
 
 const extra = [

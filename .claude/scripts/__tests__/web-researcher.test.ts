@@ -164,7 +164,8 @@ describe("deep-research integration with web-researcher", () => {
         (f.path.includes("web-researcher") || f.path.includes("deep-research")),
     );
     expect(relevantErrors).toEqual([]);
-  });
+    // It scans the whole repository: over 5 s when the full suite runs alongside.
+  }, 30_000);
 
   it("loads through delegate-roles and builds a restricted, schema-constrained Claude command", () => {
     const profile = resolveRoleProfile("web-researcher", REPO, REPO);

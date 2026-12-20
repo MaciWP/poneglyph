@@ -76,10 +76,11 @@ export function modelNudge(input: Record<string, unknown>, cwd: string, envModel
 // 12 in-process subagents instead. Warn, never deny: a negation or a headless browser read wrong must not
 // block a spawn. The note reaches the Lead with this call's result, for its next one.
 const HEADLESS_RE = /\bheadless\b/i;
-const OTHER_HEADLESS_RE = /\b(?:sin|no|without|not)\s+(?:usar\s+|use\s+)?(?:agentes?\s+|agents?\s+)?headless\b|\bheadless\s+(?:chrome|chromium|browser|navegador|cms|ui|mode)\b/i;
+const OTHER_HEADLESS_RE = /(?:\b(?:sin|no|nunca|evita|evitar|without|not|never|avoid)|\bdon'?t)\s+(?:quiero\s+|want\s+)?(?:usar\s+|use\s+)?(?:agentes?\s+|agents?\s+)?headless\b|\bheadless\s+(?:chrome|chromium|browser|navegador|cms|ui)\b/gi;
 
 export function headlessNudge(input: Record<string, unknown>, prompt: string | null): string | null {
-  if (!prompt || input.subagent_type === ROUTER_AGENT || !HEADLESS_RE.test(prompt) || OTHER_HEADLESS_RE.test(prompt)) return null;
+  // Only what is left once a negation or a headless browser is cut out can ask for headless agents.
+  if (!prompt || input.subagent_type === ROUTER_AGENT || !HEADLESS_RE.test(prompt.replace(OTHER_HEADLESS_RE, " "))) return null;
   const type = typeof input.subagent_type === "string" ? input.subagent_type : "general-purpose";
   return `The user asked for headless agents, and this ${type} Agent runs in-process. Run reads and searches through Skill(delegate) (delegate.ts), or report it blocked; never substitute in-process subagents (CLAUDE.md §Agents and skills).`;
 }

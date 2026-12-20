@@ -147,7 +147,9 @@ describe("router subagent hooks", () => {
     // The 2026-12-13 incident prompt, a queued one, and the readings that are not a request.
     expect(headlessNudge(spawn, "usa headless hasta 20 con agentes baratos ejemplo haiku 5.5")).toContain("Skill(delegate)");
     expect(headlessNudge({ subagent_type: "Explore" }, "Use HEADLESS workers")).toContain("this Explore Agent");
-    for (const prompt of ["hazlo sin headless", "no headless agents here", "abre un headless browser", "prueba con headless chrome", "busca agentes baratos", null]) {
+    // "headless mode" is the usual name for `claude -p`, and a browser elsewhere in the prompt does not cancel the ask.
+    for (const prompt of ["usa headless mode con agentes baratos", "usa headless, no headless chrome"]) expect(headlessNudge(spawn, prompt)).toContain("Skill(delegate)");
+    for (const prompt of ["hazlo sin headless", "no headless agents here", "no quiero headless", "don't use headless agents", "nunca headless", "abre un headless browser", "prueba con headless chrome", "busca agentes baratos", null]) {
       expect(headlessNudge(spawn, prompt)).toBeNull();
     }
     expect(headlessNudge({ subagent_type: "prompt-router", prompt: "x" }, "usa headless")).toBeNull();

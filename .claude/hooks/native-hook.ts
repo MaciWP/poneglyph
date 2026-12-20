@@ -148,7 +148,7 @@ const AGY_FILE_TOOLS = ["write_file", "edit_file"];
 const designKey = (session: string) => `design:${session}`;
 // A memory failure must not cost the turn its other notes (the secret warning among them).
 function agyMemoryNote(session: string | null, payload: Payload): string {
-  try { return takeMemoryNote("agy", session, typeof payload.cwd === "string" ? payload.cwd : process.cwd()) ?? ""; } catch { return ""; }
+  return takeMemoryNote("agy", session, typeof payload.cwd === "string" ? payload.cwd : process.cwd()) ?? "";
 }
 
 function stageAgyDesignNote(payload: Payload, args: Payload): void {

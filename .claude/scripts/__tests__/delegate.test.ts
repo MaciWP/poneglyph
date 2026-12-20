@@ -370,6 +370,10 @@ describe("buildLaunchSpec guardrails & host argv builders", () => {
     expect(() => buildLaunchSpec(codexBaseline)).toThrow(/"gpt-6-astra" \(Codex baseline, from config\.toml/);
     expect(buildLaunchSpec({ ...codexBaseline, allowExpensive: true }).argv).not.toContain("-m");
     expect(buildLaunchSpec({ ...codexBaseline, model: "gpt-6-mini" }).argv).toContain("gpt-6-mini");
+    // A config.toml with no model leaves Codex on its own default: refused unless --allow-expensive.
+    const bareHome = mkdtempSync(join(tmpdir(), "codex-home-"));
+    expect(() => buildLaunchSpec({ ...codexBaseline, codexHome: bareHome })).toThrow(/config\.toml sets no model/);
+    expect(buildLaunchSpec({ ...codexBaseline, codexHome: bareHome, allowExpensive: true }).argv).not.toContain("-m");
     expect(codexBaselineModel(noCodexConfig)).toBeNull();
     // The top tiers of Antigravity and Codex count as expensive too.
     for (const model of ["gemini-4-carbon-medium", "gpt-6.3-astra"]) {
@@ -415,10 +419,10 @@ describe("buildLaunchSpec guardrails & host argv builders", () => {
     expect(agySpec.argv.slice(0, 10)).toEqual([
       "agy", "--model", "gemini-4-hydrogen", "--effort", "medium", "--output-format", "stream-json", "--disable-slash-commands", "--sandbox", "--settings",
     ]);
-    expect(JSON.parse(agySpec.argv[10])).toEqual({ permissions: { deny: ["command(*)", "write_file(*)"] } });
+    expect(JSON.parse(agySpec.argv[10])).toEqual({ permissions: { deny: ["command(*)", "write_file(*)", "edit_file(*)"] } });
     expect(agySpec.argv).not.toContain("--mode");
     const roBash = buildLaunchSpec({ role: ro, task: "x", cwd: "/repo", workDir: "/repo", briefPath: "/tmp/b.md", harness: "agy", providerApproved: true, allowRoBash: true, activeHost: "claude" });
-    expect(JSON.parse(roBash.argv[roBash.argv.indexOf("--settings") + 1])).toEqual({ permissions: { deny: ["write_file(*)"] } });
+    expect(JSON.parse(roBash.argv[roBash.argv.indexOf("--settings") + 1])).toEqual({ permissions: { deny: ["write_file(*)", "edit_file(*)"] } });
     expect(agySpec.argv).toContain("--json-schema");
     expect(agySpec.argv[agySpec.argv.indexOf("--json-schema") + 1]).toBe(web.outputSchema!);
     expect(agySpec.argv).toContain("--resume");

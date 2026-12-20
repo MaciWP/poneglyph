@@ -41,6 +41,8 @@ export function planAdd(input: AddInput, index: string, files: EstateFile[]): { 
   if (!SLUG.test(name)) return { error: `"${name}" is not a file name of lowercase letters, digits and hyphens; pass --name` };
   if (!TYPES.includes(input.type as (typeof TYPES)[number])) return { error: `--type must be one of ${TYPES.join(", ")}` };
   if (!input.title.trim() || !input.hook.trim() || !input.body.trim()) return { error: "title, hook and body are all required" };
+  // The index is one line per note: a line break or a bracket would write a second, forged entry.
+  if (/[\r\n]/.test(input.title + input.hook) || /[[\]]/.test(input.title)) return { error: "title and hook are one line each, and the title has no [ or ]" };
   // macOS and Windows fold case: `memory.md` would overwrite the index, `Foo.md` an existing `foo.md`.
   if (name === "memory") return { error: "memory.md is the index: pick another name" };
   if (files.some((f) => f.name.toLowerCase() === `${name}.md`)) return { error: `${name}.md already exists: edit that file instead` };
@@ -138,7 +140,7 @@ export function addNote(input: AddInput): string {
 
 function flag(args: string[], name: string): string | undefined {
   const i = args.indexOf(`--${name}`);
-  return i >= 0 ? args[i + 1] : undefined;
+  return i >= 0 && !args[i + 1]?.startsWith("--") ? args[i + 1] : undefined;
 }
 
 if (import.meta.main) {

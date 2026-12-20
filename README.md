@@ -40,7 +40,7 @@ that every instruction is followed.
 
 ### Flow: from idea to accepted feature
 
-![Flow: scope approval precedes planning and test design; package approval precedes Build, Critic, Retro, and closure. Failed review returns to Build; blockers require a human decision.](docs/diagrams/flow.png)
+![Flow: scope approval precedes planning and test design; package approval precedes Build, Review, Retro, and closure. Failed review returns to Build; blockers require a human decision.](docs/diagrams/flow.png)
 
 [Generate interactive HTML locally](docs/diagrams/sources.md#regenerate-a-guide) · [Editable JSON](docs/diagrams/flow.workflow.json)
 
@@ -224,7 +224,10 @@ installs the style twin and native PreToolUse handler. Repo doctor after a confi
 change: `bun run doctor`: one table covering all three adapters, `claude
 plugin validate`, the full suite, the always-loaded budget ratchet
 (`bun run budget`) and a privacy grep (terms in the gitignored
-`.claude/doctor.local.json`); `bun run doctor:fast` skips the suite. Feed its `--md`
+`.claude/doctor.local.json`); `bun run doctor:fast` skips the suite. Each warning gets a
+stable short id and a Seguimiento cell (🆕 new, ⏳ days open), and findings resolved in the
+last 7 days are listed under the table; that ledger is machine state in
+`~/.claude/doctor/<checkout slug>.json`, never read or written by `--ci` or `--fast`. Feed its `--md`
 output to the `html-report` skill for a dashboard.
 
 The current bridge topology and verification commands live in

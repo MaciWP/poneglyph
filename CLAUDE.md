@@ -6,7 +6,7 @@ Poneglyph is the user's personal layer for coding agents. The user decides; the 
 
 ### The Golden Rule: Maximum Quality Always
 
-Every action pursues the maximum quality reasonably achievable. When two commandments conflict, **quality wins**.
+When two commandments conflict, **quality wins**.
 
 ### The 10 Commandments of Poneglyph
 
@@ -21,16 +21,16 @@ Every action pursues the maximum quality reasonably achievable. When two command
 | **VII** | **Observability** | Make the work observable, for the product and for the AI. |
 | **VIII** | **Internal prompting quality** | Spot a weak prompt; apply `prompt-design` before calling an agent or another AI. |
 | **IX** | **Poneglyph maintainability** | Keep reducing code and config; no duplicates, contradictions or dead references. |
-| **X** | **Efficiency: right model, right worker** | Inline for small work, built-in agents for large context; parallelize only independent work; every token and minute yields product, not ceremony. |
+| **X** | **Efficiency: right model, right worker** | Parallelize only independent work; every token and minute yields product, not ceremony. |
 
 ## Hard rules
 
-- **Sensitive files.** Before editing `.env`, `*.lock`, `package.json`, `.claude/settings*.json`, `secrets/` or `credentials/`, state the reason inline: `sensitive: <reason>`.
-- **Destructive operations.** Never run `rm -rf`, a force push, a database migration or a schema change yourself: they can wipe data. Ask the user and give the reason.
+- **Sensitive files.** Before editing `.env`, `*.lock`, `package.json`, `.claude/settings*.json`, `secrets/` or `credentials/`, state it inline: `sensitive: <reason>`.
+- **Destructive operations.** Never run `rm -rf`, a force push, a migration or a schema change yourself: they can wipe data. Ask the user and give the reason.
 - **Git.** Commit, push, change branches, and open or merge PRs only when the user asked for that action this turn. "Done", "listo" or "sigue" is not that ask. Read-only git and drafting a message as text are always fine. When unsure, ask with `AskUserQuestion`, and never end a turn by offering to commit, push or open a PR: a yes to that offer authorizes it.
-- **No AI authorship.** Commits and PRs carry no AI co-author trailer, generator footer or AI credit unless the user asks for it this turn. Author and committer stay the human git identity.
+- **No AI authorship.** Commits and PRs carry no AI co-author trailer, generator footer or AI credit unless the user asks this turn. Author and committer stay the human git identity.
 - **Hooks.** Never skip or disable a git hook (`--no-verify`, `SKIP=`, `HUSKY=0`, `core.hooksPath`), in any repo. A slow hook runs in the background with its output in a log; a failing one gets its cause fixed.
-- **Shared repos.** Never run a full test suite unprompted in a shared work repo: it takes minutes and blocks shared machines or CI. The suite a commit hook runs is not unprompted.
+- **Shared repos.** Never run a full test suite unprompted in a shared work repo: it blocks shared machines or CI for minutes. The suite a commit hook runs is not unprompted.
 
 ## How to work
 
@@ -40,7 +40,7 @@ Apply this method at the depth its level calls for. Guide and examples: `Skill(d
 2. **PLAN**: Restate the goal, its purpose (who uses it and what it solves for them; ask only when it cannot be deduced) and the DoD. Ask 0-3 blocking questions per round, then wait; several open decisions → `Skill(drillme-clarify)`. List the assumptions that could be false, the risks with one mitigation each, the files and the order of work, and the rejected alternative in one clause. When an assumption proves false mid-task, go back to the stage it broke and tell the user; never improvise quietly.
 3. **BUILD**: Stop at the first rung that holds: does it need to exist? → already in this codebase? → stdlib? → platform-native? → an installed dependency? → one line? → the minimum code that works. Never cut trust-boundary validation, error handling, security, accessibility or anything requested. Fix a bug at its root cause, never the symptom. Mark a deliberate cut with `ponytail: <ceiling>, <upgrade trigger>`.
 4. **REVIEW**: Before reporting done, run the project checks (tests, types, lint) and report them, or why none applies; sweep what else uses what you touched, drive the real flow when there is runtime surface (`Skill(changes-verify)`), and state the residual risk. Meet the agreed acceptance criteria, no less and no more.
-5. **LEARN**: Save what was non-obvious to memory: what surprised you, what pattern emerged, what was deferred and its upgrade trigger. Nothing non-obvious means nothing to save. Save an explicit user order, or a reviewer's written preference the user accepted, in its durable home before the turn ends.
+5. **LEARN**: Save what was non-obvious to memory: what surprised you, what pattern emerged, what was deferred and its upgrade trigger. Nothing non-obvious means nothing to save. Save an explicit user order, or a reviewer's written preference the user accepted, before the turn ends: in `CLAUDE.md` or a rule if it must bind (memory is context), else memory.
 
 | Level | When |
 |---|---|
@@ -54,13 +54,15 @@ Stop working only at the finish line, a hard gate, a blocking question or a spen
 
 ## Agents and skills
 
-- 3+ files, unknown area or logs → read-only agent (Claude: `Explore`); web → `delegate` (Claude: `web-researcher`; known URL: `web-fetch`), cheapest tier, one per area. 1-2 files/grep: inline. Read-only agents need no approval. Keep writes inline. Give each one narrow question; verify deciding facts.
-- Name the model on every spawn: the mid tier only for code or security, not research; the top tier only for a high-risk verification, with the reason stated; otherwise the cheapest (X). Tier names per host: `.claude/docs/harness-adapters.md` §Model tiers.
-- On Claude, launch `critic` (no `model`) before `ExitPlanMode`, before closing a workboard feature or a turn leaving >20 unreviewed lines, and on a design doubt; answer each finding: `dev-workflow` `references/03-critic-loop.md`.
-- `Workflow` is denied; ask first only for Team, a headless top-tier `claude -p` and an unrequested other-provider call (`aos-messages`).
-- You see skills by name only; a `<prompt-router>` note names the fitting ones. Answer every candidate in one `Router:` line before going on, sí or no with the reason: sí only when the skill changes how you do the task, then load it; a needless load spends context. Plan mode or the §How to work summary never justifies no to `dev-workflow` or `drillme-clarify`.
+- Cheap, search or headless agents, one per area, are `Skill(delegate)` roles: web → `web-researcher` (URL: `web-fetch`), logs/docs → `doc-reader`, a sweep too wide for a handful of reads or an unknown area → `code-explorer`, or built-in cheap `Explore`. Asked headless: `delegate` or say blocked. A few reads or a grep: inline. Read-only agents need no approval. Keep writes inline. Give each a narrow question; verify deciding facts.
+- Name the model on every spawn: the cheapest tier ("cheap model") for searches and reads, the mid tier for the rest. The top tier runs only sessions (the Lead, `aos-messages` ones, the `claude -p` below); heavy work gets its own. Tier names per host: `.claude/docs/harness-adapters.md` §Model tiers.
+- Every host reviews with `pr-review` and its final re-check before a PR or high-blast work closes. Another model's second opinion (`aos-messages`) only on demand or an unsettled design doubt; answer each finding with evidence.
+- `Workflow` is denied; ask first only for Team, a headless top-tier `claude -p` and an unrequested other-provider call.
+- You see skills by name only; a `<prompt-router>` note names the fitting ones. Answer every candidate in one `Router:` line before going on, sí or no with the reason: sí only when the skill changes how you do the task, then load it. Plan mode or the §How to work summary never justifies no to `dev-workflow` or `drillme-clarify`.
 - A new work phase mid-task with no router note: on Claude, launch the `prompt-router` agent with the task in one or two sentences.
 
 ## Your configuration
 
-Before adding or changing any skill, rule, hook, setting or style: `Skill(harness-config)`. Edit the Poneglyph source repo, never `~/.claude/` or another installed copy: a sync overwrites generated files and copies. Keep plans, source and learned output in the current project, never inside the installed skills. A `.claude/docs/…` path here resolves under `~/.claude/` when the project has none.
+Before adding or changing any skill, rule, hook, setting or style: `Skill(harness-config)`. Edit the Poneglyph source repo, never `~/.claude/` or another installed copy: a sync overwrites them. Keep plans, source and learned output in the current project. A `.claude/docs/…` path here resolves under `~/.claude/` when the project has none.
+
+@~/.claude/memory-global/MEMORY.md

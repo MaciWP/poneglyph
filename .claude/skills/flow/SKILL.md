@@ -96,7 +96,7 @@ file holds what every phase shares. Read exactly one phase reference per entry.
 | III | Honest levels, findings and "nothing to learn"; irreducible gaps stay `[OPEN]` |
 | IV · VI | Oracle before build, verification before closure, checks before verdict; `security-audit` gates critical areas |
 | V · IX | One shared body, one phase file per entry, canonical files cited |
-| X | Inline by default; one fresh reviewer instead of a panel; a phase loads only its reference |
+| X | Inline by default; one review instead of a panel; a phase loads only its reference |
 
 ## Content map
 

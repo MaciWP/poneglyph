@@ -93,6 +93,6 @@ prevents approval. Record the assessment using the flow-state helper.
 
 ## Next step
 
-- **NEEDS_CHANGES**: reopen the affected HUs, fix within approved scope, then repeat verify and critic within the retry budget.
+- **NEEDS_CHANGES**: reopen the affected HUs, fix within approved scope, then repeat verify and review within the retry budget.
 - **APPROVED / APPROVED_WITH_WARNINGS**: record the supported verdict with the helper, then invoke retro.
 - **BLOCKED**: report the blocker; an authorized reopen is required before continuing.

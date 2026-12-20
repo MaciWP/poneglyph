@@ -27,7 +27,7 @@ verification and artifact recovery.
 | 2 | `tasks/` directory containing `index.md` (DAG + summary) + one `US{N}.md` per story | plan |
 | 2.5 | `tests.md` (code) **or** `validations.md` (markdown/skills/docs), chosen per HU based on whether files are executable | test-plan |
 | 3 | Code changes; records verified closure in `state.json` | build |
-| 4 | `review.md` | critic |
+| 4 | `review.md` | review |
 | 5 | `retro.md` | retro |
 
 > **`tasks/` is a directory, not a single `tasks.md` file.** This was a deliberate choice: one file per story keeps each HU under ~200 lines and parseable in isolation. The legacy monolithic `tasks.md` is not supported.
@@ -101,6 +101,6 @@ Override only what differs; keep the rest from the global template to stay consi
 | [tasks-index.template.md](templates/tasks-index.template.md) | 2 | Summary index of all stories |
 | [tests.template.md](templates/tests.template.md) | 2.5 | TDD test specs (executable code) |
 | [validations.template.md](templates/validations.template.md) | 2.5 | Validation specs (markdown/docs/configs) |
-| [review.template.md](templates/review.template.md) | 4 | Critic review checklist + findings |
+| [review.template.md](templates/review.template.md) | 4 | Review checklist + findings |
 | [retro.template.md](templates/retro.template.md) | 5 | Retrospective + promotions |
 | [state.template.json](templates/state.template.json) | all (full mode) | Tracking schema |

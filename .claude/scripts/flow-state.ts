@@ -282,7 +282,7 @@ export function closeFeature(state: FlowState, opts: { date: string }): FlowStat
 }
 
 // --- status report ---
-// Surfaces incomplete lifecycles so the back-half (build->critic->retro) doesn't
+// Surfaces incomplete lifecycles so the back-half (build->review->retro) doesn't
 // get silently abandoned (see the flow.md smell signals).
 
 export interface PlanScan {

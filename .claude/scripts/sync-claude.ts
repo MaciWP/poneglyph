@@ -58,8 +58,6 @@ const LINK_FILES = [
   // poneglyph's project loop and the user-level default for every other repo.
   // Another repo overrides locally with its own .claude/loop.md.
   { src: ".claude/loop.md", dest: "loop.md" },
-  // The critic agent needs no generation, so it links like any file; Windows gets a copy.
-  { src: ".claude/agents/critic.md", dest: "agents/critic.md" },
 ];
 
 // settings.json is NOT symlinked: it is GENERATED per-machine as a real file by
@@ -836,11 +834,11 @@ export function staleGlobalRules(
   return out;
 }
 
-// Folders Poneglyph once linked whole and no longer installs (workflows retired): a link into
-// the repo folder is stale, whether or not the source still exists.
-const RETIRED_FOLDERS = ["workflows"];
+// Paths Poneglyph once linked and no longer installs (workflows retired; the critic agent
+// deleted): a link into the repo path is stale, whether or not the source still exists.
+const RETIRED_LINKS = ["workflows", "agents/critic.md"];
 
-export function staleRetiredFolders(srcBase: string, destBase: string, retired: string[]): string[] {
+export function staleRetiredLinks(srcBase: string, destBase: string, retired: string[]): string[] {
   return retired.map((name) => path.join(destBase, name)).filter((dest, i) => {
     if (!isSymlink(dest)) return false;
     const target = path.resolve(path.dirname(dest), getSymlinkTarget(dest) ?? "");
@@ -869,7 +867,7 @@ function computeLinkStatus(source: string, dest: string): LinkInfo["status"] {
 // BLINDAJE: `rules` and `docs` were whole-folder dir-symlinks, and an early install linked
 // `agents` the same way. Per-entry links need REAL directories, or `mkdirSync(dirname(dest))`
 // would resolve through the leftover symlink and create per-file links INSIDE the repo source
-// (corruption: agents/critic.md would replace itself). Each leftover dir-symlink becomes a real
+// (corruption: an agents/<name>.md link would replace its own source). Each leftover dir-symlink becomes a real
 // directory; its target is left untouched.
 export function normalizeFolderLinks(destBase: string): string[] {
   const out: string[] = [];
@@ -1600,14 +1598,16 @@ Requirements per OS:
     path.join(homeDir, ".claude", DOCS_FOLDER),
     PROJECT_ONLY_DOCS,
   );
-  const staleFolders = staleRetiredFolders(path.join(projectRoot, ".claude"), path.join(homeDir, ".claude"), RETIRED_FOLDERS);
+  const staleRetired = staleRetiredLinks(path.join(projectRoot, ".claude"), path.join(homeDir, ".claude"), RETIRED_LINKS);
+  // A Windows install copied files instead of linking them: a retired copy can only be reported.
+  const retiredCopies = RETIRED_LINKS.map((name) => path.join(homeDir, ".claude", name)).filter((p) => !isSymlink(p) && fs.existsSync(p) && fs.statSync(p).isFile());
   const staleLinks = [
     ...staleRules.remove.map((p) => ({ p, kind: "rule" })),
     ...staleDocs.remove.map((p) => ({ p, kind: "doc" })),
-    ...staleFolders.map((p) => ({ p, kind: "folder" })),
+    ...staleRetired.map((p) => ({ p, kind: "retired" })),
   ];
   const staleReport = () => {
-    for (const p of [...staleRules.report, ...staleDocs.report]) console.log(`🟡 ${p}: not installed by this sync (a retired copy?); delete it if Poneglyph put it there`);
+    for (const p of [...staleRules.report, ...staleDocs.report, ...retiredCopies]) console.log(`🟡 ${p}: not installed by this sync (a retired copy?); delete it if Poneglyph put it there`);
   };
 
   if (config.status) {

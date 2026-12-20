@@ -34,7 +34,6 @@ A claim resting on a file, symbol or route existing →
 
 Doc- and test-only diffs with no runtime surface get the project suite, not
 the full protocol; text no code, test or agent reads may say why no check applies.
-The gain is on runtime surface (product code, hooks, CLIs, UI).
 
 ## The 4-step protocol
 
@@ -58,10 +57,10 @@ the test that ran it, or it is "not verified".
 
 ### 2. Impact sweep
 
-For every touched symbol/component, enumerate what ELSE uses it, Grep
-the symbol, then Read the hits, and name the affected files/screens/flows. This is the
-"¿dónde más se usan estos badges?" question, asked proactively instead of by the
-user. A shared symbol changed without its usages checked is not verified.
+For every touched symbol or component, Grep what else uses it, Read the hits and name
+the affected files, screens and flows, before the user asks. A contract other repos
+consume (API, schema, generated client) names them too; one you cannot read is
+unverified. A shared symbol changed without its usages checked is not verified.
 
 ### 3. Drive the real flow (runtime surface only)
 
@@ -87,8 +86,8 @@ deliberately NOT tested and why | none known>
 
 Claims are labeled: verified (observed first-hand) / probable (inferred, say
 from what) / not verified (say why). Name the failures that predate the change (the
-baseline). "Verified" on a high-blast-radius change needs a `critic` feature review
-whose verdict is PROCEED, or REVISE with every finding applied. For flow, record
+baseline). "Verified" on a high-blast-radius change needs the `pr-review` final re-check
+of its diff, each finding applied or disputed. For flow, record
 final-input results using the [verification contract](../../docs/flow-contract.md)
 before HU closure.
 

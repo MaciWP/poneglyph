@@ -342,7 +342,6 @@ describe("phase hints", () => {
     expect(phaseHint("Artifact", { action: "read" }, none, known, none)).toBeNull();
     expect(phaseHint("Bash", {}, none, known, none)).toBeNull();
     expect(phaseHint("Agent", { subagent_type: "prompt-router" }, none, known, none)).toBeNull();
-    expect(phaseHint("Agent", { subagent_type: "critic" }, none, known, none)).toBeNull();
     expect(phaseHint("Agent", { subagent_type: "Explore" }, none, known, none)?.skill).toBe("prompt-design");
   });
 });

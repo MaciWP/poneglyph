@@ -435,9 +435,9 @@ describe("loop-scan: outcome metric separates truncation collisions and denials 
       ]),
       // Turn 2: 3 identical PreToolUse hook denials -> strictDeny, NOT strictNonDeny
       ...mkTurn("2026-12-10T10:02:00.000Z", [
-        { id: "d1", tool: "ExitPlanMode", input: { plan: "p" }, error: "PreToolUse:ExitPlanMode hook error: Critic gate" },
-        { id: "d2", tool: "ExitPlanMode", input: { plan: "p" }, error: "PreToolUse:ExitPlanMode hook error: Critic gate" },
-        { id: "d3", tool: "ExitPlanMode", input: { plan: "p" }, error: "PreToolUse:ExitPlanMode hook error: Critic gate" },
+        { id: "d1", tool: "ExitPlanMode", input: { plan: "p" }, error: "PreToolUse:ExitPlanMode hook error: plan gate" },
+        { id: "d2", tool: "ExitPlanMode", input: { plan: "p" }, error: "PreToolUse:ExitPlanMode hook error: plan gate" },
+        { id: "d3", tool: "ExitPlanMode", input: { plan: "p" }, error: "PreToolUse:ExitPlanMode hook error: plan gate" },
       ]),
       // Turn 3: 2 identical non-deny failures -> strictNonDeny2 = 1, strictNonDeny3 = 0
       ...mkTurn("2026-12-10T10:03:00.000Z", [

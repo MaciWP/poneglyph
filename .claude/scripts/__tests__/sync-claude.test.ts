@@ -20,7 +20,7 @@ import {
   problemsForFile,
   PROJECT_ONLY_RULES,
   staleGlobalRules,
-  staleRetiredFolders,
+  staleRetiredLinks,
   timeoutValidation,
 } from "../sync-claude.ts";
 
@@ -588,7 +588,7 @@ describe("skipped validations carry a distinct reason", () => {
   });
 });
 
-describe("staleRetiredFolders", () => {
+describe("staleRetiredLinks", () => {
   it("lists a retired folder link into the repo, even dangling, and keeps a foreign link", () => {
     const root = mkdtempSync(path.join(tmpdir(), "stale-folders-"));
     const src = path.join(root, "repo", ".claude");
@@ -596,10 +596,21 @@ describe("staleRetiredFolders", () => {
     mkdirSync(dest, { recursive: true });
     mkdirSync(src, { recursive: true });
     symlinkSync(path.join(src, "workflows"), path.join(dest, "workflows")); // dangling
-    expect(staleRetiredFolders(src, dest, ["workflows"])).toEqual([path.join(dest, "workflows")]);
+    expect(staleRetiredLinks(src, dest, ["workflows"])).toEqual([path.join(dest, "workflows")]);
     rmSync(path.join(dest, "workflows"));
     symlinkSync(root, path.join(dest, "workflows"));
-    expect(staleRetiredFolders(src, dest, ["workflows"])).toEqual([]);
+    expect(staleRetiredLinks(src, dest, ["workflows"])).toEqual([]);
+  });
+
+  it("lists a retired file link, such as a deleted agent", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "stale-files-"));
+    const src = path.join(root, "repo", ".claude");
+    const dest = path.join(root, "home", ".claude");
+    mkdirSync(path.join(dest, "agents"), { recursive: true });
+    mkdirSync(src, { recursive: true });
+    symlinkSync(path.join(src, "agents", "critic.md"), path.join(dest, "agents", "critic.md")); // dangling
+    writeFileSync(path.join(dest, "agents", "prompt-router.md"), "generated");
+    expect(staleRetiredLinks(src, dest, ["agents/critic.md", "agents/prompt-router.md"])).toEqual([path.join(dest, "agents", "critic.md")]);
   });
 });
 
@@ -631,7 +642,7 @@ describe("normalizeFolderLinks", () => {
     try {
       const repoAgents = path.join(root, "repo", ".claude", "agents");
       mkdirSync(repoAgents, { recursive: true });
-      writeFileSync(path.join(repoAgents, "critic.md"), "source");
+      writeFileSync(path.join(repoAgents, "reviewer.md"), "source");
       const home = path.join(root, "home", ".claude");
       mkdirSync(home, { recursive: true });
       symlinkSync(repoAgents, path.join(home, "agents"));
@@ -640,7 +651,7 @@ describe("normalizeFolderLinks", () => {
       expect(normalizeFolderLinks(home)).toEqual([path.join(home, "agents")]);
       expect(lstatSync(path.join(home, "agents")).isDirectory()).toBe(true);
       expect(readdirSync(path.join(home, "agents"))).toEqual([]);
-      expect(readFileSync(path.join(repoAgents, "critic.md"), "utf-8")).toBe("source");
+      expect(readFileSync(path.join(repoAgents, "reviewer.md"), "utf-8")).toBe("source");
       expect(lstatSync(path.join(home, "rules")).isDirectory()).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });

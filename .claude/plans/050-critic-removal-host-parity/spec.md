@@ -7,6 +7,8 @@ Progress (2026-12-20): phase A is done (critic agent, gates, reports and scripts
 partial: the guard covers `carbon`/`astra`, `delegate.ts` sets `PONEGLYPH_DELEGATE`, and `lib/agy-addons.ts`
 installs local addons; the `pr-auditor` agent is not generated yet. Phases C and E are not verified done (no
 i18n exemption in `security-gate.ts`).
+Decision (Oriol, 2026-12-20): Codex keeps all of `~/.claude/projects` in `writable_roots` (`codexMemoryRoots`),
+because its config is global and has no per-repo root; without it Codex cannot save shared memory.
 
 # 050 Critic removal and host parity
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "smol-toml";
-import { CLAUDE_DESIRED, CONTEXT_POLICY, codexConfigPlan, codexDesired, grokConfigPlan, grokDesired, percentOfWindow, tomlPlan } from "../lib/host-config";
+import { CLAUDE_DESIRED, CONTEXT_POLICY, codexConfigPlan, codexDesired, codexMemoryRoots, grokConfigPlan, grokDesired, grokSkillIgnores, percentOfWindow, tomlPlan } from "../lib/host-config";
 
 const REPO = join(import.meta.dir, "..", "..", "..");
 
@@ -35,7 +35,7 @@ describe("tomlPlan (one context policy for every host)", () => {
 
 describe("host plans", () => {
   it("codex: effort high, plan mode xhigh, compaction at the default ceiling, a names-sized skill catalog; the model key is untouched", () => {
-    expect(codexDesired()).toEqual({ model_reasoning_effort: "high", plan_mode_reasoning_effort: "xhigh", model_auto_compact_token_limit: 300_000, skills: { max_context_tokens: 800 } });
+    expect(codexDesired()).toEqual({ model_reasoning_effort: "high", plan_mode_reasoning_effort: "xhigh", model_auto_compact_token_limit: 300_000, skills: { max_context_tokens: 800 }, features: { memories: false } });
     const out = parse(codexConfigPlan('model = "gpt-6-astra"\nmodel_reasoning_effort = "xhigh"\nmodel_context_window = 872000\nmodel_auto_compact_token_limit = 800000\n[[skills.config]]\npath = "/x"\nenabled = false\n').content) as any;
     expect(out.skills.max_context_tokens).toBe(800);
     expect(out.skills.config).toEqual([{ path: "/x", enabled: false }]);
@@ -50,7 +50,7 @@ describe("host plans", () => {
     expect(percentOfWindow(300_000, 500_000)).toBe(60);
     expect(percentOfWindow(400_000, 500_000)).toBe(80);
     expect(percentOfWindow(1, 500_000)).toBe(1);
-    expect(grokDesired()).toEqual({ compat: { claude: { hooks: false } }, models: { default_reasoning_effort: "high" }, model: { "grok-4.6": { context_window: 500_000 } }, session: { auto_compact_threshold_percent: 60 }, subagents: { toggle: { "prompt-router": false } } });
+    expect(grokDesired()).toEqual({ compat: { claude: { hooks: false } }, models: { default_reasoning_effort: "high" }, model: { "grok-4.6": { context_window: 500_000 } }, session: { auto_compact_threshold_percent: 60 }, subagents: { toggle: { "prompt-router": false } }, memory_v2: { enabled: false } });
     const original = '[permissions]\nmode = "ask"\n[compat.claude]\nskills = true\nhooks = true\n[models]\ndefault = "grok-4.6"\ndefault_reasoning_effort = "xhigh"\n';
     const out = parse(grokConfigPlan(original).content) as any;
     expect(out.permissions.mode).toBe("ask");
@@ -58,6 +58,16 @@ describe("host plans", () => {
     expect(out.models).toEqual({ default: "grok-4.6", default_reasoning_effort: "high" });
     expect(out.model["grok-4.6"].context_window).toBe(500_000); // percent anchored to a stated window
     expect(out.session.auto_compact_threshold_percent).toBe(60);
+  });
+
+  it("grok: hides the catalog's .trash through the repo and ~/.claude, keeps the user's own ignores", () => {
+    const machine = grokSkillIgnores("/repo", "/home/u");
+    const original = '[skills]\nignore = ["/home/u/wip"]\ndisabled = ["old"]\n';
+    const plan = grokConfigPlan(original, machine);
+    const out = parse(plan.content) as any;
+    expect(out.skills.ignore).toEqual(["/home/u/wip", "/repo/.claude/skills/.trash", "/home/u/.claude/skills/.trash"]);
+    expect(out.skills.disabled).toEqual(["old"]);
+    expect(grokConfigPlan(plan.content, machine)).toEqual({ changed: false, content: plan.content });
   });
 });
 
@@ -82,6 +92,14 @@ describe("the repo carries the same policy for every host (single source)", () =
     expect(Number.isInteger(s.autoCompactWindow)).toBe(true);
     expect(s.autoCompactWindow).toBeGreaterThanOrEqual(100_000);
     expect(s.autoCompactWindow).toBeLessThanOrEqual(1_000_000);
+  });
+
+  it("adds the machine's memory roots to Codex once, keeping the user's own roots", () => {
+    const roots = codexMemoryRoots("/h/.claude/projects", "/h/.claude/memory-global");
+    const first = codexConfigPlan('[sandbox_workspace_write]\nwritable_roots = ["/mine"]\n', roots);
+    expect(first.changed).toBe(true);
+    expect((parse(first.content) as any).sandbox_workspace_write.writable_roots).toEqual(["/mine", "/h/.claude/projects", "/h/.claude/memory-global"]);
+    expect(codexConfigPlan(first.content, roots)).toEqual({ changed: false, content: first.content });
   });
 
   it(".codex/config.toml (project-level Codex) already satisfies the plan", () => {

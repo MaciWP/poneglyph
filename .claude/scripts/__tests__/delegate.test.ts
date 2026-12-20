@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   buildAosCloseCommands,
   detectReadOnlyMutation,
+  execChild,
   extractWebTelemetry,
   formatDelegateOutput,
   INLINE_BYTE_LIMIT,
@@ -16,6 +17,7 @@ import {
   buildLaunchSpec,
   isSecurityPrompt,
   listRoles,
+  codexBaselineModel,
   parseAgyStream,
   parseClaudeStream,
   parseRoleProfile,
@@ -39,7 +41,7 @@ workspace: cwd
 maxBudgetUsd: 0.25
 timeoutSec: 120
 hostOverrides:
-  agy: "gemini-4-carbon-medium:medium"
+  agy: "gemini-4-hydrogen:medium"
   codex: "baseline:medium"
   grok: "grok-4.6:medium"
   freehand: "default:medium"
@@ -87,7 +89,7 @@ permissionMode: dontAsk
 workspace: empty-tmp
 trust: untrusted-web
 hostOverrides:
-  agy: "gemini-4-carbon-medium:medium"
+  agy: "gemini-4-hydrogen:medium"
   codex: "baseline:medium"
   grok: "grok-4.6:medium"
   freehand: "default:medium"
@@ -181,7 +183,7 @@ describe("delegate role parser & validator", () => {
   test("all committed starter role profiles in .claude/skills/delegate/roles/ are read-only and pass validation", () => {
     const repoRoot = join(import.meta.dir, "..", "..", "..");
     const roles = listRoles(repoRoot, repoRoot);
-    expect(roles.map((r) => r.name)).toEqual(["code-explorer", "doc-reader", "web-researcher"]);
+    expect(roles.map((r) => r.name)).toEqual(["code-explorer", "doc-reader", "memory-auditor", "web-researcher"]);
     expect(roles.every((r) => r.readOnly)).toBe(true);
     const wr = roles.find((r) => r.name === "web-researcher")!;
     expect(wr.trust).toBe("untrusted-web");
@@ -189,6 +191,8 @@ describe("delegate role parser & validator", () => {
     expect(wr.outputSchemaCompact).toContain('"injection_flags"');
   });
 });
+
+const noCodexConfig = mkdtempSync(join(tmpdir(), "codex-empty-"));
 
 describe("buildLaunchSpec guardrails & host argv builders", () => {
   const ro = parseRoleProfile(VALID_RO_ROLE, "/x/code-explorer.md");
@@ -262,6 +266,59 @@ describe("buildLaunchSpec guardrails & host argv builders", () => {
     expect(resumed.argv[resumed.argv.indexOf("--resume") + 1]).toBe("sess-abc-123");
   });
 
+  test("read-only Claude roles pre-approve their own tools before --permission-mode and keep the brief last", () => {
+    // dontAsk denies every tool without an allow rule, and --restricted loads none; --allowedTools is
+    // variadic, so placed right before the positional brief it would swallow it.
+    for (const [role, allowed] of [[web, "WebSearch,WebFetch"], [ro, "Read,Grep,Glob"]] as const) {
+      const spec = buildLaunchSpec({ role, task: "Find x", cwd: "/repo", workDir: "/tmp/empty", briefPath: "/tmp/b.md", activeHost: "claude" });
+      const at = spec.argv.indexOf("--allowedTools");
+      expect(at).toBeGreaterThan(0);
+      expect(spec.argv[at + 1]).toBe(allowed);
+      expect(at).toBeLessThan(spec.argv.indexOf("--permission-mode"));
+      expect(spec.argv.at(-1)).toBe(spec.briefText);
+    }
+    // Bash stays under the loaded settings and hooks, never pre-approved wholesale.
+    const bash = buildLaunchSpec({ role: ro, task: "Check git log", cwd: "/repo", workDir: "/repo", briefPath: "/tmp/b.md", allowRoBash: true, activeHost: "claude" });
+    expect(bash.argv[bash.argv.indexOf("--allowedTools") + 1]).toBe("Read,Grep,Glob");
+    // A write role keeps its own permission mode with no blanket pre-approval.
+    const write = buildLaunchSpec({ role: rw, task: "Edit x.ts", cwd: "/repo", workDir: "/repo", briefPath: "/tmp/b.md", allowWrite: true, activeHost: "claude" });
+    expect(write.argv).not.toContain("--allowedTools");
+  });
+
+  test("the untrusted-web profile refuses Bash, Agentic OS and repo paths", () => {
+    const base = { role: web, task: "Lookup Bun API", cwd: "/repo/secret-project", workDir: "/tmp/empty", briefPath: "/tmp/b.md", activeHost: "claude" as const };
+    expect(() => buildLaunchSpec({ ...base, allowRoBash: true })).toThrow(/untrusted-web.*--allow-ro-bash/);
+    expect(() => buildLaunchSpec({ ...base, transport: "aos", location: "loc-1" })).toThrow(/untrusted-web.*--via aos/);
+    const spec = buildLaunchSpec(base);
+    expect(spec.briefText).not.toContain("/repo/secret-project");
+    expect(spec.briefText).toContain("Lookup Bun API");
+    // A local role still names its target repository.
+    expect(buildLaunchSpec({ ...base, role: ro }).briefText).toContain("Target repository / cwd: /repo/secret-project");
+    // A project override cannot widen an untrusted-web role.
+    expect(() => parseRoleProfile(VALID_WEB_ROLE.replace("  - WebFetch", "  - WebFetch\n  - Read"), "/x/web-researcher.md")).toThrow(/untrusted-web.*WebSearch, WebFetch/);
+    expect(() => parseRoleProfile(VALID_WEB_ROLE.replace("workspace: empty-tmp", "workspace: cwd"), "/x/web-researcher.md")).toThrow(/untrusted-web.*empty-tmp/);
+    expect(() => parseRoleProfile(VALID_WEB_ROLE.replace("loadSettings: false", "loadSettings: true"), "/x/web-researcher.md")).toThrow(/untrusted-web.*loadSettings: false/);
+  });
+
+  test("the harness defaults to the active host and refuses a host the role does not declare", () => {
+    const base = { task: "Find x", cwd: "/repo", workDir: "/tmp/empty", briefPath: "/tmp/b.md" };
+    // On Codex, the role's Codex profile runs: no cross-provider hop, no silent Claude.
+    const onCodex = buildLaunchSpec({ ...base, role: web, activeHost: "codex", codexHome: noCodexConfig });
+    expect(onCodex.harness).toBe("codex");
+    expect(onCodex.model).toBe("gpt-6-luna");
+    // Outside any host, the role's own harness runs.
+    expect(buildLaunchSpec({ ...base, role: web, activeHost: null }).harness).toBe("claude");
+    const auto = parseRoleProfile(VALID_RO_ROLE.replace("harness: claude", "harness: auto"), "/x/code-explorer.md");
+    expect(() => buildLaunchSpec({ ...base, role: auto, activeHost: null })).toThrow(/cannot detect the active host.*--harness/);
+    // The committed web role declares no Grok or FreeHand profile until a real run verifies one.
+    for (const harness of ["grok", "freehand"] as const) {
+      expect(() => buildLaunchSpec({ ...base, role: web, harness, providerApproved: true, activeHost: "claude" })).toThrow(
+        new RegExp(`Role "web-researcher" has no verified profile for ${harness}`),
+      );
+      expect(() => buildLaunchSpec({ ...base, role: web, activeHost: harness })).toThrow(/no verified profile/);
+    }
+  });
+
   test("--allow-ro-bash adds Bash and flips loadSettings:true so hooks stay active", () => {
     const spec = buildLaunchSpec({
       role: ro,
@@ -306,6 +363,20 @@ describe("buildLaunchSpec guardrails & host argv builders", () => {
     expect(() =>
       buildLaunchSpec({ role: ro, task: "Find x", cwd: "/repo", workDir: "/repo", briefPath: "/tmp/b.md", model: "claude-opus-5-5", activeHost: "claude" }),
     ).toThrow(/--allow-expensive/);
+    // A Codex baseline runs on the profile's config.toml model, so the guard judges that one.
+    const astraHome = mkdtempSync(join(tmpdir(), "codex-home-"));
+    writeFileSync(join(astraHome, "config.toml"), 'model = "gpt-6-astra"\nmodel_reasoning_effort = "high"\n');
+    const codexBaseline = { role: ro, task: "Find x", cwd: "/repo", workDir: "/repo", briefPath: "/tmp/b.md", harness: "codex" as const, providerApproved: true, activeHost: "claude" as const, codexHome: astraHome };
+    expect(() => buildLaunchSpec(codexBaseline)).toThrow(/"gpt-6-astra" \(Codex baseline, from config\.toml/);
+    expect(buildLaunchSpec({ ...codexBaseline, allowExpensive: true }).argv).not.toContain("-m");
+    expect(buildLaunchSpec({ ...codexBaseline, model: "gpt-6-mini" }).argv).toContain("gpt-6-mini");
+    expect(codexBaselineModel(noCodexConfig)).toBeNull();
+    // The top tiers of Antigravity and Codex count as expensive too.
+    for (const model of ["gemini-4-carbon-medium", "gpt-6.3-astra"]) {
+      expect(() =>
+        buildLaunchSpec({ role: ro, task: "Find x", cwd: "/repo", workDir: "/repo", briefPath: "/tmp/b.md", model, activeHost: "claude" }),
+      ).toThrow(/--allow-expensive/);
+    }
 
     expect(() =>
       buildLaunchSpec({ role: ro, task: "Audit JWT auth tokens for OWASP vulnerabilities", cwd: "/repo", workDir: "/repo", briefPath: "/tmp/b.md", activeHost: "claude" }),
@@ -323,13 +394,15 @@ describe("buildLaunchSpec guardrails & host argv builders", () => {
     expect(ok.model).toBe("claude-sonnet-5-5");
   });
 
-  test("cross-provider launch requires --provider-approved and wires agy --sandbox --mode plan --json-schema --resume", () => {
+  test("cross-provider launch requires --provider-approved and wires agy --sandbox, deny rules, --json-schema, --resume", () => {
     expect(() =>
       buildLaunchSpec({ role: ro, task: "Find x", cwd: "/repo", workDir: "/repo", briefPath: "/tmp/b.md", harness: "agy", activeHost: "claude" }),
     ).toThrow(/--provider-approved/);
 
+    // The committed web role declares no agy profile until a real run verifies one; the argv shape still holds.
+    const webAgy = { ...web, hostOverrides: { ...web.hostOverrides, agy: "gemini-4-hydrogen:medium" } };
     const agySpec = buildLaunchSpec({
-      role: web,
+      role: webAgy,
       task: "Lookup Bun API",
       cwd: "/repo",
       workDir: "/tmp/empty",
@@ -340,9 +413,12 @@ describe("buildLaunchSpec guardrails & host argv builders", () => {
       activeHost: "claude",
     });
     expect(agySpec.argv.slice(0, 10)).toEqual([
-      "agy", "--model", "gemini-4-carbon-medium", "--effort", "medium", "--output-format", "stream-json", "--disable-slash-commands", "--sandbox", "--mode",
+      "agy", "--model", "gemini-4-hydrogen", "--effort", "medium", "--output-format", "stream-json", "--disable-slash-commands", "--sandbox", "--settings",
     ]);
-    expect(agySpec.argv[10]).toBe("plan");
+    expect(JSON.parse(agySpec.argv[10])).toEqual({ permissions: { deny: ["command(*)", "write_file(*)"] } });
+    expect(agySpec.argv).not.toContain("--mode");
+    const roBash = buildLaunchSpec({ role: ro, task: "x", cwd: "/repo", workDir: "/repo", briefPath: "/tmp/b.md", harness: "agy", providerApproved: true, allowRoBash: true, activeHost: "claude" });
+    expect(JSON.parse(roBash.argv[roBash.argv.indexOf("--settings") + 1])).toEqual({ permissions: { deny: ["write_file(*)"] } });
     expect(agySpec.argv).toContain("--json-schema");
     expect(agySpec.argv[agySpec.argv.indexOf("--json-schema") + 1]).toBe(web.outputSchema!);
     expect(agySpec.argv).toContain("--resume");
@@ -361,13 +437,17 @@ describe("buildLaunchSpec guardrails & host argv builders", () => {
       harness: "codex",
       providerApproved: true,
       activeHost: "claude",
+      codexHome: noCodexConfig,
     });
     expect(codexSpec.argv).toEqual([
       "codex", "exec",
+      "-m", "gpt-6-luna",
       "-c", "model_reasoning_effort=medium",
       "-c", "web_search=live",
       "-s", "read-only",
       "--ephemeral",
+      // An empty-tmp workspace is no git repo: codex exec refuses it without this flag.
+      "--skip-git-repo-check",
       "--output-schema", web.outputSchema!,
       "-C", "/tmp/run/workspace",
       "-",
@@ -384,11 +464,25 @@ describe("buildLaunchSpec guardrails & host argv builders", () => {
       resumeSessionId: "thread-9",
       providerApproved: true,
       activeHost: "claude",
+      codexHome: noCodexConfig,
     });
-    expect(codexResume.argv).toEqual(["codex", "exec", "resume", "thread-9", "-"]);
+    // A resume keeps the search, sandbox and schema of the first run.
+    expect(codexResume.argv).toEqual([
+      "codex", "exec", "resume",
+      "-m", "gpt-6-luna",
+      "-c", "model_reasoning_effort=medium",
+      "-c", "web_search=live",
+      "-c", 'sandbox_mode="read-only"',
+      "--skip-git-repo-check",
+      "--output-schema", web.outputSchema!,
+      "thread-9", "-",
+    ]);
+    // An explicit model survives a resume.
+    const pinnedResume = buildLaunchSpec({ role: web, task: "Follow-up", cwd: "/repo", workDir: "/tmp/run/workspace", briefPath: "/tmp/run/brief.md", harness: "codex", model: "gpt-6-mini", resumeSessionId: "thread-9", providerApproved: true, activeHost: "claude" });
+    expect(pinnedResume.argv.slice(0, 5)).toEqual(["codex", "exec", "resume", "-m", "gpt-6-mini"]);
 
     const grokSpec = buildLaunchSpec({
-      role: web,
+      role: ro,
       task: "Find x",
       cwd: "/repo",
       workDir: "/tmp/empty",
@@ -399,7 +493,6 @@ describe("buildLaunchSpec guardrails & host argv builders", () => {
       activeHost: "claude",
     });
     expect(grokSpec.argv.slice(0, 6)).toEqual(["grok", "--model", "grok-4.6", "--effort", "medium", "--no-subagents"]);
-    expect(grokSpec.argv).toContain("--json-schema");
     expect(grokSpec.argv).toContain("--resume");
     expect(grokSpec.argv[grokSpec.argv.indexOf("--resume") + 1]).toBe("grok-7");
 
@@ -479,6 +572,61 @@ describe("stream parsers, provenance wrapper, web telemetry, batch pool & mutati
     expect(JSON.parse(parsed.answer)).toEqual({ answer: "OK", sources: [] });
   });
 
+  test("parseClaudeStream counts tool calls and reports denials, error results and a missing result", () => {
+    const toolUse = (id: string, name: string) =>
+      JSON.stringify({ type: "assistant", message: { id, usage: { input_tokens: 9 }, content: [{ type: "tool_use", id: `t-${id}`, name, input: {} }] } });
+    // Shape of the real 2026-12-13 run: exit 0, a structured answer, and every web call denied.
+    const denied = [
+      toolUse("m1", "WebSearch"),
+      JSON.stringify({ type: "result", subtype: "success", is_error: false, structured_output: { answer: "BLOCKED" }, permission_denials: [{ tool_name: "WebSearch", tool_use_id: "t-m1", tool_input: {} }, { tool_name: "WebFetch", tool_use_id: "t-m2", tool_input: {} }] }),
+    ].join("\n");
+    expect(parseClaudeStream(denied)).toMatchObject({ toolCalls: { WebSearch: 1 }, error: "permission denied: WebSearch, WebFetch" });
+    const ok = [toolUse("m1", "WebSearch"), toolUse("m2", "WebFetch"), toolUse("m2", "WebFetch"), JSON.stringify({ type: "result", subtype: "success", is_error: false, structured_output: { answer: "OK" }, permission_denials: [] })].join("\n");
+    const parsedOk = parseClaudeStream(ok);
+    expect(parsedOk.toolCalls).toEqual({ WebSearch: 1, WebFetch: 1 });
+    expect(parsedOk.error).toBeUndefined();
+    expect(parseClaudeStream(JSON.stringify({ type: "result", subtype: "error_max_budget_usd", is_error: true, result: "" })).error).toBe("error_max_budget_usd");
+    expect(parseClaudeStream(toolUse("m1", "WebSearch")).error).toBe("no result event");
+    expect(parseClaudeStream("").error).toBe("no result event");
+  });
+
+  test("the CLI fails a web run whose tools were denied or never called, alone and in a batch", () => {
+    const bin = mkdtempSync(join(tmpdir(), "fake-claude-"));
+    const cwd = mkdtempSync(join(tmpdir(), "delegate-cwd-"));
+    const script = join(import.meta.dir, "..", "delegate.ts");
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLAUDECODE: "1" };
+    const fake = (stream: string) => {
+      writeFileSync(join(bin, "claude"), `#!/bin/sh\ncat <<'EOF'\n${stream}\nEOF\nexit 0\n`);
+      chmodSync(join(bin, "claude"), 0o755);
+    };
+    const result = (extra: Record<string, unknown>) =>
+      JSON.stringify({ type: "result", subtype: "success", is_error: false, structured_output: { answer: "x", sources: [{ tier: "B" }] }, permission_denials: [], ...extra });
+    const search = JSON.stringify({ type: "assistant", message: { id: "m1", usage: { input_tokens: 9 }, content: [{ type: "tool_use", id: "t1", name: "WebSearch", input: {} }] } });
+
+    fake(`${search}\n${result({ permission_denials: [{ tool_name: "WebSearch", tool_use_id: "t1", tool_input: {} }] })}`);
+    const denied = Bun.spawnSync(["bun", script, "--role", "web-researcher", "--task", "Lookup Bun API", "--cwd", cwd], { env });
+    expect(denied.exitCode).toBe(1);
+    expect(denied.stderr.toString()).toContain("claude error: permission denied: WebSearch");
+
+    fake(result({}));
+    const idle = Bun.spawnSync(["bun", script, "--role", "web-researcher", "--task", "Lookup Bun API", "--cwd", cwd], { env });
+    expect(idle.exitCode).toBe(1);
+    expect(idle.stderr.toString()).toContain("claude error: no web tool call");
+
+    fake(`${search}\n${result({})}`);
+    const fine = Bun.spawnSync(["bun", script, "--role", "web-researcher", "--task", "Lookup Bun API", "--cwd", cwd], { env });
+    expect(fine.exitCode).toBe(0);
+    expect(fine.stdout.toString()).toContain("webCalls=1");
+
+    fake(`${search}\n${result({ permission_denials: [{ tool_name: "WebSearch", tool_use_id: "t1", tool_input: {} }] })}`);
+    const tasks = join(cwd, "tasks.json");
+    writeFileSync(tasks, JSON.stringify([{ role: "web-researcher", task: "a" }, { role: "web-researcher", task: "b" }]));
+    const batch = Bun.spawnSync(["bun", script, "--batch", tasks, "--json", "--cwd", cwd], { env });
+    expect(batch.exitCode).toBe(1);
+    const rows = JSON.parse(batch.stdout.toString());
+    expect(rows.every((r: { exitCode: number }) => r.exitCode === 1)).toBe(true);
+  });
+
   test("parseAgyStream extracts firstCtx, turns, conversation_id, and final response", () => {
     const stream = [
       JSON.stringify({ event: "step_update", conversation_id: "conv-9", step_update: { usage: { input_tokens: 17827, cache_read_tokens: 0 } } }),
@@ -492,6 +640,47 @@ describe("stream parsers, provenance wrapper, web telemetry, batch pool & mutati
       answer: "Done.",
       sessionId: "conv-9",
     });
+  });
+
+  test("parseAgyStream reports an ERROR result, denied actions and an empty response", () => {
+    // Shape of a real agy 1.5.29 run that hit its quota.
+    const quota = JSON.stringify({ event: "result", result: { conversation_id: "c1", status: "ERROR", response: "", error: "Individual quota reached. Resets in 92h.", finished_reason: "error" } });
+    expect(parseAgyStream(quota)).toMatchObject({ answer: "", error: "Individual quota reached. Resets in 92h." });
+    const denied = JSON.stringify({ event: "result", result: { response: "partial", denied_actions: ["run_command"] } });
+    expect(parseAgyStream(denied).error).toBe("denied actions: run_command");
+    expect(parseAgyStream(JSON.stringify({ event: "result", result: { response: "  " } })).error).toBe("empty response");
+    expect(parseAgyStream(JSON.stringify({ event: "result", result: { response: "Done." } })).error).toBeUndefined();
+    // An ERROR keeps its denial reason; a stream with no usable result is an error, not an answer.
+    const errorDenied = JSON.stringify({ event: "result", result: { status: "ERROR", response: "", denied_actions: ["run_command"] } });
+    expect(parseAgyStream(errorDenied).error).toBe("ERROR; denied actions: run_command");
+    expect(parseAgyStream("").error).toBe("no result event");
+    expect(parseAgyStream(JSON.stringify({ event: "result", result: null })).error).toBe("no result event");
+    expect(parseAgyStream(JSON.stringify({ event: "step_update", step_update: { usage: { input_tokens: 9 } } })).error).toBe("no result event");
+  });
+
+  test("the CLI exits 1 with the reason, and no raw stream, when agy exits 0 without a usable result", () => {
+    const bin = mkdtempSync(join(tmpdir(), "fake-agy-"));
+    const cwd = mkdtempSync(join(tmpdir(), "delegate-cwd-"));
+    const run = (stream: string) => {
+      writeFileSync(join(bin, "agy"), `#!/bin/sh\ncat <<'EOF'\n${stream}\nEOF\nexit 0\n`);
+      chmodSync(join(bin, "agy"), 0o755);
+      return Bun.spawnSync(["bun", join(import.meta.dir, "..", "delegate.ts"), "--role", "doc-reader", "--harness", "agy", "--provider-approved", "--task", "Summarise README", "--cwd", cwd], {
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      });
+    };
+    const cut = run(JSON.stringify({ event: "step_update", step_update: { usage: { input_tokens: 9 } } }));
+    expect(cut.exitCode).toBe(1);
+    expect(cut.stderr.toString()).toContain("agy error: no result event");
+    expect(cut.stdout.toString()).not.toContain("step_update");
+    const denied = run(JSON.stringify({ event: "result", result: { status: "ERROR", response: "", denied_actions: ["run_command"] } }));
+    expect(denied.exitCode).toBe(1);
+    expect(denied.stderr.toString()).toContain("agy error: ERROR; denied actions: run_command");
+    expect(denied.stdout.toString()).not.toContain("denied_actions");
+  });
+
+  test("execChild marks the child as a delegate worker", async () => {
+    const res = await execChild(["sh", "-c", "printf %s \"$PONEGLYPH_DELEGATE\""], tmpdir(), 10);
+    expect(res.stdout).toBe("1");
   });
 
   test("wrapProvenance wraps untrusted-web answers once and leaves trusted-local answers untouched", () => {

@@ -1,3 +1,4 @@
+import { join } from "node:path";
 // One context-ceiling and effort policy for every host (measured 2026-09-09).
 //
 // Measured on this machine (14 days of ~/.claude/projects JSONL): 48.7 % of the assistant
@@ -80,6 +81,9 @@ export function codexDesired(): Record<string, unknown> {
     plan_mode_reasoning_effort: CONTEXT_POLICY.codexPlanEffort,
     model_auto_compact_token_limit: CONTEXT_POLICY.defaultTokens,
     skills: { max_context_tokens: CONTEXT_POLICY.codexSkillTokens },
+    // Memory is shared: native-hook injects the Claude estates (hooks/lib/memory-note.ts). Off is
+    // Codex's default today; pinned so a default flip cannot start a second, diverging store.
+    features: { memories: false },
   };
 }
 
@@ -96,6 +100,9 @@ export function grokDesired(): Record<string, unknown> {
     // Grok lists ~/.claude/agents/prompt-router.md as a user agent, but its memory and answer
     // check come from the Claude hooks (router/agent-hooks.ts), off here: never let Grok launch it.
     subagents: { toggle: { "prompt-router": false } },
+    // Shared memory comes from native-hook (hooks/lib/memory-note.ts). Grok's guide: `[memory_v2]
+    // enabled` wins over `[memory] enabled`, and its /settings toggle writes memory_v2.
+    memory_v2: { enabled: false },
   };
 }
 
@@ -104,13 +111,18 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 // Deep-merges `desired` into `target`; returns whether anything changed. Keys the policy does
-// not name are never touched, so foreign settings (MCP servers, plugins, hooks) survive.
+// not name are never touched, so foreign settings (MCP servers, plugins, hooks) survive. A list
+// gains the items it lacks and keeps its own (a user's other writable roots).
 function mergeInto(target: Record<string, any>, desired: Record<string, unknown>): boolean {
   let changed = false;
   for (const [key, value] of Object.entries(desired)) {
     if (isPlainObject(value)) {
       if (!isPlainObject(target[key])) { target[key] = {}; changed = true; }
       if (mergeInto(target[key], value)) changed = true;
+    } else if (Array.isArray(value)) {
+      const own: unknown[] = Array.isArray(target[key]) ? target[key] : [];
+      const missing = value.filter((item) => !own.includes(item));
+      if (missing.length || !Array.isArray(target[key])) { target[key] = [...own, ...missing]; changed = true; }
     } else if (!Object.is(target[key], value)) {
       target[key] = value;
       changed = true;
@@ -127,17 +139,33 @@ export function tomlPlan(text: string, desired: Record<string, unknown>): { chan
   return mergeInto(config, desired) ? { changed: true, content: stringify(config) } : { changed: false, content: text };
 }
 
-export function codexConfigPlan(text: string): { changed: boolean; content: string } {
-  return tomlPlan(text, codexDesired());
+/** The shared memory folders this machine's Codex must write (`scripts/memory.ts add`); its
+ *  workspace-write sandbox otherwise denies them. Machine paths: the user config only, never the repo's. */
+export function codexMemoryRoots(projectsDir: string, globalDir: string): Record<string, unknown> {
+  return { sandbox_workspace_write: { writable_roots: [projectsDir, globalDir] } };
 }
 
-export function grokConfigPlan(text: string): { changed: boolean; content: string } {
-  return tomlPlan(text, grokDesired());
+export function codexConfigPlan(text: string, machine: Record<string, unknown> = {}): { changed: boolean; content: string } {
+  const config = (text.trim() ? parse(text) : {}) as Record<string, any>;
+  const changed = [codexDesired(), machine].map((desired) => mergeInto(config, desired)).some(Boolean);
+  return changed ? { changed: true, content: stringify(config) } : { changed: false, content: text };
+}
+
+/** Grok discovers deleted skills in the catalog's `.trash` (through the repo and the linked
+ *  ~/.claude) and enables them; `[skills] ignore` hides a folder. Machine paths: user config only. */
+export function grokSkillIgnores(coreRoot: string, home: string): Record<string, unknown> {
+  return { skills: { ignore: [join(coreRoot, ".claude", "skills", ".trash"), join(home, ".claude", "skills", ".trash")] } };
+}
+
+export function grokConfigPlan(text: string, machine: Record<string, unknown> = {}): { changed: boolean; content: string } {
+  const config = (text.trim() ? parse(text) : {}) as Record<string, any>;
+  const changed = [grokDesired(), machine].map((desired) => mergeInto(config, desired)).some(Boolean);
+  return changed ? { changed: true, content: stringify(config) } : { changed: false, content: text };
 }
 
 export function describePolicy(host: "codex" | "grok"): string {
   const pct = percentOfWindow(CONTEXT_POLICY.defaultTokens, CONTEXT_POLICY.grokContextWindow);
   return host === "codex"
     ? `context policy: effort ${CONTEXT_POLICY.effort} · plan ${CONTEXT_POLICY.codexPlanEffort} · compaction ${CONTEXT_POLICY.defaultTokens / 1000}k · skill catalog ${CONTEXT_POLICY.codexSkillTokens} tokens`
-    : `context policy: Claude hooks off · effort ${CONTEXT_POLICY.effort} · compaction ${pct} % (${CONTEXT_POLICY.defaultTokens / 1000}k of ${CONTEXT_POLICY.grokContextWindow / 1000}k)`;
+    : `context policy: Claude hooks off · native memory off · effort ${CONTEXT_POLICY.effort} · compaction ${pct} % (${CONTEXT_POLICY.defaultTokens / 1000}k of ${CONTEXT_POLICY.grokContextWindow / 1000}k)`;
 }

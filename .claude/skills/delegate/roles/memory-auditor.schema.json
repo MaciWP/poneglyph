@@ -1,0 +1,24 @@
+{
+  "type": "object",
+  "required": ["notes"],
+  "additionalProperties": false,
+  "properties": {
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["file", "action", "hook", "facts", "why"],
+        "additionalProperties": false,
+        "properties": {
+          "file": { "type": "string" },
+          "action": { "type": "string", "enum": ["keep", "shorten", "merge", "archive"] },
+          "merge_into": { "type": "string" },
+          "hook": { "type": "string", "maxLength": 140 },
+          "facts": { "type": "array", "items": { "type": "string" } },
+          "stale": { "type": "array", "items": { "type": "string" } },
+          "why": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -17,9 +17,11 @@ otherwise execute the same phases inline. Native tools and permissions remain
 authoritative. A skill cannot provide a missing tool or authorize an agent launch.
 If a named skill is absent from the host catalog, inspect enabled installed
 plugins for its SKILL.md. Verify its path and enabled state before reading it.
+The names-only rule is Claude's. Grok and Antigravity also list descriptions.
+FreeHand lists short descriptions. Pick skills directly there, without a router note.
 
-Commands share their source. Claude, Grok and FreeHand use `/name`; Codex uses `$name`;
-Antigravity has none: read the command file under the resource root.
+Commands share their source. Claude, Grok, FreeHand and Antigravity use `/name`; Codex
+uses `$name`.
 Treat `$ARGUMENTS` as the supplied arguments when the host does not expand it.
 
 Before completing code changes in a Git worktree, run the project's checks and

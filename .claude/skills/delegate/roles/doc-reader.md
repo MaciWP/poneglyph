@@ -18,8 +18,8 @@ maxBudgetUsd: 0.25
 timeoutSec: 120
 transport: headless
 hostOverrides:
-  agy: "gemini-4-carbon-medium:medium"
-  codex: "baseline:low"
+  agy: "gemini-4-hydrogen:low"
+  codex: "gpt-6-luna:low"
   grok: "grok-4.6:low"
   freehand: "default:low"
 ---

@@ -91,6 +91,6 @@ describe("cross-host handoff skill installation (disposable homes)", () => {
     const { AGY, FREEHAND, hostLinks } = await import(adapterPath);
     const home = mkdtempSync(join(tmpdir(), "handoff-agents-"));
     expect(hostLinks(AGY, REPO, home).some((l: { dest: string }) => l.dest === join(home, ".gemini", "config", "skills", "handoff"))).toBe(true);
-    expect(hostLinks(FREEHAND, REPO, home).some((l: { dest: string }) => l.dest === join(home, ".freehand", "skills", "handoff"))).toBe(true);
+    expect(hostLinks(FREEHAND, REPO, home).some((l: { dest: string }) => l.dest === join(home, ".freehand", "skills", "handoff", "SKILL.md"))).toBe(true); // FreeHand installs a generated card
   });
 });

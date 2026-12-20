@@ -7,6 +7,8 @@ import { buildLaunchSpec, resolveRoleProfile } from "../lib/delegate-roles";
 import { frontmatter } from "../lib/skill-metadata";
 
 const REPO = join(import.meta.dir, "..", "..", "..");
+// Secondary hosts where a real run searched and fetched with zero denials (harness-adapters.md §Model tiers).
+const VERIFIED_WEB_HOSTS = ["codex"];
 
 function resolveRolePath(): string {
   const canonical = join(REPO, ".claude", "skills", "delegate", "roles", "web-researcher.md");
@@ -70,12 +72,15 @@ describe("web-researcher role profile (Plan 047)", () => {
     expect(tools.some((t) => t.startsWith("mcp__"))).toBe(false);
   });
 
-  it("declares hostOverrides for every secondary harness", () => {
+  it("declares a cheap hostOverride only for secondary hosts a real web run verified", () => {
     const overrides = fields.hostOverrides as Record<string, unknown>;
     expect(overrides && typeof overrides === "object").toBe(true);
-    for (const host of ["agy", "codex", "grok", "freehand"]) {
+    expect(Object.keys(overrides).sort()).toEqual(VERIFIED_WEB_HOSTS);
+    for (const host of VERIFIED_WEB_HOSTS) {
       expect(typeof overrides[host]).toBe("string");
       expect((overrides[host] as string).trim().length).toBeGreaterThan(0);
+      // A `baseline` alias would run the host's configured (top) model.
+      expect(overrides[host] as string).not.toMatch(/^(baseline|default)\b/);
       expect(EXPENSIVE_MODEL_RE.test(overrides[host] as string)).toBe(false);
     }
   });

@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from "claude-code";
 import {
   addSample,
+  aiBase,
   asWork,
   bar,
   cacheLeft,
@@ -10,6 +11,7 @@ import {
   framed,
   fullAt,
   imageNumbers,
+  lastSpeed,
   layout,
   PROPOSE_AT,
   shouldPropose,
@@ -28,6 +30,9 @@ const TICK_MS = 1000;
 const THUMB = { columns: 48, rows: 12 };
 // As workboard.mjs: a stuck Agentic OS never holds the draft poll for longer.
 const POST_MS = 8000;
+// Agentic OS reads the engine's counters 250 ms after the answer ends; the HUD asks after that.
+const SPEED_WAIT_MS = 1000;
+const SPEED_MS = 2000;
 // An [Image #N] whose file never shows up is given up on after this many polls of one draft.
 const MAX_MISSES = 5;
 
@@ -45,6 +50,10 @@ let contextFixed: Fixed | undefined;
 let lastContext: Ctx = {};
 let limits: Limit[] = [];
 let costUsd: number | undefined;
+let tokensPerSecond: number | undefined;
+// Agentic OS's relay to its local engine; there Claude Code prices a model that costs nothing,
+// so the bar drops the cost.
+let ai: string | undefined;
 let samples: Sample[] = [];
 // The work in hand, read each tick: the workboard mod's summary and the agents running now.
 let work: Work | undefined;
@@ -120,7 +129,27 @@ async function snapshot($: EngineInterface) {
   const now = await $.clock.now();
   const left = cacheLeft(now, lastAnswerAt, await ttlMs($));
   const five = limits.find((l) => l.kind === FIVE_HOUR);
-  return { now, left, snap: { model, effort, context, contextWindow, contextFixed, limits, costUsd, cacheLeftMs: left, fullAt: fullAt(samples, five, now), work, agents } };
+  return { now, left, snap: { model, effort, context, contextWindow, contextFixed, limits, costUsd: ai ? undefined : costUsd, tokensPerSecond, cacheLeftMs: left, fullAt: fullAt(samples, five, now), work, agents } };
+}
+
+// The local engine's speed after an answer, from Agentic OS. A refusal or no answer in time
+// leaves no figure rather than an old one.
+// Two answers close together start two reads; only the latest one may set the figure.
+let speedRead = 0;
+async function readSpeed($: EngineInterface) {
+  if (!ai) return;
+  const mine = ++speedRead;
+  let speed: number | undefined;
+  try {
+    const response = await Promise.race([
+      $.http.fetch(ai, { headers: { origin: new URL(ai).origin } }),
+      $.clock.sleep(SPEED_MS).then(() => null),
+    ]);
+    speed = response?.ok ? lastSpeed(JSON.parse(response.text)) : undefined;
+  } catch {
+    speed = undefined;
+  }
+  if (mine === speedRead) tokensPerSecond = speed;
 }
 
 // The plan and the quality signals are the workboard mod's, asked in process; without that mod
@@ -282,6 +311,7 @@ async function activate($: EngineInterface, terminal: boolean) {
     rasters.clear();
     model = await $.session.model();
     aos = await findAos($);
+    [ai, tokensPerSecond] = [aiBase(await $.env.get("ANTHROPIC_BASE_URL")), undefined];
     [compactWindow, contextFixed, lastContext] = [undefined, undefined, {}];
     measure(await readUsage($));
   }
@@ -339,6 +369,13 @@ export const register: Register = (on) => {
     lastAnswerAt = await $.clock.now();
     await refreshWindow($);
     await tick($);
+    // Not awaited: the figure lands a moment later, the turn does not wait for it.
+    if (ai)
+      void $.clock
+        .sleep(SPEED_WAIT_MS)
+        .then(() => readSpeed($))
+        .then(() => tick($))
+        .catch(() => {});
     return r;
   });
 

@@ -310,6 +310,49 @@ test("inside Agentic OS the draft's images go there as bytes and the band keeps 
   expect(await above.find({ type: "Raster" })).toBeDefined();
 });
 
+test("on Agentic OS's local model it reads the last answer's speed a moment after each answer", async ($, on) => {
+  const asked: string[] = [];
+  let text = JSON.stringify({ state: "ready", speed: { last: { genTps: 224.6 }, session: null } });
+  on("http.fetch", (_, e) => {
+    asked.push(e.url);
+    return { value: { status: 200, ok: true, headers: {}, text } };
+  });
+  const w = world(on, { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:4317/api/machines/win/ai" } });
+  await $.session.start(start);
+  await $.session.measure({ context: { window: 200_000, percent: 26 }, rateLimits: limits, changed: ["rateLimits", "context"] });
+  expect(asked).toEqual([]);
+  await $.turn.complete(answer);
+  await w.clock.advance(1000);
+  await w.clock.settle();
+  expect(asked).toEqual(["http://127.0.0.1:4317/api/machines/win/ai"]);
+  const above = await $.ui.mount(band);
+  expect(await above.find({ text: /225 tok\/s/ })).toBeDefined();
+  // Claude Code's estimate for a model that costs nothing is not shown.
+  expect(await above.find({ text: /gasto|\$0,50/ })).toBeUndefined();
+  // An answer the relay cannot measure leaves no figure, not the old one.
+  text = "not json";
+  await $.turn.complete(answer);
+  await w.clock.advance(1000);
+  await w.clock.settle();
+  await above.redraw();
+  expect(await above.find({ text: /tok\/s/ })).toBeUndefined();
+});
+
+test("a cloud base URL is never asked for a speed", async ($, on) => {
+  let calls = 0;
+  on("http.fetch", () => {
+    calls++;
+    return { value: { status: 200, ok: true, headers: {}, text: "{}" } };
+  });
+  const w = world(on, { env: { ANTHROPIC_BASE_URL: "https://api.anthropic.com" } });
+  await $.session.start(start);
+  await $.turn.complete(answer);
+  await w.clock.advance(1000);
+  await w.clock.settle();
+  expect(calls).toBe(0);
+  expect(await (await $.ui.mount(band)).find({ text: /gasto \$0,50/ })).toBeDefined();
+});
+
 test("an AOS_URL that is not a loopback origin sends nothing", async ($, on) => {
   let calls = 0;
   on("http.fetch", () => {

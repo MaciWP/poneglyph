@@ -38,6 +38,8 @@ export type Snapshot = {
   contextFixed?: Fixed;
   limits: Limit[];
   costUsd?: number;
+  // On Agentic OS's local model: how fast its last answer was written, in tokens per second.
+  tokensPerSecond?: number;
   cacheLeftMs?: number;
   fullAt?: number;
   work?: Work;
@@ -58,7 +60,7 @@ export type Work = {
 // `pips` (done over total) and a signal a `mark` before its `value`; `strong` is a failure,
 // which keeps its words when the other signals shrink to their marks.
 export type Segment = {
-  id: "model" | "context" | "plan" | "ci" | "coverage" | "tests" | "github" | "agents" | "five" | "week" | "cache" | "cost";
+  id: "model" | "context" | "plan" | "ci" | "coverage" | "tests" | "github" | "agents" | "five" | "week" | "cache" | "speed" | "cost";
   label: string;
   short: string;
   value: string;
@@ -143,6 +145,8 @@ export function addSample(samples: Sample[], sample: Sample): Sample[] {
   return [...samples.filter((s) => sample.at - s.at <= HOUR), sample];
 }
 
+/** Whole tok/s; below 1 one decimal, so a slow answer never reads as 0. */
+export const speedText = (n: number) => (n < 1 ? n.toFixed(1).replace(".", ",") : `${Math.round(n)}`);
 const tokens = (n: number) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`).replace(".", ",");
 const usd = (n: number) => (n < 0.01 ? "<$0,01" : `$${n.toFixed(2).replace(".", ",")}`);
 
@@ -243,8 +247,30 @@ export function bar(s: Snapshot, now: number): Segment[] {
       tone: cold ? "error" : soon ? "warning" : "planMode",
     });
   }
+  if (s.tokensPerSecond !== undefined)
+    segs.push({ id: "speed", label: "VELOCIDAD", short: "", value: `${speedText(s.tokensPerSecond)} tok/s` });
   if (s.costUsd) segs.push({ id: "cost", label: "GASTO", short: "", value: usd(s.costUsd), dim: true });
   return segs;
+}
+
+// Agentic OS points a local-model terminal's ANTHROPIC_BASE_URL at its relay to the engine:
+// /api/ai, or /api/machines/<id>/ai on a hub. Only that, on loopback, is read.
+export function aiBase(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url);
+    const loopback = ["127.0.0.1", "localhost", "agentic-os.localhost", "[::1]"].includes(u.hostname);
+    if (u.protocol !== "http:" || !loopback || u.username || u.password || u.search || u.hash) return undefined;
+    return /^\/api\/(machines\/[\w-]+\/)?ai$/.test(u.pathname) ? `${u.origin}${u.pathname}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// The last answer's writing speed in what that relay answers; undefined when it has none.
+export function lastSpeed(json: unknown): number | undefined {
+  const tps = (json as { speed?: { last?: { genTps?: unknown } | null } } | null)?.speed?.last?.genTps;
+  return typeof tps === "number" && Number.isFinite(tps) && tps > 0 ? tps : undefined;
 }
 
 // Gauge widths per level: full shows all three; mid keeps only the context's traffic light.
@@ -344,7 +370,7 @@ export function layout(segs: Segment[], columns: number): Run[] {
 
 const WORK = new Set<Segment["id"]>(["plan", "ci", "coverage", "tests", "github", "agents"]);
 const SECTIONS: [string, (id: Segment["id"]) => boolean][] = [
-  ["SESIÓN", (id) => id === "model" || id === "cache" || id === "cost"],
+  ["SESIÓN", (id) => id === "model" || id === "cache" || id === "speed" || id === "cost"],
   ["TRABAJO", (id) => WORK.has(id)],
   ["CONTEXTO", (id) => id === "context"],
   ["LÍMITES", (id) => id === "five" || id === "week"],
@@ -390,6 +416,8 @@ function cell(s: Segment, d: number): { runs: Run[]; isBare?: boolean } {
       return { runs: d === 4 ? [] : [label(d === 1 && s.tone !== "error" ? "caché caduca en " : "caché "), value] };
     case "cost":
       return { runs: d === 4 ? [] : [label(d === 1 ? "gasto " : ""), value] };
+    case "speed":
+      return { runs: d === 4 ? [] : [label(d === 1 ? "responde a " : ""), value] };
     case "context":
       return {
         runs: [

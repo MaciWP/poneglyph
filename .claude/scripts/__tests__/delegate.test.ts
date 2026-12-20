@@ -594,7 +594,8 @@ describe("stream parsers, provenance wrapper, web telemetry, batch pool & mutati
     expect(parseClaudeStream("").error).toBe("no result event");
   });
 
-  test("the CLI fails a web run whose tools were denied or never called, alone and in a batch", () => {
+  // The fake CLIs are POSIX shell scripts on a `:`-separated PATH; Windows runs neither.
+  test.skipIf(process.platform === "win32")("the CLI fails a web run whose tools were denied or never called, alone and in a batch", () => {
     const bin = mkdtempSync(join(tmpdir(), "fake-claude-"));
     const cwd = mkdtempSync(join(tmpdir(), "delegate-cwd-"));
     const script = join(import.meta.dir, "..", "delegate.ts");
@@ -662,7 +663,7 @@ describe("stream parsers, provenance wrapper, web telemetry, batch pool & mutati
     expect(parseAgyStream(JSON.stringify({ event: "step_update", step_update: { usage: { input_tokens: 9 } } })).error).toBe("no result event");
   });
 
-  test("the CLI exits 1 with the reason, and no raw stream, when agy exits 0 without a usable result", () => {
+  test.skipIf(process.platform === "win32")("the CLI exits 1 with the reason, and no raw stream, when agy exits 0 without a usable result", () => {
     const bin = mkdtempSync(join(tmpdir(), "fake-agy-"));
     const cwd = mkdtempSync(join(tmpdir(), "delegate-cwd-"));
     const run = (stream: string) => {

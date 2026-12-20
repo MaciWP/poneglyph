@@ -10,6 +10,9 @@ import { handleNativeHook } from "../native-hook";
 const git = (cwd: string, ...args: string[]) =>
   spawnSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" });
 
+// Git names a folder by its long path; Windows' tmpdir() can be the 8.3 short one (RUNNER~1).
+const gitTop = (cwd: string) => git(cwd, "rev-parse", "--show-toplevel").stdout.trim();
+
 function estate(dir: string, line: string): void {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "MEMORY.md"), `${line}\n`);
@@ -31,7 +34,7 @@ describe("repoMemoryDir", () => {
     const tree = join(realpathSync(tmpdir()), `mem-tree-${process.pid}-${Date.now()}`);
     git(repo, "worktree", "add", "-q", tree);
     const config = mkdtempSync(join(tmpdir(), "mem-config-"));
-    expect(repoMemoryDir(tree, config)).toBe(join(config, "projects", slugOf(repo), "memory"));
+    expect(repoMemoryDir(tree, config)).toBe(join(config, "projects", slugOf(gitTop(repo)), "memory"));
     expect(repoMemoryDir(repo, config)).toBe(repoMemoryDir(tree, config));
   });
 
@@ -141,6 +144,7 @@ describe("native hosts get the repository index on their first turn", () => {
   it("Antigravity: the first PreInvocation of a conversation", async () => {
     const { cwd, session } = setup();
     git(cwd, "init", "-q"); // agy's turn also runs the modified-file secret scan, which needs git
+    estate(join(process.env.CLAUDE_CONFIG_DIR!, "projects", slugOf(gitTop(cwd)), "memory"), "- [A](a.md) — host hook");
     const first = await handleNativeHook("agy", "PreInvocation", { conversationId: session, cwd, lastUserInput: "hola" });
     expect(first?.injectSteps?.[0]?.systemMessage.systemMessage).toContain("host hook");
     const next = await handleNativeHook("agy", "PreInvocation", { conversationId: session, cwd, lastUserInput: "otra cosa" });

@@ -65,7 +65,7 @@ describe("host plans", () => {
     const original = '[skills]\nignore = ["/home/u/wip"]\ndisabled = ["old"]\n';
     const plan = grokConfigPlan(original, machine);
     const out = parse(plan.content) as any;
-    expect(out.skills.ignore).toEqual(["/home/u/wip", "/repo/.claude/skills/.trash", "/home/u/.claude/skills/.trash"]);
+    expect(out.skills.ignore).toEqual(["/home/u/wip", join("/repo", ".claude", "skills", ".trash"), join("/home/u", ".claude", "skills", ".trash")]);
     expect(out.skills.disabled).toEqual(["old"]);
     expect(grokConfigPlan(plan.content, machine)).toEqual({ changed: false, content: plan.content });
   });

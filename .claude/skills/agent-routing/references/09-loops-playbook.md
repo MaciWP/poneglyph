@@ -23,7 +23,7 @@ Sources: `code.claude.com/docs/en/goal`, `…/scheduled-tasks`. The "evaluator j
 **The stop oracle reads only the transcript. So an autonomous loop is only as trustworthy as the evidence it surfaces.** Two consequences:
 
 1. **Use an EXTERNAL, OBJECTIVE oracle, never let the model judge its own work.** This is the video's own "jewel" (maker ≠ auditor, Addy Osmani) and our Commandment IV. Phrase goal conditions against machine-checkable facts and **run the check, printing its output into the conversation** so the evaluator can see it:
-   - ✅ `/goal US3 is built and `bun test ./.claude/hooks/` is green and lint is clean and critic verdict is APPROVED — print each command's output before judging`
+   - ✅ `/goal US3 is built and `bun test ./.claude/hooks/` is green and lint is clean and the review verdict is APPROVE — print each command's output before judging`
    - ❌ `/goal keep improving the report until it's perfect` ← model self-judging; unbounded; the exact bias the video warns against.
 2. **Bound it.** Add an explicit exit clause (`or stop after N turns`) to every `/goal`; rely on `/loop`'s 7-day expiry plus an iteration/budget cap. Log token spend (cost discipline).
 
@@ -38,12 +38,12 @@ Sources: `code.claude.com/docs/en/goal`, `…/scheduled-tasks`. The "evaluator j
 
 ## Doctrine-compatible recipes (ranked value/risk)
 
-### ✅ R1: Goal-loop over an ALREADY-GATED build→critic (high value, low risk)
+### ✅ R1: Goal-loop over an ALREADY-GATED build→review (high value, low risk)
 The human approved spec/tasks at hard gates 1→2 and 2→3 *before* the loop; the loop only grinds an approved HU to a green, machine-checkable bar.
 ```
 /goal Advance the active /flow-lifecycle plan: for each pending HU in state.json, run build then
-critic; stop when all HUs are closed AND `bun test ./.claude/hooks/` is green AND critic
-verdict is APPROVED. Print test output and the verdict each turn. Stop after 15 turns.
+review; stop when all HUs are closed AND `bun test ./.claude/hooks/` is green AND the review
+verdict is APPROVE. Print test output and the verdict each turn. Stop after 15 turns.
 Never cross an un-approved hard gate: if one is pending, stop and report.
 ```
 
@@ -77,7 +77,7 @@ Poll a CI run or remote queue and resume when state flips. Use the `Monitor` too
 - **`/goal` is not per-subagent** (that would be `SubagentStop`); you cannot put `/goal`/`/loop` inside a subagent, they are interactive-session commands.
 - **This reinforces inline-first.** A goal-loop is most reliable when the maker runs inline (the Lead surfaces tests/outputs/verdict to the transcript). With write fan-out, the oracle only sees summaries (summary degradation).
 - **Rule**: inside a loop, use agents only for read-only fan-out; the Lead must **re-verify inline** anything the stop condition depends on (run the test itself, print the output), never trust an agent's "I did it".
-- **Stronger judge**: don't try to make the evaluator smarter (its model is the global small-fast slot, no per-goal effort control). Put the strong judgment in a `flow` (review phase) step (top tier, inline) and let the evaluator only check "is critic's verdict APPROVED?", a cheap read over evidence already in the transcript.
+- **Stronger judge**: don't try to make the evaluator smarter (its model is the global small-fast slot, no per-goal effort control). Put the strong judgment in a `flow` (review phase) step (top tier, inline) and let the evaluator only check "is the review verdict APPROVE?", a cheap read over evidence already in the transcript.
 
 ## Effort selection for loops
 
@@ -87,7 +87,7 @@ Effort changes mid-session through Log Pose: it sets the level per prompt, and t
 
 ## Guardrails (non-negotiable for any adopted loop)
 - **Hard gates are never crossed unattended.** A loop runs *after* a gate, or only on read-only work, or stops and reports when a gate is pending.
-- **Objective stop**: tests + lint + critic, OR explicit max-iterations/budget. Print the evidence into the transcript.
+- **Objective stop**: tests + lint + review verdict, OR explicit max-iterations/budget. Print the evidence into the transcript.
 - **Kill switch**: `/goal clear`, `Esc`, `CronDelete`, or `CLAUDE_CODE_DISABLE_CRON=1`.
 - **Cost**: log token spend per loop run; lean on the 7-day expiry.
 

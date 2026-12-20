@@ -18,4 +18,5 @@ test("a partial tool invocation is not a completed live session", () => {
   expect(transcriptHealth(partial, true).ok).toBe(false);
   expect(transcriptHealth("plain prose", true).ok).toBe(false);
   expect(transcriptHealth(partial + '\n{"type":"result","subtype":"success","is_error":false}\n', true).ok).toBe(true);
+  expect(transcriptHealth(partial + '\n{"type":"result","subtype":"success","is_error":false}\n{"type":"system","subtype":"ui_invalidate"}\n', true).ok).toBe(true);
 });

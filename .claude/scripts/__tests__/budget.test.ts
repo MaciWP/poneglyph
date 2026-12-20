@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PLUGIN_SURFACE_LABEL, activationSurface, compare, loadSnapshot, measure, ratchetedSnapshotTotal, slack, tighten, total } from "../lib/budget";
+import { GLOBAL_MEMORY_LABEL, PLUGIN_SURFACE_LABEL, activationSurface, compare, loadSnapshot, measure, ratchetedSnapshotTotal, slack, tighten, total } from "../lib/budget";
 
 const REPO = join(import.meta.dir, "..", "..", "..");
 const SNAPSHOT_DIR = join(import.meta.dir, "..", "lib");
@@ -67,6 +67,18 @@ describe("measure", () => {
     const root = mkdtempSync(join(tmpdir(), "budget-"));
     mkdirSync(join(root, ".claude"), { recursive: true });
     expect(measure(root, home).informative?.[PLUGIN_SURFACE_LABEL]).toBe("desc\n".length + "wtu\n".length);
+  });
+
+  it("measures the global memory index outside the ratchet: CLAUDE.md imports it, the repository does not hold it", () => {
+    const home = mkdtempSync(join(tmpdir(), "budget-home-"));
+    const root = mkdtempSync(join(tmpdir(), "budget-"));
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    expect(measure(root, home).informative?.[GLOBAL_MEMORY_LABEL]).toBe(0);
+    mkdirSync(join(home, ".claude", "memory-global"), { recursive: true });
+    writeFileSync(join(home, ".claude", "memory-global", "MEMORY.md"), "- [a](a.md) — é\n");
+    const m = measure(root, home);
+    expect(m.informative?.[GLOBAL_MEMORY_LABEL]).toBe(Buffer.byteLength("- [a](a.md) — é\n"));
+    expect(m.alwaysLoaded[GLOBAL_MEMORY_LABEL]).toBeUndefined();
   });
 
   it("counts CRLF and LF checkouts as the same source size", () => {

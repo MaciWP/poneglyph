@@ -1,14 +1,18 @@
 ---
 name: aos-messages
-description: |
-  Responde y envía mensajes entre agentes de Agentic OS con `aos`: contesta un "[Agentic OS message …]" que llega como turno, escribe a otra sesión, consulta los pendientes y reserva ficheros antes de editar un árbol compartido. Úsala cuando llegue un mensaje de otro agente o del lead, o cuando pidan "contesta al lead", "mándale esto a la otra sesión", "¿me ha llegado algo?", "acusa recibo" o "reserva estos ficheros". También consulta a otro modelo (Codex, Grok, agy o un Claude limpio) abriendo su sesión en tu Mesa y hablándole por mensajes: "consulta a Codex", "pregúntale a Grok qué opina", "dame una segunda opinión", "que otro modelo refute el plan". No es para delegar una implementación (agent-routing) ni para investigar un tema (deep-research).
+description: >-
+  Úsala cuando llegue un mensaje de otro agente o del lead ("[Agentic OS message …]"). `aos`
+  envía y responde, lista pendientes, reserva ficheros y consulta a Codex, Grok, agy o un
+  Claude limpio. "contesta al lead", "mándale esto a la otra sesión", "¿me ha llegado
+  algo?", "acusa recibo", "reserva estos ficheros", "consulta a Codex", "pregúntale a Grok
+  qué opina", "dame una segunda opinión", "que otro modelo refute el plan". Delegar código
+  (agent-routing) e investigar (deep-research) quedan fuera.
 disable-model-invocation: false
 ---
 
 # aos-messages: talk to other agents through Agentic OS
 
-Agentic OS (AOS) carries messages between the agent sessions it runs. The server stores each
-message and delivers it in order, and never types into an open dialog. A Claude session takes
+Agentic OS stores and delivers messages in order, never into an open dialog. A Claude session takes
 its messages through the Poneglyph `courier` mod, Codex through its own queue, and Grok
 through a paste held while a dialog is open. This skill covers the agent's side: read, reply,
 send, check, reserve.

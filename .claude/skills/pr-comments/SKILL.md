@@ -12,9 +12,8 @@ disable-model-invocation: false
 
 # PR Conventional Comments
 
-> Generate structured, actionable PR review comments using the Conventional
-> Comments format, in Spanish. Repo-agnostic; a team's own conventions (single
-> review, who signs, approval rules) come from that team's plugin, not from here.
+> Conventional Comments in Spanish, repo-agnostic; a team's own conventions (single
+> review, who signs, approval rules) come from that team's plugin.
 
 ## Definition of Done
 
@@ -22,7 +21,7 @@ disable-model-invocation: false
 - Return source-backed, actionable comments in Conventional Comments format, with each issue paired with a suggestion, after the `natural-writing` pass.
 - Show them in chat and, when the target is a GitHub PR, write them as one pending review (§Delivery). Submit the review only when explicitly authorized.
 - Evidence: the pending review id with state `PENDING`, or the reason it was not written.
-- Stop after the requested delivery. Zero comments or zero praise is valid when nothing grounded merits them.
+- Stop after the requested delivery.
 
 ## Quality Bar
 
@@ -145,7 +144,9 @@ text and skip steps 4-7.
    `pullRequestReviewId` is what ties the reply to the pending review: never omit it, and check
    that the returned `comment.state` is `PENDING`.
 
-No `gh` auth, no PR (local branch) or a failed POST → steps 1-3 only; quote the error and
+No PR on the branch while you target one: offer the repo's recent open PRs (to review) or
+your own (to answer) via the question tool; confirm the chosen head and re-anchor.
+No `gh` auth, no PR or a failed POST → steps 1-3 only; quote the error and
 say why the draft was not written. Submitting (`event` = `APPROVE` / `COMMENT` /
 `REQUEST_CHANGES`, or `POST .../reviews/{id}/events`) needs an explicit request this turn.
 

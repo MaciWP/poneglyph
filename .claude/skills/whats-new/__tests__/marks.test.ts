@@ -26,7 +26,7 @@ describe("upstream marks: one record, read by whats-new", () => {
   it("has a filled row for every supported host", () => {
     const rows = markRows();
     const sources = rows.map((r) => r[0].replace(/`/g, ""));
-    for (const host of ["claude-code", "codex", "grok"]) expect(sources).toContain(host);
+    for (const host of ["claude-code", "codex", "grok", "antigravity", "freehand"]) expect(sources).toContain(host);
     for (const [, location, mark] of rows) {
       expect(location.length).toBeGreaterThan(0);
       expect(mark.length).toBeGreaterThan(0);

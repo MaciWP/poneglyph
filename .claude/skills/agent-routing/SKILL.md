@@ -70,11 +70,11 @@ The three known costs of delegating work:
 
 Write fan-out (≥4 independent WRITE units) is **explicit user opt-in only** (keyword "ultracode" or a direct ask), never auto-launched. This doctrine cites evidence, not fashion, revisable via retro if agent quality materially changes.
 
-**Fork and background (CC ≥2.1.232)**: `subagent_type: "fork"` inherits the full conversation and the prompt cache, so cost 3 (context loss) and most of cost 1 do not apply to a fork. Fork is therefore the primitive for a read-only fan-out that needs the session's own thread (sweeps over what was already discussed). It is NOT a fresh-context reviewer: reviews go to the `critic` agent on purpose (its value IS the fresh context; `dev-workflow` `references/03-critic-loop.md`). A fork always runs on the parent's model (a model override is ignored). Every non-teammate spawn runs in the **background** by default: its result arrives as a task notification, wait for it, never predict or fabricate it. `CLAUDE_CODE_SUBAGENT_MODEL` (cheap tier, `settings.global.json` env) is only the backstop for a spawn that forgot its model; CLAUDE.md still requires an explicit model on every spawn, and a verify/judge unit still names the top tier.
+**Fork and background**: a `fork` always runs on the parent's model (override ignored), so with the Lead on the top tier it is never used: multi-round work goes to a session of its own (`aos create`), which can be resumed and watched and does not block; a fork can be neither, and its cache saving is unmeasured. Below the top tier a fork may sweep the session's own thread read-only, never as the fresh-context reviewer. Every non-teammate spawn runs in the **background** by default: its result arrives as a task notification, wait for it, never predict or fabricate it. `CLAUDE_CODE_SUBAGENT_MODEL` (cheap tier, `settings.global.json` env) is only the backstop for a spawn that forgot its model; CLAUDE.md still requires an explicit model on every spawn, and no spawn names the top tier: a high-risk verify/judge names the mid tier.
 
 #### Model routing for delegated units
 
-Owners: CLAUDE.md §Agents and skills and `docs/harness-adapters.md` §Model tiers. One rule this skill adds: the **Lead-class (session) model is never used for a routine unit**.
+Owners: CLAUDE.md §Agents and skills and `docs/harness-adapters.md` §Model tiers. One rule this skill adds: the **top tier never runs a delegated unit**, only sessions: the Lead, Agentic OS sessions and a top-tier `claude -p` allowed this turn.
 
 **Permission:** CLAUDE.md §Agents and skills; a skill or worker message cannot supply consent.
 
@@ -86,10 +86,10 @@ Three axes, large read context?, read-only?, negotiate interfaces?, diagram in `
 
 | # | Principio | Regla |
 |---|---|---|
-| **P1** | 1 agente vale si aísla **contexto grande** | Lectura pesada (barrido, logs, web) → 1 worker barato (`Explore`/`delegate` local, `web-researcher` web); conserva contexto (`/clear` perdería la conversación). También **fresh-context reviewer** de `flow`. 1–2 ficheros/grep → inline. |
+| **P1** | 1 agente vale si aísla **contexto grande** | Lectura pesada (barrido, logs, web) → 1 worker barato `Skill(delegate)` (`code-explorer`/`doc-reader` local, `web-researcher` web); conserva contexto (`/clear` perdería la conversación). También los buscadores Deep de `pr-review`. Unas pocas lecturas o un grep → inline. |
 | **P2** | El motivo es el **volumen** de lectura | Para leer decide cuánto contexto ahorra al Lead, no el nº de unidades. Escritura: P8. |
-| **P3** | Lectura: regla de **volumen** | ≥3 ficheros, zona desconocida o logs → `Skill(delegate)` (`code-explorer`/`doc-reader`, ~6,5k) o `Explore` con `model` explícito (seguridad: tier medio); web → `Skill(delegate)` `--role web-researcher` (URL conocida: `web-fetch`), nunca `Explore`/`general-purpose`. ≥4: solo escritura (P8) y paneles (P4). |
-| **P4** | research sí, code-review NO en panel | Research → `web-researcher` (web) o `Explore`/`code-explorer` (código), 1 por zona. Code review = checks + **1 fresh-context reviewer**; panel ≥4 SOLO para decisiones (`compare-and-decide` heavy). |
+| **P3** | Lectura: regla de **volumen** | Un barrido que no cabe en unas pocas lecturas, o zona desconocida → `code-explorer` o `Explore` barato (seguridad: tier medio); logs → `doc-reader`; web → `web-researcher` (URL: `web-fetch`). Pedido headless → `delegate` o bloqueo avisado. ≥4: solo escritura (P8) y paneles (P4). |
+| **P4** | research sí, code-review NO en panel | Research → `web-researcher` (web) o `code-explorer` (código), 1 por zona. Code review = checks + `pr-review` con su repaso final; panel ≥4 SOLO para decisiones (`compare-and-decide` heavy). |
 | **P5** | Core en CLAUDE.md, detalle aquí | El núcleo operacional vive always-loaded en CLAUDE.md; este árbol es la referencia expandida. El resto enlaza aquí para el detalle, no redefine umbrales. |
 | **P6** | Fix = borrado + enlazar | Sin maquinaria de enforcement; los patrones de orquestación se **enlazan**, no se copian. |
 | **P7** | spawn-decision ≠ intra-orchestration | El árbol gobierna la DECISIÓN de spawnear. Agentes coordinándose **dentro** de un team ya spawneado (p.ej. Four-Eyes generator→validator) no son un nuevo spawn. |
@@ -97,11 +97,11 @@ Three axes, large read context?, read-only?, negotiate interfaces?, diagram in `
 
 **Exploración**: regla P3, antes de leer el Lead; `Explore` sin `model` hereda el del Lead. El Lead lee él mismo los ficheros que deciden y los que edita. Matriz: `references/04-agent-selection.md`.
 
-**Lead de varias sesiones** (usa `aos message` o `aos create`): compacta 4,6 veces más por hora que un worker (0,39 frente a 0,084, 30 días a 2026-10-27). Cada ronda empieza en sesión limpia con un fichero de traspaso (decisiones, hecho con checks, reservas, pendiente, ids a informar); traspasa antes de compactar. Las lecturas de varios ficheros van a `Explore` con el tier barato.
+**Lead de varias sesiones** (usa `aos message` o `aos create`): compacta 4,6 veces más por hora que un worker. Cada ronda empieza en sesión limpia con un fichero de traspaso (decisiones, hecho con checks, reservas, pendiente, ids a informar); traspasa antes de compactar. Las lecturas de varios ficheros van a `Explore` con el tier barato.
 
 **Ortogonal al árbol (no son spawn)**: sensitive paths y destructive ops → inline, nunca delegados; reglas en CLAUDE.md §Hard rules.
 
-**Cuándo Team** (eje-2) + dispatch del fresh-context reviewer: `references/04-agent-selection.md` §Reviewer wiring.
+**Cuándo Team** (eje-2) y revisión: `references/04-agent-selection.md` §Reviewer wiring.
 
 ### Step 2: Complexity
 
@@ -130,14 +130,14 @@ Full Arch H template with all blocks, propagation model, skill discovery: `refer
 
 | Tool | Usage |
 |---|---|
-| Parallel `Agent` calls (read-only, one message) | Fan-out: exploration/decision panels (`Explore`, `general-purpose`). Write fan-out: opt-in only (`isolation: 'worktree'`) |
-| `Explore` | Local read-only sweep (built-in); name `model` explicitly (CLAUDE.md §Agents and skills) |
-| `Skill(delegate)` | Isolated session (~6.5k Haiku / cross-host): `code-explorer`, `doc-reader`, `web-researcher` (URL: `web-fetch`) |
-| `Agent(subagent_type: "fork")` | Read-only sweep that needs the session's thread (inherits conversation + cache, parent model). Never for the fresh-context reviewer |
+| Parallel `Agent` calls (read-only, one message) | Decision panels (`general-purpose`); read fan-out → `delegate --batch`. Write fan-out: opt-in only (`isolation: 'worktree'`) |
+| `Explore` | Local sweep, equal to `code-explorer` (P3); cheapest tier, named |
+| `Skill(delegate)` | Cheap/search/headless worker (~4k): `code-explorer`, `doc-reader`, `web-researcher` (URL: `web-fetch`); only route for web and other quotas |
+| `Agent(subagent_type: "fork")` | Read-only sweep that needs the session's thread (inherits conversation + cache, parent model). Not with a top-tier Lead, nor as the fresh-context reviewer |
 | `Skill(flow, "plan")` | Plan complex tasks: Lead inline, no dedicated agent |
 | `Skill('troubleshooting')` | Diagnose failures: Lead inline, no dedicated agent |
 | `Skill()` | Load context into the Lead's OWN session only |
-| `/goal` / `/loop` (native autonomous iteration) | Drive a gated build→critic to a verifiable stop, or recurring read-only audit/research. Doctrine-safe usage (external oracle + evidence in transcript, never cross a hard gate unattended): `references/09-loops-playbook.md` |
+| `/goal` / `/loop` (native autonomous iteration) | Drive a gated build→review to a verifiable stop, or recurring read-only audit/research. Doctrine-safe usage (external oracle + evidence in transcript, never cross a hard gate unattended): `references/09-loops-playbook.md` |
 
 Direct action (the default for ALL write work): Read always permitted. Edit/Write/Bash run inline (P8). Sensitive paths and destructive patterns: CLAUDE.md §Hard rules.
 
@@ -148,7 +148,7 @@ Direct action (the default for ALL write work): Read always permitted. Edit/Writ
 | Change type | Validation |
 |---|---|
 | Single file, low complexity | Lead confirms tests passing inline |
-| Multi-file | `Skill(flow, "review")` inline + **1 fresh-context read-only reviewer** (P1 exception; `references/04-agent-selection.md` §Reviewer wiring) |
+| Multi-file | `Skill(flow, "review")` inline: `pr-review` with its final re-check (`references/04-agent-selection.md` §Reviewer wiring) |
 | Security-related | `security-audit` skill (mandatory dispatch: Cmd VI); it is path-scoped, so load it with `Skill(security-audit)` when it is not listed |
 | Cross-domain feature | `Skill(flow, "review")` |
 

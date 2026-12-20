@@ -1,13 +1,12 @@
 ---
 name: diagrams-interactive
 description: >-
-  Construye diagramas técnicos interactivos con Archify (arquitectura, procesos,
-  secuencia de llamadas, flujo de datos, ciclo de vida) como JSON editable y una página
-  HTML navegable con temas y exportación. Aplica cuando hay que entender o enseñar cómo
-  encajan las piezas de un sistema. Úsala para "hazme un diagrama interactivo",
-  "visualiza la arquitectura", "dibuja el flujo de datos de este servicio", "convierte
-  este Mermaid en algo explorable". No es para un diagrama sencillo en el chat (Mermaid)
-  ni para un informe (html-report).
+  Crea diagramas técnicos interactivos con Archify en JSON editable y HTML navegable con
+  temas y exportación. Para entender o explicar arquitectura, procesos, secuencia de
+  llamadas, flujo de datos, ciclo de vida y cómo encajan las piezas. "hazme un diagrama
+  interactivo", "visualiza la arquitectura", "dibuja el flujo de datos de este servicio",
+  "convierte este Mermaid en algo explorable". Para un diagrama sencillo en el chat,
+  Mermaid. Para un informe, html-report.
 ---
 
 # Archify

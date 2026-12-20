@@ -12,8 +12,8 @@ The Lead diagnoses failures inline with `troubleshooting` when needed, then retr
 | Inline build: Edit conflict | 1 | Re-read file, re-issue the edit |
 | Team/agent unit failure | 1 | Lead diagnoses → re-run the unit (or fold inline) |
 | Team/agent unit timeout | 1 | Double timeout → escalate to user |
-| Critic BLOCKED | 0 | Re-plan with `flow` (plan phase) |
-| Critic NEEDS_CHANGES | 2 | Apply feedback → escalate to user |
+| Review BLOCK | 0 | Re-plan with `flow` (plan phase) |
+| Review NEEDS_CHANGES | 2 | Apply feedback → escalate to user |
 | Worktree / Team failure | 1 | Re-run unit or fold the domain back inline |
 
 **Identical-error override**: the counts assume each attempt yields a different or progressing error. A retry that reproduces the exact same error stops at once (Stuck Detection).

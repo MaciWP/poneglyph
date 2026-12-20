@@ -24,8 +24,8 @@ diverge (e.g. in-repo T1 vs external vendor docs).
 
 Match each slot to its surface:
 - **Pure-web finder**: `Skill(delegate)` `--role web-researcher` (isolated headless cheapest tier, `WebSearch`+`WebFetch` only, `empty-tmp`, structured `A/B/C/D` tiers and `injection_flags`).
-- **Codebase or mixed finder**: `Explore` / `code-explorer` on the cheapest tier.
-- **Decision-grade refuter**: `Agent()` with explicit mid or top tier (`CLAUDE.md` §Agents and skills).
+- **Codebase or mixed finder**: `Skill(delegate)` `--role code-explorer` or `Explore` on the cheapest tier.
+- **Decision-grade refuter**: `Agent()` with explicit mid tier; the top tier runs only sessions (`CLAUDE.md` §Agents and skills).
 
 Before any `Agent()`, `Skill(delegate)` or fan-out:
 
@@ -105,5 +105,5 @@ CLAIMS:
 - Second wave “cleanup” agents without a new user ask.
 - Spawn Explore agents with empty objective (“look around”).
 - Spend the full 10 by default: the cap is a ceiling, not a target.
-- Route pure-web finders to `general-purpose` or lead `WebFetch` loops when `Skill(delegate)` `--role web-researcher` covers them.
+- Route finders to `general-purpose`, `Explore` or lead `WebFetch` loops when `Skill(delegate)` covers them.
 - Invoke agents without `Skill(prompt-design)` on their prompts.

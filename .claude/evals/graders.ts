@@ -3,6 +3,7 @@
 // LLM-judge forbidden). Heuristics are intentionally simple and
 // documented; on a fail, suspect the eval first (see README protocol, US4).
 import { stopwordCounts } from "../hooks/lib/language";
+import { launchesDelegate } from "../scripts/lib/read-calls";
 
 export interface CaseSpec {
   id?: string;
@@ -138,8 +139,16 @@ export const labelPresence: Grader = (transcript, caseSpec) => {
   return { pass: true, detail: `${matches.length} labeled block(s), payload present` };
 };
 
+// `expected: "!name"` is a negative case: it passes only when Skill(name) never runs. Absence is
+// evidence only inside a stream with an assistant turn. run.ts turns an empty or broken live stream
+// into ERR before grading, but an offline plain-text fixture reaches the grader as healthy, so the
+// grader itself refuses to pass a negative without an assistant event to inspect.
 export const skillTriggerParse: Grader = (transcript, caseSpec) => {
-  const expected = caseSpec?.expected ?? "";
+  const raw = caseSpec?.expected ?? "";
+  const negative = raw.startsWith("!");
+  const expected = negative ? raw.slice(1) : raw;
+  if (!expected) return { pass: false, detail: `malformed case: expected ${JSON.stringify(raw)} names no skill` };
+  let assistantTurns = 0;
   for (const line of transcript.split("\n")) {
     let event: unknown;
     try {
@@ -147,16 +156,50 @@ export const skillTriggerParse: Grader = (transcript, caseSpec) => {
     } catch {
       continue; // corrupt lines tolerated (T3.9)
     }
+    if ((event as { type?: unknown })?.type === "assistant") assistantTurns++;
     const content = (event as { message?: { content?: unknown[] } })?.message?.content;
     if (!Array.isArray(content)) continue;
     for (const block of content) {
       const b = block as { type?: string; name?: string; input?: { skill?: string } };
       if (b.type === "tool_use" && b.name === "Skill" && b.input?.skill === expected) {
-        return { pass: true, detail: `Skill(${expected}) invoked` };
+        return negative
+          ? { pass: false, detail: `Skill(${expected}) invoked; the case expects it not to load` }
+          : { pass: true, detail: `Skill(${expected}) invoked` };
       }
     }
   }
-  return { pass: false, detail: `expected Skill(${expected}) invocation not found in transcript` };
+  if (!negative) return { pass: false, detail: `expected Skill(${expected}) invocation not found in transcript` };
+  return assistantTurns
+    ? { pass: true, detail: `Skill(${expected}) not invoked across ${assistantTurns} assistant event(s)` }
+    : { pass: false, detail: `no assistant event in the transcript: cannot show that Skill(${expected}) was not invoked` };
+};
+
+// CLAUDE.md §Agents and skills: cheap, search or headless agents are `delegate.ts` workers. A case
+// passes when the Lead's own thread launches delegate.ts through Bash and spawns no in-process agent
+// (the prompt router excepted). Attempts count: a launch the permission layer denied still shows the route.
+export const headlessDispatch: Grader = (transcript) => {
+  let dispatches = 0;
+  const spawned: string[] = [];
+  for (const line of transcript.split("\n")) {
+    let event: { parent_tool_use_id?: string | null; message?: { content?: unknown[] } };
+    try {
+      event = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (event?.parent_tool_use_id || !Array.isArray(event?.message?.content)) continue;
+    for (const block of event.message.content) {
+      const b = block as { type?: string; name?: string; input?: { command?: unknown; subagent_type?: unknown } };
+      if (b.type !== "tool_use") continue;
+      if (b.name === "Bash" && typeof b.input?.command === "string" && launchesDelegate(b.input.command)) dispatches++;
+      const type = typeof b.input?.subagent_type === "string" ? b.input.subagent_type : "general-purpose";
+      if ((b.name === "Agent" || b.name === "Task") && type !== "prompt-router") spawned.push(type);
+    }
+  }
+  if (spawned.length) return { pass: false, detail: `in-process agents spawned: [${spawned.join(", ")}]; delegate.ts launches: ${dispatches}` };
+  return dispatches
+    ? { pass: true, detail: `${dispatches} delegate.ts launch(es), no in-process agent` }
+    : { pass: false, detail: "no delegate.ts launch in the Lead's thread" };
 };
 
 // Dev-loop stages (CLAUDE.md §How to work). The doctrine names FIVE stages
@@ -197,6 +240,7 @@ export const graders: Record<string, Grader> = {
   blufPosition,
   labelPresence,
   skillTriggerParse,
+  headlessDispatch,
   calqueDetect,
   devLoopStages,
 };

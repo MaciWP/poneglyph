@@ -1,12 +1,12 @@
 ---
 name: drillme-clarify
 description: >-
-  Pregunta al usuario, por rondas, solo lo que cambiaría un plan o una decisión, y luego
+  Pregunta al usuario, por rondas, solo lo que cambiaría un plan o una decisión, e
   incorpora las respuestas. Aplica junto a la skill de la tarea cuando la petición está
-  abierta, mezcla varios encargos, deja huecos o invita a preguntar antes de seguir.
-  Úsala para "planea cómo incluir todo esto", "analiza si hay gaps", "pregúntame lo que
-  falte", "valida el plan", o una respuesta que elige opciones ("1, 2 y 5") de un plan
-  anterior. No es para comparar alternativas concretas (compare-and-decide).
+  abierta, mezcla varios encargos, deja huecos o invita a preguntar antes de seguir. Úsala
+  para "planea cómo incluir todo esto", "analiza si hay gaps", "pregúntame lo que falte",
+  "valida el plan", o una respuesta que elige opciones ("1, 2 y 5") de un plan anterior.
+  No es para comparar alternativas concretas (compare-and-decide).
 disable-model-invocation: false
 argument-hint: "[contexto o pregunta]"
 ---

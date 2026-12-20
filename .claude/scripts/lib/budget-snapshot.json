@@ -1,36 +1,37 @@
 {
-  "takenAt": "2026-12-17",
+  "takenAt": "2026-12-20",
   "alwaysLoaded": {
-    "CLAUDE.md": 8117,
+    "CLAUDE.md": 8126,
     "output-styles/poneglyph.md": 7664,
     "skills: description + when_to_use": 270
   },
   "skillBodies": {
-    "agent-routing": 14131,
-    "aos-messages": 6022,
+    "agent-routing": 14040,
+    "aos-messages": 5684,
     "changes-explain": 9656,
-    "changes-verify": 5170,
+    "changes-verify": 5108,
     "compare-and-decide": 6732,
-    "deep-research": 8636,
-    "delegate": 5056,
-    "dev-workflow": 11992,
-    "diagrams-interactive": 5028,
-    "drillme-clarify": 11647,
-    "flow": 6691,
+    "deep-research": 8634,
+    "delegate": 5004,
+    "dev-workflow": 11983,
+    "diagrams-interactive": 4954,
+    "drillme-clarify": 11641,
+    "flow": 6683,
     "handoff": 3908,
-    "harness-config": 6206,
+    "harness-config": 6031,
     "html-report": 18811,
-    "lessons-learned": 16508,
-    "natural-writing": 7358,
-    "pr-comments": 9882,
-    "pr-review": 8027,
+    "lessons-learned": 16516,
+    "natural-writing": 7195,
+    "pr-comments": 9881,
+    "pr-review": 7864,
     "prompt-design": 7396,
     "security-audit": 10564,
     "troubleshooting": 4083,
     "ui-design": 4266,
-    "whats-new": 6192
+    "whats-new": 6006
   },
   "informative": {
-    "installed plugins: description + when_to_use (this machine)": 6356
+    "installed plugins: description + when_to_use (this machine)": 6356,
+    "memory-global/MEMORY.md (this machine)": 1019
   }
 }

@@ -20,8 +20,8 @@ project's `.claude/plans/{NNN}-{slug}/`.
 - Missing/corrupt state: recover work separately from decisions. Artifact existence
   does not prove approval. Recover the actual decision or leave it unknown.
 - Run all phases. Scale depth to the real complexity found during investigation.
-  Announce and record a justified skip when a phase does not apply. Legacy
-  `--minimal|--standard|--full` flags do not select another pipeline.
+  Announce and record a justified skip when a phase does not apply. The
+  `--minimal|--standard|--full` flags select no other pipeline.
 
 ## Six steps
 

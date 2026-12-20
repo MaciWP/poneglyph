@@ -37,7 +37,7 @@ const evalPrompts = readFileSync(join(repo, ".claude/evals/cases.jsonl"), "utf8"
 const extra = [
   { id: "probe-tech-plan", prompt: "descompón esto en tareas: añadir exportación CSV al listado de usuarios", expected: "flow" },
   { id: "probe-tdd-design", prompt: "diseña los tests de esta HU antes de implementarla", expected: "flow" },
-  { id: "probe-critic", prompt: "revisa el feature end-to-end y dame el veredicto", expected: "flow" },
+  { id: "probe-review", prompt: "revisa el feature end-to-end y dame el veredicto", expected: "flow" },
   { id: "probe-retro", prompt: "haz la retro del feature que acabamos de cerrar", expected: "flow" },
   { id: "probe-scope", prompt: "define el alcance de esta feature: quiero notificaciones por email", expected: "flow" },
   { id: "probe-orchestrator", prompt: "delego o inline? cómo orquesto esto: revisar 40 ficheros de tests", expected: "agent-routing" },

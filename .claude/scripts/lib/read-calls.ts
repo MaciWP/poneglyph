@@ -13,13 +13,16 @@ export function bashFamily(command: string): string {
   return /^(git|gh|bun|npx|npm|python|docker|codex|grok)$/.test(head) && sub && !sub.startsWith("-") ? `${head} ${sub}` : head;
 }
 
-/** The run length at which the Lead is reminded to hand reads to `Explore`. */
-export const READ_STREAK = 6;
+/** The run length at which the Lead is reminded to hand reads to a `delegate` worker. */
+export const READ_STREAK = 8;
 
 const READ_TOOLS = new Set(["Read", "Grep", "Glob"]);
 const READ_FAMILIES = new Set(["cat", "head", "tail", "rg", "grep", "ls", "find", "wc", "tree", "jq", "git diff", "git log", "git show", "git status", "git grep", "git blame"]);
-/** Whether a tool call launches the read-only agent. */
-export const launchesExplore = (name: string, input: Record<string, unknown> | undefined): boolean => (name === "Agent" || name === "Task") && input?.subagent_type === "Explore";
+/** Whether a Bash command launches a `delegate.ts` worker: it names a role or a batch, so a grep or cat of the script is not one. */
+export const launchesDelegate = (command: string): boolean => /\bdelegate\.ts\b[^|;&\n]*\s--(?:role|batch)\b/.test(command);
+/** Whether a tool call hands reads to a scout: a `delegate.ts` worker or `Explore`. */
+export const launchesScout = (name: string, input: Record<string, unknown> | undefined): boolean =>
+  ((name === "Agent" || name === "Task") && input?.subagent_type === "Explore") || (name === "Bash" && typeof input?.command === "string" && launchesDelegate(input.command));
 
 // A Code Mode script's inner calls are logged as their own tool calls (ids `repl_…`) before the
 // `REPL` call that ran them, so the script and its `Poll` neither add to a run nor end it.

@@ -58,8 +58,8 @@ that any research would miss, one `AskUserQuestion` round, then continue.
 
 ### 1. Session pass: main Lead only
 
-No Workflow or finders. Volume reads go to cheapest-tier scouts (one narrow question each):
-`Explore` for repo/logs, `Skill(delegate)` `--role web-researcher` for web sweeps; Lead does:
+No Workflow or finders. Volume reads go to `Skill(delegate)` scouts (one narrow question each):
+`code-explorer`/`doc-reader` for repo/logs, `web-researcher` for web sweeps; Lead does:
 
 1. **Codebase first** (T1): Grep / Read / Glob when the question touches this repo.
 2. **Web when needed**: built-in `web-fetch` for 1 known URL; `Skill(delegate)`
@@ -105,10 +105,10 @@ Read `references/escalation.md` when this phase runs. Summary:
 3. **Draft** each agent prompt from the SEED + gap-only objective + exclusion + deliverable
    schema (template in the ref). Raw findings for the Lead, not user prose.
 4. **`Skill(prompt-design)` before every spawn**, Context 3 (Arch H, criteria pass). Fix
-   weak prompts, then dispatch: `Skill(delegate)` `--role web-researcher` for pure-web
-   finders, `Explore` for repo/mixed, or `Agent()` with explicit `model` (cheapest tier
-   for finders, top tier for a refuter; per `CLAUDE.md`). Batch-review of all drafts is
-   fine; skipping the gate is not. Refuters pass through this gate.
+   weak prompts, then dispatch finders with `Skill(delegate)` (`--batch` for several):
+   `web-researcher` for web, `code-explorer` for repo/mixed. `Agent()` with explicit
+   mid-tier `model` only for a refuter. Headless asked and delegate fails: report it blocked.
+   Batch-review of all drafts is fine; skipping the gate is not.
 5. **Refuter** (optional, from research-rigor rule 3): only for decision-changing claims;
    counts toward the 10. Instruct REFUTE against primary sources; fail closed.
 6. **After agents return**: Lead merges; does **not** re-run the whole search. Spot-verify

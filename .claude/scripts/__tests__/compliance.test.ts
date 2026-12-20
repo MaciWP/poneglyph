@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { complianceRow, parseComplianceTurns, RULES, summarizeCompliance, type RuleResult } from "../compliance";
+import { READ_STREAK } from "../lib/read-calls";
 
 const human = (content: string, ts = "2026-10-01T10:00:00.000Z") => JSON.stringify({ type: "user", timestamp: ts, message: { role: "user", content } });
 let msg = 0;
@@ -30,6 +31,21 @@ describe("parseComplianceTurns", () => {
       assistant([text("**Hecho.**\nROBIN: hecho.")]),
     ]);
     expect(turn.readStreak).toBe(2);
+  });
+
+  it("marks the turn scouted when a Bash call launches a delegate worker", () => {
+    const [scouted] = parseComplianceTurns([
+      human("investiga"),
+      assistant([tool("Bash", { command: "bun .claude/scripts/delegate.ts --role code-explorer \"¿dónde?\"" }), tool("Read", {})], "tool_use"),
+      assistant([text("**Hecho.**\nROBIN: hecho.")]),
+    ]);
+    expect(scouted.scouted).toBe(true);
+    const [plain] = parseComplianceTurns([
+      human("investiga"),
+      assistant([tool("Bash", { command: "grep -rn delegate .claude" }), tool("Read", {})], "tool_use"),
+      assistant([text("**Hecho.**\nROBIN: hecho.")]),
+    ]);
+    expect(plain.scouted).toBeFalsy();
   });
 
   it("counts a review only when a check runs after the last code edit", () => {
@@ -100,8 +116,8 @@ describe("rules, positive and negative", () => {
     ["C-STOP", { texts: ["**Hecho.**\nROBIN: hecho."] }, true, { texts: ["**Hecho.**\n¿Sigo con lo demás?\nROBIN: hecho."] }, false],
     ["C-SENS", { edits: ["/r/package.json"], texts: ["sensitive: añade un script\n**Hecho.**"] }, true, { edits: ["/r/package.json"] }, false],
     ["C-NOAI", { bash: ["git commit -m 'fix'"] }, true, { bash: ["git commit -m 'fix\n\nCo-Authored-By: Claude <x@y>'"] }, false],
-    ["C-MODEL", { spawns: [{ model: "haiku" }, { type: "fork" }, { type: "critic" }] }, true, { spawns: [{ type: "Explore" }] }, false],
-    ["C-READS", { readStreak: 6, spawns: [{ type: "Explore", model: "haiku" }] }, true, { readStreak: 9, spawns: [{ type: "general-purpose", model: "haiku" }] }, false],
+    ["C-MODEL", { spawns: [{ model: "haiku" }, { type: "fork" }] }, true, { spawns: [{ type: "Explore" }] }, false],
+    ["C-READS", { readStreak: READ_STREAK, scouted: true }, true, { readStreak: READ_STREAK + 1, spawns: [{ type: "general-purpose", model: "haiku" }] }, false],
     ["C-HCONFIG", { edits: ["/r/CLAUDE.md"], sessionSkills: new Set(["harness-config"]) }, true, { edits: ["/r/CLAUDE.md"], sessionSkills: new Set() }, false],
     ["S-ESES", { texts: ["**Hecho.** Ya está el cambio en el fichero y funciona.\nROBIN: hecho."] }, true, { texts: ["**Done.** The change is in the file and it works fine for the whole team.\nROBIN: done."] }, false],
     ["S-ESES-MID", { texts: ["Estoy mirando el código del módulo.", "**Hecho.**"] }, true, { texts: ["I am looking at the code of the module now.", "**Hecho.**"] }, false],

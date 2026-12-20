@@ -134,17 +134,22 @@ async function snapshot($: EngineInterface) {
 
 // The local engine's speed after an answer, from Agentic OS. A refusal or no answer in time
 // leaves no figure rather than an old one.
+// Two answers close together start two reads; only the latest one may set the figure.
+let speedRead = 0;
 async function readSpeed($: EngineInterface) {
   if (!ai) return;
+  const mine = ++speedRead;
+  let speed: number | undefined;
   try {
     const response = await Promise.race([
       $.http.fetch(ai, { headers: { origin: new URL(ai).origin } }),
       $.clock.sleep(SPEED_MS).then(() => null),
     ]);
-    tokensPerSecond = response?.ok ? lastSpeed(JSON.parse(response.text)) : undefined;
+    speed = response?.ok ? lastSpeed(JSON.parse(response.text)) : undefined;
   } catch {
-    tokensPerSecond = undefined;
+    speed = undefined;
   }
+  if (mine === speedRead) tokensPerSecond = speed;
 }
 
 // The plan and the quality signals are the workboard mod's, asked in process; without that mod

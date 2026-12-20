@@ -2,7 +2,7 @@
 
 Native Claude Code mod that draws above the prompt, in the band under the transcript:
 
-- **A stats bar**: the model and effort, context, the work in hand, the 5-hour and weekly plan limits, the cache countdown and the session cost, each named by a label. On Agentic OS's local model the cost, which that engine never charges, gives way to the last answer's speed (`responde a 225 tok/s`). It replaces a `statusLine` command such as ccstatusline, and leaves the footer under the prompt to Claude Code.
+- **A stats bar**: the model and effort, context, the work in hand, the 5-hour and weekly plan limits, the cache countdown and the session cost, each named by a label. Behind Agentic OS's relay (`ANTHROPIC_BASE_URL` on loopback ending in `/ai`), whose local model is never charged, the cost gives way to the last answer's speed (`responde a 225 tok/s`) for the whole session, whatever `/model` picks later. It replaces a `statusLine` command such as ccstatusline, and leaves the footer under the prompt to Claude Code.
 - **Thumbnails of pasted images**. Each `[Image #N]` in the draft gets a preview of up to 48×12 cells in a rounded frame, captioned with its number and size in pixels (`#1 · 547×267`). The previews leave once the prompt is sent.
   Inside an Agentic OS terminal (`AOS_URL` on loopback and `AOS_AGENT_ID` set), the images go to
   Agentic OS as bytes (`POST /api/terminals/<id>/drafts`), which shows them at full resolution
@@ -135,6 +135,7 @@ pixels into the two groups that lose least color, as chafa does.
 | Plan and quality signals | `$.workboard.summary({ now })` each second, when the workboard mod is loaded | none: the mod answers from what it already holds |
 | Agents at work | `$.agent.list()` each second | none |
 | Cache countdown | the time of the last `turn.complete`; TTL 60 min with plan limits reported, 5 min without | none |
+| Last answer's speed | `$.http.fetch` GET of the relay 1 s after each answer, behind Agentic OS's relay only; 2 s timeout; a newer read wins over an older one | one loopback request per answer |
 | Pasted images | `$.prompt.read()` every 200 ms (pasting raises no event), then `sips` once per image | one `sips -g` and one `sips -z` per new image; nothing while the draft is unchanged |
 
 It writes one file: `~/.cache/poneglyph/usage.json`, in ccstatusline's cache shape

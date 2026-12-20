@@ -1,6 +1,6 @@
 {
   "name": "hud",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "description": "Stats bar above the prompt with model, effort, context, the work in hand (the workboard's plan and quality signals, agents running), plan limits, cache countdown and cost, plus thumbnails of pasted images.",
   "author": { "name": "Oriol Macias" }
 }

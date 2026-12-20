@@ -11,6 +11,7 @@ import {
   fullAt,
   imageNumbers,
   lastSpeed,
+  speedText,
   layout,
   framed,
   left,
@@ -91,6 +92,12 @@ test("the session shows the last answer's speed after the cache", () => {
   ]);
   expect(bar({ ...busy, tokensPerSecond: 50 }, NOW).map((s) => s.id).slice(-2)).toEqual(["speed", "cost"]);
   expect(text(layout(bar(local, NOW), 200))).toContain("225 tok/s");
+});
+
+test("a speed under 1 tok/s keeps one decimal and never reads as 0", () => {
+  expect(speedText(224.6)).toBe("225");
+  expect(speedText(1)).toBe("1");
+  expect(speedText(0.3)).toBe("0,3");
 });
 
 test("the speed is read only from Agentic OS's relay on loopback, and only a real figure is kept", () => {

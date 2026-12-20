@@ -145,6 +145,8 @@ export function addSample(samples: Sample[], sample: Sample): Sample[] {
   return [...samples.filter((s) => sample.at - s.at <= HOUR), sample];
 }
 
+/** Whole tok/s; below 1 one decimal, so a slow answer never reads as 0. */
+export const speedText = (n: number) => (n < 1 ? n.toFixed(1).replace(".", ",") : `${Math.round(n)}`);
 const tokens = (n: number) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`).replace(".", ",");
 const usd = (n: number) => (n < 0.01 ? "<$0,01" : `$${n.toFixed(2).replace(".", ",")}`);
 
@@ -246,7 +248,7 @@ export function bar(s: Snapshot, now: number): Segment[] {
     });
   }
   if (s.tokensPerSecond !== undefined)
-    segs.push({ id: "speed", label: "VELOCIDAD", short: "", value: `${Math.round(s.tokensPerSecond)} tok/s` });
+    segs.push({ id: "speed", label: "VELOCIDAD", short: "", value: `${speedText(s.tokensPerSecond)} tok/s` });
   if (s.costUsd) segs.push({ id: "cost", label: "GASTO", short: "", value: usd(s.costUsd), dim: true });
   return segs;
 }

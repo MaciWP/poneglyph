@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daysSinceConsolidation, machineMemoryRow, TOPIC_MAX_BYTES } from "../lib/memory-health";
@@ -294,6 +294,7 @@ describe("doctor, finding ledger", () => {
     expect(cell).toBe(`⏳ 21 d ${findingId("A", "a")} · 🆕 ${fresh[0]} · 🆕 ${fresh[1]} · +2`);
     expect(lines[3]).toBe("| B | 🟢 | d |  |");
     expect(renderChecks([{ ...row("C", undefined, "🟡"), detail: "x: a | y: b" }]).split("\n")[2]).toBe("| C | 🟡 | x: a \\| y: b |");
+    expect(renderChecks([{ ...row("C", undefined, "🟡"), detail: "a\nb \\| c" }]).split("\n")[2]).toBe("| C | 🟡 | a b \\\\\\| c |");
   });
 
   it("loads a missing or corrupt ledger as empty with a note, and round-trips atomically", () => {
@@ -313,6 +314,11 @@ describe("doctor, finding ledger", () => {
     expect(existsSync(`${path}.corrupt`)).toBe(true);
     writeFileSync(path, JSON.stringify({ version: 2, findings: {} }));
     expect(loadLedger(path).ledger).toEqual(empty());
+    // When it cannot be moved aside, the unreadable ledger is never saved over.
+    writeFileSync(path, "{still not json");
+    rmSync(`${path}.corrupt`, { force: true });
+    mkdirSync(join(`${path}.corrupt`, "keep"), { recursive: true });
+    expect(loadLedger(path)).toMatchObject({ readFailed: true });
   });
 
   it("gives a colliding finding a longer id, and an open finding keeps its id", () => {

@@ -129,7 +129,8 @@ export const NATIVE_EVIDENCE_NOTE =
   "Note: these are configuration checks. They do not establish Codex hook trust, model activation, or MCP connectivity, inspect the native UI and report those gates separately.";
 
 /** A `|` inside a cell would end it and shift the row. */
-const cellText = (s: string) => s.replace(/\|/g, "\\|");
+// A cell is one line: a backslash first, so `\|` stays a literal, then the pipe, then line breaks.
+const cellText = (s: string) => s.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
 
 export function renderChecks(checks: Check[], view?: LedgerView): string {
   if (!view) return ["| Check | Estado | Detalle |", "|---|---|---|", ...checks.map((c) => `| ${cellText(c.name)} | ${c.status} | ${cellText(c.detail)} |`)].join("\n");
@@ -275,7 +276,8 @@ export function loadLedger(path: string): { ledger: Ledger; note?: string; readF
     renameSync(path, `${path}.corrupt`);
     return { ledger: emptyLedger(), note: `Ledger ilegible, movido a ${path}.corrupt: todos los avisos salen como 🆕.` };
   } catch (e) {
-    return { ledger: emptyLedger(), note: `Ledger ilegible y no se pudo apartar (${(e as Error).message}).` };
+    // Still on disk and unread: saving would overwrite the only copy.
+    return { ledger: emptyLedger(), note: `Ledger ilegible y no se pudo apartar (${(e as Error).message}); seguimiento sin guardar.`, readFailed: true };
   }
 }
 

@@ -407,7 +407,10 @@ export function chainTitle(
   const raw = writerTitle(semantic);
   const key = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
   const usable = raw.length >= 4 && !GENERIC_TITLE.test(raw);
-  if (!usable || (!fresh && key(raw) === key(kept))) return { title: kept, changed: false, full: kept };
+  // A plan switch with no usable title takes the Goal's first sentence; only with no Goal either
+  // does the old title stay, since "Trabajo sin título" names nothing.
+  const goalNames = fresh && !!firstSentence(semantic["Goal"] ?? "");
+  if ((!usable && !goalNames) || (!fresh && key(raw) === key(kept))) return { title: kept, changed: false, full: kept };
   return { title: written, changed: key(written) !== key(kept), full };
 }
 

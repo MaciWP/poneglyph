@@ -137,6 +137,10 @@ test("waits run from the first armed row to the handoff, and an armed launch is 
   const stats = analyzeHandoffLogs([fast, slow]);
   expect(stats.waits).toEqual({ count: 2, medianMin: 120, overHour: 1, compactions: 2, neverFired: 0, interrupted: 1 });
   expect(analyzeHandoffLogs([[row("armed", "09:00:00")]]).waits.neverFired).toBe(1);
+  // An abort drops the armed reasons: the next arm starts the wait again.
+  const aborted = analyzeHandoffLogs([[row("active", "09:00:00"), row("armed", "09:00:00"), row("abort", "09:30:00", { why: "writer-failed" }), row("armed", "11:00:00"), row("handoff", "11:10:00")]]);
+  expect(aborted.waits).toMatchObject({ count: 1, medianMin: 10, overHour: 0, neverFired: 0 });
+  expect(analyzeHandoffLogs([[JSON.stringify({ ev: "reloaded", from: "0.2.10", version: "0.2.11" })]]).activations).toBe(0);
   expect(stats.requests).toEqual({ total: 1, withoutHandoff: 1 });
   const md = formatMarkdownReport(buildReport(14, [], [], stats));
   expect(md).toContain("| Armed to handoff (median / over 1 h) | 120 min / 1 of 2 |");

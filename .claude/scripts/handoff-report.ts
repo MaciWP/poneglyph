@@ -244,6 +244,9 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
         resumeFailed++;
       } else if (row?.ev === "abort") {
         aborts++;
+        // The aborted handoff dropped its reasons: a later arm starts a new wait.
+        armedAt = null;
+        waitCompactions = 0;
       } else if (row?.ev === "active") {
         activations++;
         endStretch();
@@ -284,7 +287,7 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
       } else if (row?.ev === "reloaded") {
         reloads.loaded++;
         // The reloaded copy logged its own `active` row: a reload is no launch.
-        activations--;
+        activations = Math.max(0, activations - 1);
       } else if (row?.ev === "reload-unavailable") {
         bump(reloadUnavailable, String(row.why ?? "unknown").slice(0, 40));
       } else if (row?.ev === "error") {

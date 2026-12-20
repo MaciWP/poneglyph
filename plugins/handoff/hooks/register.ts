@@ -716,7 +716,9 @@ async function executeHandoff(
       ? ""
       : reloadTried === stale.installed
         ? ` Ejecuta después /reload-plugins o reinicia la terminal: ejecuta la ${stale.running} y está instalada la ${stale.installed}.`
-        : ` Después cargaré la ${stale.installed} con /reload-plugins.`;
+        : registryLists(registrySeen, stale.installed)
+          ? ` Después cargaré la ${stale.installed} con /reload-plugins.`
+          : "";
     try {
       $.ui.toast(`Handoff: preparando el documento (motivo: ${triggerLabel(reasons)}).${restart}`);
     } catch {
@@ -888,13 +890,16 @@ function waitingOn(why: string): { tasks?: string[]; wakeup?: true } {
   return { tasks: [...backgroundTasks], ...(wakeupPending ? { wakeup: true as const } : {}) };
 }
 
-async function isIdle($: EngineInterface): Promise<"idle" | "working" | "background" | "agents" | "draft"> {
+/** `claim: false` only looks: a pending /handoff request or any draft reads as "draft", and
+ *  nothing is cleared, so the reload poll never consumes a request meant for the handoff. */
+async function isIdle($: EngineInterface, claim = true): Promise<"idle" | "working" | "background" | "agents" | "draft"> {
   if (working) return "working";
   if (backgroundTasks.size || wakeupPending) return "background";
   const agents = await $.agent.list().catch(() => null);
   if (!agents || agents.some((a) => LIVE_AGENT.has(a.status))) return "agents";
   let draft = (await $.prompt.read().catch(() => null))?.text;
   if (draft === undefined) return "draft";
+  if (!claim) return requestedText !== null || draft?.trim() ? "draft" : "idle";
   // The TUI restores a dropped prompt. Once the draft differs, never claim it
   // on a later poll, even if the person types the original request again.
   if (requestedText && draft === requestedText) {
@@ -991,6 +996,8 @@ async function evaluateAfterTurn($: EngineInterface) {
 // registry entry installed beside it (a cached copy). Each newer version is announced
 // once; the first check logs what it read.
 let loadedVersion = "";
+// Set by the first version check, even when the manifest gave no version, so it logs once.
+let versionChecked = false;
 let stale: { running: string; installed: string } | null = null;
 // The installed version this copy asked /reload-plugins for, and the one it told to restart.
 let reloadTried = "";
@@ -1019,7 +1026,8 @@ async function checkInstalledVersion($: EngineInterface) {
   } catch {
     // unreadable manifest: nothing to compare
   }
-  const first = !loadedVersion;
+  const first = !versionChecked;
+  versionChecked = true;
   if (first) loadedVersion = onDisk;
   const registryText = await read(registry, "registry");
   registrySeen = registryText;
@@ -1029,7 +1037,8 @@ async function checkInstalledVersion($: EngineInterface) {
       ? onDisk
       : staleInstall(registryText, root, loadedVersion);
   if (first) {
-    await appendLog($, { ev: "version-check", root, running: loadedVersion, installed, error: errors.join("; ") || undefined });
+    const shownRoot = home && root.startsWith(home) ? `~${root.slice(home.length)}` : root;
+    await appendLog($, { ev: "version-check", root: shownRoot, running: loadedVersion, installed, error: errors.join("; ") || undefined });
     await announceReloaded($);
   }
   if (!installed || installed === stale?.installed) return;
@@ -1078,7 +1087,7 @@ async function reloadIfStale($: EngineInterface) {
   }
   // Until an install lists it, the newer manifest may be a checkout still being edited.
   if (!registryLists(registrySeen, installed)) return;
-  if ((await isIdle($)) !== "idle") return;
+  if ((await isIdle($, false)) !== "idle") return;
   reloadTried = installed;
   if (!sessionId) return warnRestart($, "no-session");
   const key = reloadKey(sessionId, installed);
@@ -1138,8 +1147,10 @@ export const register: Register = (on) => {
   on("command.run", { command: "rename" }, async ($, e, next) => {
     const r = await next(e);
     const title = String(e.args ?? "").trim();
-    const id = title ? await $.session.id().catch(() => "") : "";
-    if (id) await $.store.set(titleKey(id), title).catch(() => {});
+    // A bare /rename lets Claude Code pick the name: the stored title no longer holds.
+    const id = await $.session.id().catch(() => "");
+    if (id && title) await $.store.set(titleKey(id), title).catch(() => {});
+    else if (id) await $.store.delete(titleKey(id)).catch(() => {});
     return r;
   });
   on("engine.create", async (_, e, next) => ({

@@ -2166,6 +2166,29 @@ test("a registry the mod cannot read leaves one version-check row naming why", {
   expect(checks[0]).toContain('"error":"registry: ');
 });
 
+test("a manifest with no version logs one version-check row, not one per poll", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { installed: "0.2.10" });
+  w.checkout("");
+  await $.session.start(START);
+  await w.clock.advance(30_000);
+  await w.clock.settle();
+  await w.clock.advance(30_000);
+  await w.clock.settle();
+  const checks = logOf(w, "s1").split("\n").filter((line) => line.includes('"ev":"version-check"'));
+  expect(checks).toHaveLength(1);
+});
+
+test("a typed /rename becomes the chain title, and a bare /rename drops it", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { installed: "0.2.10" });
+  await $.session.start(START);
+  expect(w.storedKeys()).not.toContain("title:s1");
+  await $.command.run({ command: "rename", args: "Parser de facturas" });
+  expect(w.storedKeys()).toContain("title:s1");
+  await $.command.run({ command: "rename", args: "" });
+  await w.clock.settle();
+  expect(w.storedKeys()).not.toContain("title:s1");
+});
+
 test("a checkout served in place that moves to another version is reloaded from the version it loaded", { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on);
   await $.session.start(START);

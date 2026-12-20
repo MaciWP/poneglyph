@@ -367,6 +367,7 @@ test("the chain keeps its title unless the task moved on, and a plan switch alwa
   expect(chainTitle({ Title: "Exportación de cobros" }, kept)).toEqual({ title: "Exportación de cobros", changed: true, full: "Exportación de cobros" });
   expect(chainTitle({ Title: "Parser de facturas: tests" }, kept, true)).toEqual({ title: "Parser de facturas: tests", changed: true, full: "Parser de facturas: tests" });
   expect(chainTitle({ Title: "Handoff" }, kept, true)).toEqual({ title: kept, changed: false, full: kept });
+  expect(chainTitle({ Title: "Handoff", Goal: "Migrar los cobros a SEPA. Luego, el informe." }, kept, true)).toEqual({ title: "Migrar los cobros a SEPA.", changed: true, full: "Migrar los cobros a SEPA." });
   // `full` carries the uncut text, so a caller can tell a title that ends in «…» from a short one.
   const long = "Publicar en workboard el plan R «Planificar la reforma de la cocina» con R1 y R2 pendientes y sin ejecutar nada más";
   const cut = chainTitle({ Title: long }, kept);

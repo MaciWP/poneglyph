@@ -45,8 +45,8 @@ starting revision and inspect committed **and** working-tree changes against it.
 
 | Level | When | Scope |
 |---|---|---|
-| **light** | 1-2 HUs, no security or performance surface | Base checks + the single most relevant drillme gap + the `critic` reviewer; no quality lenses or `security-audit` |
-| **standard** (default) | 3-N HUs, no critical area | Full checklist, the maintainability lens, the `critic` reviewer, phase bank sweep |
+| **light** | 1-2 HUs, no security or performance surface | Base checks + the single most relevant drillme gap + the `pr-review` final re-check; no quality lenses or `security-audit` |
+| **standard** (default) | 3-N HUs, no critical area | Full checklist, the maintainability lens, the `pr-review` final re-check, phase bank sweep |
 | **full** | Architectural, or the diff touches auth / payments / secrets / crypto / session | Standard + `security-audit` + both quality lenses; the reviewer prompt carries the critical-area focus |
 
 Override with `--light` / `--standard` / `--full`. Declare `review_level` and its reason in
@@ -92,19 +92,17 @@ async, memory, hot paths → `../../pr-review/references/06-lens-performance.md`
 Both when both. The catalog
 is the checklist; this phase orchestrates it.
 
-## Step 7: Independent review and conditional gates
+## Step 7: Review and conditional gates
 
-**ONE fresh-context reviewer** at every level on code. Evidence:
-deliberative panels are the weak form for code review; runnable checks plus one fresh
-reviewer is the strong form. On Claude, launch the `critic` agent (never `fork`: it inherits
-the author's context) in mode `feature` over the whole approved diff, with the brief and
-answer table of `dev-workflow` `references/03-critic-loop.md`; its scope is full (path,
-solution, reuse, design, style, correctness, safety, evidence, scope). Record each finding and
-its answer in `review.md` with attribution; a disputed blocker or major goes to the user. On
-Codex and Grok, an `aos-messages` consultation in refutation mode stands in, asked first. If no
-agent can run, review inline and declare residual author bias in `review.md`; never skip the
-independence concern silently. Panels (≥4 perspectives) belong to decision review via
-`compare-and-decide`, never to code.
+**ONE review** at every level on code: `pr-review` in local mode over the whole approved
+diff, ending with its final re-check
+(`../../pr-review/references/07-depth-and-verification.md`). Evidence:
+deliberative panels are the weak form for code review; runnable checks plus one review is the
+strong form, and a measured fresh-context reviewer added no detectable gain over the author's
+own re-check. A second opinion from another model is on demand: an `aos-messages`
+consultation in refutation mode, asked first. Record each finding and its answer in
+`review.md` with attribution; a disputed blocker or major goes to the user. Panels
+(≥4 perspectives) belong to decision review via `compare-and-decide`, never to code.
 
 `security-audit`: mandatory when the diff touches `auth/`, `payments/`, `secrets/`,
 `credentials/`, `*.env*`, `crypto/`, `session/`, `cookie/`, JWT code.
@@ -153,10 +151,10 @@ repeat without a new scope approval. Changed scope, an unresolved question or BL
 the user.
 
 ```text
-{🟢|🟡|🔴|⛔} Critic verdict: <VERDICT>
+{🟢|🟡|🔴|⛔} Review verdict: <VERDICT>
 - review.md: .claude/plans/{NNN}-{slug}/review.md · review_level: <light|standard|full>
 - Findings: <blocker>/<major>/<minor>/<nit> · spec_drift: <none|legitimate|scope_creep|skipped_ac>
-- fresh reviewer invoked: <yes | no (inline + declared bias) | n/a>
+- second opinion: <aos-messages consultation | none>
 - quality lenses: [<maintainability?>, <performance?>] · security-audit invoked: <yes|no>
 - drillme-clarify: <categories covered, gaps>
 
@@ -182,6 +180,6 @@ Next: flow retro (approving verdict) | flow build US{N} (NEEDS_CHANGES) | STOP a
 | Severity inflation | Everything BLOCKER | BLOCKER = data loss, security, breaking change, secret, fundamental design flaw |
 | Drift absorbed | Diff diverges, `review.md` silent | Add the spec-drift classification |
 | Security skipped on auth | Critical area touched, no `security-audit` | Re-run with the gate |
-| Panel for code | ≥4 perspectives launched on a diff | ONE fresh reviewer; panels only for decisions |
+| Panel for code | ≥4 perspectives launched on a diff | ONE review; panels only for decisions |
 | Green verdict on red checks | Step 4 failed, verdict APPROVED | NEEDS_CHANGES at minimum |
 | Review theater | Always APPROVED with zero findings | Re-apply Step 5 with the checklist open |

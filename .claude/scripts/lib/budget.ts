@@ -14,6 +14,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { globalMemoryDir } from "../../hooks/lib/paths";
 import { frontmatter } from "./skill-metadata";
 
 // 0 since 2026-09-09: every byte of always-loaded growth is a decision taken with
@@ -36,6 +37,8 @@ export interface Measurement {
 }
 
 export const PLUGIN_SURFACE_LABEL = "installed plugins: description + when_to_use (this machine)";
+// CLAUDE.md imports it in every session; it lives outside the repository, so it is measured, never ratcheted.
+export const GLOBAL_MEMORY_LABEL = "memory-global/MEMORY.md (this machine)";
 
 export interface Snapshot extends Measurement {
   takenAt: string;
@@ -134,7 +137,8 @@ export function measure(repoRoot: string, homeDir: string = homedir()): Measurem
     }
   }
   alwaysLoaded["skills: description + when_to_use"] = surface;
-  return { alwaysLoaded, skillBodies, informative: { [PLUGIN_SURFACE_LABEL]: measurePluginSurface(homeDir) } };
+  const informative = { [PLUGIN_SURFACE_LABEL]: measurePluginSurface(homeDir), [GLOBAL_MEMORY_LABEL]: bytes(join(globalMemoryDir(homeDir), "MEMORY.md")) };
+  return { alwaysLoaded, skillBodies, informative };
 }
 
 export function total(m: Record<string, number>): number {

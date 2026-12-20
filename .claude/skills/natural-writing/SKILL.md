@@ -1,13 +1,11 @@
 ---
 name: natural-writing
 description: >-
-  Escribe o pule prosa para otras personas para que suene natural, sin cambiar lo que
-  dice: quita las señales de texto generado por IA en español o inglés. Aplica junto a
-  la skill que produce el texto siempre que lo vaya a leer alguien (comentarios de PR,
-  un commit, un documento, un ticket, un mensaje) y cuando el usuario pide ajustar el
-  tono, la longitud o el estilo de un texto. Úsala para "esto suena a IA", "hazlo más
-  natural", "que no parezca ChatGPT", "escríbelo como lo diría yo", "redacta la
-  respuesta al compañero". No es para código ni notas internas.
+  Escribe o pule prosa en español o inglés sin alterar los hechos ni sonar a IA.
+  Úsala junto a la skill que escribe para otros (comentarios de PR, commit,
+  documento, ticket, mensaje) y si piden ajustar el tono, la longitud o el estilo. "esto
+  suena a IA", "hazlo más natural", "que no parezca ChatGPT", "escríbelo como lo diría yo",
+  "redacta la respuesta al compañero". No es para código ni notas internas.
 disable-model-invocation: false
 ---
 

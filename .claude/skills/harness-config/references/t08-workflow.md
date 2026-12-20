@@ -1,7 +1,7 @@
 ---
 parent: harness-config
 name: t08-workflow
-description: T8 workflow pack, Grok .rhai and Claude dynamic workflows. Codex file type ausente.
+description: T8 workflow pack, Grok workflows (.rhai on the shell route, .js on the daemon route) and Claude dynamic workflows. Codex file type ausente.
 ---
 
 # T8: Workflow
@@ -15,16 +15,16 @@ Bounded multi-worker orchestration. One HU stays inline. Fan-out only at ≥4 in
 
 ## 2. Lookup
 
-Grok bundled `create-workflow` skill + `[workflows]` in `05-configuration.md`. Claude dynamic workflows docs. Codex: **no `.rhai` type**.
+Grok bundled `create-workflow` skill + `[workflows]` in `05-configuration.md`; the two routes in `04-slash-commands.md` (Workflows on the daemon route) and `28-moving-from-rhai-workflows.md`. Claude dynamic workflows docs. Codex: **no workflow file type**.
 
 ## 3. Vendor declare
 
 | | Claude Code | Codex | Grok Build |
 |---|---|---|---|
-| File type | Dynamic workflows (host feature; `disableWorkflows` / `enableWorkflows`) | **ausente** as a file type. Plugins (T7) are not a substitute workflow engine | `.grok/workflows/*.rhai` (project) / `~/.grok/workflows/` |
+| File type | Dynamic workflows (host feature; `disableWorkflows` / `enableWorkflows`) | **ausente** as a file type. Plugins (T7) are not a substitute workflow engine | Shell route: `.grok/workflows/*.rhai` (project) / `~/.grok/workflows/`. Daemon route: JavaScript modules `<name>.js` in the same folders; a `.rhai` run by name is converted to `.js` beside it (`features.workflow_conversion`) |
 | Native creator | workflow-authoring (when enabled) drafts | none | `/create-workflow` drafts only (AC26) |
 | Disable | `disableWorkflows` | n/a | `[workflows] enabled = false` or `GROK_WORKFLOWS=0` |
-| Reload | feature flag / session | n/a | disk; `workflow` tool |
+| Reload | feature flag / session | n/a | disk; `workflow` tool (shell route), `Execute` tool (daemon route) |
 
 ## 4. Min template
 

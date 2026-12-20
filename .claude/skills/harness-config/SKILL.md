@@ -1,22 +1,19 @@
 ---
 name: harness-config
 description: >-
-  Crea, cambia o borra la configuración del asistente en Claude Code, Codex y Grok:
-  skills, commands, agentes, rules, hooks, MCP, plugins, settings, permisos, CLAUDE.md y
-  output styles, mirando la doc oficial y el impacto. Aplica cuando hay que cambiar lo
-  que hace una skill o un comando existente, mejorar la configuración tras una sesión o
-  saber si algo se puede hacer desde el arnés. Úsala para "crea una skill", "añade un
-  hook que…", "haz que este comando también…", "dale permiso a…", "¿esto se puede hacer
-  desde Claude Code?". No es para escribir un prompt suelto (prompt-design).
+  Configura Claude Code, Codex, Grok, Antigravity y FreeHand. Para cambiar lo que hace una
+  skill o un comando existente, mejorar el arnés tras una sesión o consultar qué admite.
+  Crea, cambia o borra skills, commands, agentes, rules, hooks, MCP, plugins, settings,
+  permisos, CLAUDE.md y output styles. "crea una skill", "añade un hook que…", "haz que este
+  comando también…", "dale permiso a…", "¿esto se puede hacer desde Claude Code?". Para un
+  prompt suelto, prompt-design.
 disable-model-invocation: false
 ---
 
 # harness-config: native harness configuration
 
-Single entry for **any** native-config job on Claude Code, OpenAI Codex, and Grok Build.
-Native creators draft. This skill owns lookup, impact, `check:config`, and the Poneglyph layer.
-
-There is no companion `/harness-config` command or workflow.
+Single entry for **any** native-config job on Claude Code, Codex, Grok Build, Antigravity and
+FreeHand. Native creators draft; this skill owns lookup, impact, `check:config` and the layer.
 
 ## Definition of Done
 

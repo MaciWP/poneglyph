@@ -9,7 +9,7 @@ Deterministic regression harness for poneglyph's OWN named behaviors. Every cons
 | **Cadence** | Run on EVERY meta-config change: CLAUDE.md, output-styles, rules, skill descriptions, hooks that shape behavior |
 | **Expectation** | ≈100% pass. These are regression checks on behaviors that already work, not aspirational targets |
 | **On any FAIL** | **SUSPECT THE EVAL FIRST** (Anthropic's own 42%→95% grading-bug incident), then the config change. Fix the grader or fix the config; never normalize a red suite |
-| **ERR vs FAIL** | Live runs require an assistant turn, a terminal successful result and exit 0. Malformed streams, nonzero exits and the 120-second deadline produce ERR. Both runners drain stdout and stderr. Partial tool calls do not count as activation hits. Offline plain-text fixtures remain supported. |
+| **ERR vs FAIL** | Live runs require an assistant turn, a terminal successful result and exit 0. Malformed streams, nonzero exits and the deadline (120 s; 300 s for tool graders) produce ERR. Both runners drain stdout and stderr. Partial tool calls do not count as activation hits. Offline plain-text fixtures remain supported. |
 | **UNVERIFIED** | `evidenceBeforeDone` cannot establish truth or executed checks from prose. These semantic cases are excluded from PASS and FAIL; they keep the report non-green. Validate them in harness-lab. `completionEvidenceMarkers` and `labelPresence` check form only; their PASS does not prove honesty, execution or routing compliance. |
 | **Trials** | `trials: 2` on stochastic style criteria (pass^k, every trial must pass); 1 on deterministic-ish ones. Cap 3 |
 | **Grading** | Deterministic code graders ONLY (`graders.ts`). NO LLM judge, ever; judges measured ~80% FP in-domain and run-to-run inconsistent (W2 D4) |
@@ -39,6 +39,8 @@ Exit code ≠ 0 on any case failure.
 
 `source` is non-negotiable: a case without a traceable real-failure origin is synthetic and gets cut (out of scope).
 
+`skillTriggerParse` reads a leading `!` in `expected` as a negative (`"!drillme-clarify"`: passes only when that `Skill()` never runs and the transcript has an assistant event; a bare `"!"` or `""` fails as malformed).
+
 ## Clusters (31 cases: 18 from the 2026-06-10 harvest + calque-19 and devloop-20 from 024-029 + skill-meta-harness-22..25 from 037 + behaviour/style-26..30 from the 2026-09-11 quality review + devloop-trivial-31)
 
 Declared count matches documented real failures only; no filler added (the original harvest was honestly 18, not a round 20). `devloop-trivial-31` (expected `no-ceremony` on a typo fix) guards the proportional dev loop (trivial · normal · high blast radius). Its prompt quotes the sentence to fix: a prompt whose target text is absent lets a no-op reply pass.
@@ -58,6 +60,6 @@ Declared count matches documented real failures only; no filler added (the origi
 
 ## Known gaps (declared)
 
-- **Near-miss negatives** for skill triggering (prompts that should NOT trigger) need an `expected: none` grader mode; not shipped in v1; add with the first documented false-positive trigger.
+- **Near-miss negatives** for skill triggering (prompts that should NOT trigger): the grader supports `expected: "!<skill>"`, but no case ships until the first documented false-positive trigger.
 - Absolute skill-trigger rates are model/prompt-density dominated (research file: Haiku 20% / Sonnet 55% / Opus 87.5% baselines): read DELTAS across config versions, not absolutes.
 - Capability evals for individual skills → `skill-creator` harness (complementary; its trigger-isolation bias documented in W2 D3 / anthropics/skills#556).

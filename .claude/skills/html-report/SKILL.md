@@ -50,7 +50,7 @@ The design quality bar lives in `references/`, loaded only when needed, which ke
 | "haz un dashboard del estado" / "at-a-glance view" | Target = same content; pick `dashboard` template |
 | Finishing a `/flow-lifecycle` feature and wanting its `review.md` or `retro.md` as a shareable page | Render it → `report` template |
 | Presenting a `retro.md` / `review.md` (scores, findings, verdict) | Render → `report` template (or `dashboard` if glance-only) |
-| System health from `bun run doctor --md <file>` (one Check · Estado · Detalle table) | Render → `dashboard` template; publish with `Artifact` when Oriol wants the page, not the terminal |
+| System health from `bun run doctor --md <file>` (Check, Estado, Detalle & Seguimiento) | Render → `dashboard` template; publish with `Artifact` when Oriol wants the page, not the terminal |
 | Structured data (scores + findings) without a markdown file | Compose directly from the component inventory |
 | "critica este HTML" / "audita el diseño" / review a render before sharing | **Critique mode**: load `references/critique-mode.md`; do not generate |
 

@@ -1,5 +1,9 @@
 import { describe, expect, it } from "bun:test";
-import { lintEstate, summarizeEstate, VOLATILE_SHAPE, VOLATILE_STATUS } from "../lib/memory-estate";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { bundle, estateMetrics, GLOBAL_INDEX_MAX, globalIndexOver, HOOK_MAX_CHARS, lintEstate, nearDuplicates, slugOf, summarizeEstate, VOLATILE_SHAPE, VOLATILE_STATUS } from "../lib/memory-estate";
+import { loadEstates } from "../memory-audit";
 
 const good = (name: string, extra = "") =>
   `---\nname: ${name}\ndescription: Why the thing is the way it is\nmetadata:\n  type: project\n---\n\nBody.${extra}\n`;
@@ -120,5 +124,81 @@ describe("lintEstate, the invariants a grader can actually prove", () => {
     ]);
     expect(report.findings).toContainEqual({ level: "error", file: "beta.md", message: "[[gone]] resolves to no file" });
     expect(report.findings.some((f) => f.file === "alpha.md" && f.message.startsWith("frontmatter unreadable"))).toBe(true);
+  });
+});
+
+describe("the global estate", () => {
+  it("lets a repository note link a global slug, and nothing else outside its estate", () => {
+    const files = [{ name: "alpha.md", text: good("alpha", " See [[shared-rule]] and [[gone]].") }];
+    const report = lintEstate(index("alpha"), files, new Set(["shared-rule"]));
+    expect(report.findings).toEqual([{ level: "error", file: "alpha.md", message: "[[gone]] resolves to no file" }]);
+  });
+
+  it("flags a global index over its line or byte ceiling", () => {
+    expect(globalIndexOver({ entries: GLOBAL_INDEX_MAX.lines, indexBytes: GLOBAL_INDEX_MAX.bytes })).toBeNull();
+    expect(globalIndexOver({ entries: GLOBAL_INDEX_MAX.lines + 1, indexBytes: 10 })).toContain(`${GLOBAL_INDEX_MAX.lines + 1} entries`);
+    expect(globalIndexOver({ entries: 1, indexBytes: GLOBAL_INDEX_MAX.bytes + 1 })).toContain(`${GLOBAL_INDEX_MAX.bytes + 1} B`);
+  });
+
+  it("loadEstates audits the global estate and resolves repository links into it", () => {
+    const root = mkdtempSync(join(tmpdir(), "estates-"));
+    const shared = join(root, "memory-global");
+    const repo = join(root, "projects", "-r", "memory");
+    mkdirSync(shared, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+    writeFileSync(join(shared, "MEMORY.md"), index("shared-rule"));
+    writeFileSync(join(shared, "shared-rule.md"), good("shared-rule"));
+    writeFileSync(join(repo, "MEMORY.md"), index("alpha"));
+    writeFileSync(join(repo, "alpha.md"), good("alpha", " See [[shared-rule]]."));
+    const rows = loadEstates(join(root, "projects"), shared).map((e) => e.row);
+    expect(rows.map((r) => [r.slug, r.errors, r.orphan])).toEqual([["memory-global", 0, false], ["-r", 0, false]]);
+  });
+});
+
+describe("memory-audit helpers", () => {
+  const note = (body: string) => `---\nname: x\ndescription: d\nmetadata:\n  type: project\n---\n\n${body}\n`;
+
+  it("slugOf matches the host's project-dir naming", () => {
+    expect(slugOf("/Users/a/Desktop/REPO/poneglyph")).toBe("-Users-a-Desktop-REPO-poneglyph");
+    expect(slugOf("C:\\work\\repo")).toBe("C--work-repo");
+  });
+
+  it("estateMetrics counts long hooks, the startup cost, separately from body bytes", () => {
+    const long = `- [a](a.md) — ${"x".repeat(HOOK_MAX_CHARS)}`;
+    const m = estateMetrics(`${long}\n- [b](b.md) — short\n`, [
+      { name: "a.md", text: "aaaa" },
+      { name: "b.md", text: "bb" },
+    ]);
+    expect(m.indexLines).toBe(2);
+    expect(m.longLines).toBe(1);
+    expect(m.bodyBytes).toBe(6);
+    expect(m.largest[0]).toEqual({ name: "a.md", bytes: 4 });
+  });
+
+  it("nearDuplicates pairs paraphrases of one fact through their rare terms, and ignores unrelated notes", () => {
+    const docs = [
+      { id: "x/tailscale.md", text: note("Tailscale serve holds port 443 so the proxy returns unauthorized; stop ipnextension first.") },
+      { id: "y/https-blocked.md", text: note("HTTPS env blocked: the ipnextension of tailscale grabs 443, proxies answer unauthorized.") },
+      { id: "z/pnpm.md", text: note("pnpm ranges need braces escaped in dependabot config for astrojs packages.") },
+      { id: "w/other.md", text: note("pnpm ranges and dependabot keep astrojs current with braces handled.") },
+    ];
+    const pairs = nearDuplicates(docs);
+    const ids = pairs.map((p) => [p.a, p.b].sort().join("|"));
+    expect(ids).toContain("x/tailscale.md|y/https-blocked.md");
+    expect(ids.some((s) => s.includes("tailscale") && s.includes("pnpm"))).toBe(false);
+    // Frontmatter is shared boilerplate, never evidence of a duplicate.
+    expect(pairs.every((p) => !p.shared.includes("metadata"))).toBe(true);
+  });
+
+  it("bundle keeps every file whole and under a header, splitting only between files", () => {
+    const files = [
+      { name: "a.md", text: "A".repeat(40) },
+      { name: "b.md", text: "B".repeat(40) },
+      { name: "c.md", text: "C".repeat(40) },
+    ];
+    const parts = bundle(files, 100);
+    expect(parts.length).toBeGreaterThan(1);
+    const joined = parts.join("");
+    for (const f of files) expect(joined).toContain(`===== FILE: ${f.name} =====\n${f.text}`);
   });
 });

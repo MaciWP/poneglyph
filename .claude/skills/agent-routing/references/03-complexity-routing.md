@@ -47,7 +47,7 @@ give 0-10 steps. A task that is obviously trivial is not counted at all.
 | Level | Units / Domains | Negotiate interfaces | Mode | Cost |
 |-------|---------|-------------------|------|------|
 | Any | 1-3 write units | none | **inline** | 1x |
-| Any | Read-only volume (≥3 files, unknown location, logs, web) | No | **`Explore` on the cheapest tier**, one per area, one message | scales w/ #areas |
+| Any | Read-only volume (more than a handful of reads, unknown location, logs, web) | No | **`Skill(delegate)` worker** (`code-explorer`/`doc-reader`/`web-researcher`), one per area, `--batch` | scales w/ #areas |
 | Any | ≥4 independent WRITE units | No | **inline sequential** (parallel worktree agents only with explicit user opt-in, "ultracode" / direct ask) | 1x |
 | medium | 2-3 | Yes (shared types/APIs) | **tiered** (inline contracts) | ~2x |
 | high | 3+ domains (4-gate pass) | Yes | **team** (experimental) | 3-7x |
@@ -120,12 +120,12 @@ Team mode is experimental and rarely used (4-gate + opt-in). The teammate prompt
 |----------------|------------|-------|
 | Inline build/review (Lead session): the default for ALL writes | any | session model (`effortLevel`) |
 | Parallel unit: read-only research/review lens | any | cheapest tier of the host |
-| Parallel unit: write (explicit opt-in only) | > 50 | top tier of the host |
-| Read-only exploration (`Explore`) | any | always named on the call (rows below); unnamed it inherits the Lead's model (capped at the top tier, CC 2.1.198) |
-| Scout (`Explore`) | search, inventory, locate, classify, summarise, audit, web research | cheapest tier, `effort: "medium"` |
+| Parallel unit: write (explicit opt-in only) | > 50 | mid tier of the host; work that needs the top tier gets a session of its own (`aos-messages`) |
+| Read-only exploration (`Skill(delegate)` or `Explore`) | any | delegate: the role's model on the active host; `Explore`: always named on the call, unnamed it inherits the Lead's model (capped at the top tier, CC 2.1.198) |
+| Scout (`Skill(delegate)` role) | search, inventory, locate, classify, summarise, audit, web research | cheapest tier, `effort: "medium"` |
 | Scout for security work (the cheapest tier may refuse, see below) | any | mid tier, `effort: "medium"` |
-| `subagent_type: "fork"` | any | parent's model: a model override is ignored (CC 2.1.232) |
-| Any spawn that omits `model` | any | `CLAUDE_CODE_SUBAGENT_MODEL` (cheap tier, `settings.global.json` env, CC 2.1.251 default semantics). Backstop only: CLAUDE.md still requires an explicit model, and a verify/judge unit names the top tier |
+| `subagent_type: "fork"` | any | parent's model: a model override is ignored, so never with the Lead on the top tier |
+| Any spawn that omits `model` | any | `CLAUDE_CODE_SUBAGENT_MODEL` (cheap tier, `settings.global.json` env, CC 2.1.251 default semantics). Backstop only: CLAUDE.md still requires an explicit model, and a verify/judge unit names the mid tier (the top tier runs only sessions) |
 
 > Built-in agents need no approval (CLAUDE.md §Agents and skills). Give each scout one narrow question (prompt shape in `06-context-arch-h.md` §Scout prompt) so the prompt stays under 100K tokens, where the cheapest tier bills 5x (measured on the current one). The Lead verifies any agent fact that decides something.
 

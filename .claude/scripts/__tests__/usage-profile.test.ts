@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectTranscripts, contextRow, parseTranscript, percentile, summarizeContext, summarizeTools } from "../usage-profile";
-import { bashFamily, nextReadStreak, readsIn } from "../lib/read-calls";
+import { bashFamily, launchesScout, nextReadStreak, readsIn } from "../lib/read-calls";
 
 const asst = (ctx: number, out = 100, model = "claude-fable-5-1", content: unknown[] = []) =>
   JSON.stringify({ type: "assistant", message: { model, usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: ctx - 10, output_tokens: out }, content } });
@@ -48,6 +48,15 @@ describe("read-calls", () => {
     expect(readsIn("REPL", { code: "await file('x').text()" })).toBe(0); // its inner calls are logged on their own
     expect(nextReadStreak(4, "REPL", {})).toBe(4);
     expect(nextReadStreak(4, "Poll", {})).toBe(4);
+  });
+
+  it("a scout is a delegate.ts worker or Explore; reading the script or another agent is not", () => {
+    expect(launchesScout("Bash", { command: "bun ~/.claude/scripts/delegate.ts --role code-explorer --cwd . --task x" })).toBe(true);
+    expect(launchesScout("Bash", { command: "bun delegate.ts --batch /tmp/t.json" })).toBe(true);
+    expect(launchesScout("Agent", { subagent_type: "Explore" })).toBe(true);
+    expect(launchesScout("Bash", { command: "grep -n role ~/.claude/scripts/delegate.ts | head" })).toBe(false);
+    expect(launchesScout("Bash", { command: "cat delegate.ts; echo --role" })).toBe(false);
+    expect(launchesScout("Agent", { subagent_type: "general-purpose" })).toBe(false);
   });
 
   it("a run grows on reads and restarts on anything else", () => {

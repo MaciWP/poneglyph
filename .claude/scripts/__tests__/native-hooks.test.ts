@@ -59,7 +59,7 @@ describe("host-owned configuration preservation", () => {
     expect(readFileSync(file, "utf8")).toBe("{broken");
   });
 
-  it("owns Grok's inherited-hook flag, the context policy and the router agent toggle, preserves the rest, and becomes byte-stable", () => {
+  it("owns Grok's inherited-hook flag, the context policy, the router agent toggle and native memory off, preserves the rest, and becomes byte-stable", () => {
     const original = '[permissions]\nmode = "ask"\n[compat.claude]\nskills = true\nhooks = true\n[plugins]\npaths = ["custom"]\n';
     const result = grokConfigPlan(original);
     expect(result.changed).toBe(true);
@@ -69,6 +69,7 @@ describe("host-owned configuration preservation", () => {
     before.model = { "grok-4.6": { context_window: 500000 } };
     before.session = { auto_compact_threshold_percent: 60 };
     before.subagents = { toggle: { "prompt-router": false } };
+    before.memory_v2 = { enabled: false };
     expect(parse(result.content)).toEqual(before);
     expect(grokConfigPlan(result.content)).toEqual({ changed: false, content: result.content });
   });

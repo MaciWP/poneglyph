@@ -59,6 +59,10 @@ CLAUDE.md owns the model choice.
 
 Apply `prompt-design`: context, the question, the expected answer and how you will verify it.
 The other model does not inherit your context: include the relevant code or absolute paths.
+For a plan, a diff or a decision, the brief keeps the second opinion independent: the user's
+goal verbatim, the agreed definition of done, the user's decisions apart from your proposals,
+and the checks you ran as claims with their commands. Leave out anything that anchors it: your
+verdict, "already verified", or what to skip.
 Every brief ends with these lines:
 
 ```text
@@ -78,6 +82,8 @@ If you cannot refute it, state what you checked.
 ## Limits
 
 - After a consultation through Agentic OS, check `git status`: nothing should have changed.
+- Answer each finding: accepted and fixed, or disputed with evidence (`path:line`, a command
+  and its output). A dispute you cannot settle goes to the user.
 - Rewrite its answer in the house voice; keep code, errors and quotes verbatim; label what you
   did not verify.
 - Implementation belongs to you or to a session the user authorized, never to a consultation.

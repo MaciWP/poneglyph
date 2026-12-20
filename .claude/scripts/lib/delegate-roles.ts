@@ -1,10 +1,12 @@
 // Role profile schema, parser, validator, guardrails, host argv builders, and stream parsers
 // for `.claude/scripts/delegate.ts` (Plan 049: Option D separate-terminal/process delegation).
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { EXPENSIVE_MODEL_RE } from "../../hooks/lib/headless-models";
 import { CONTEXT_POLICY } from "./host-config";
 import { frontmatter } from "./skill-metadata";
+import { parse as parseToml } from "smol-toml";
 
 export type DelegateHarness = "claude" | "agy" | "codex" | "grok" | "freehand";
 export type RoleHarness = DelegateHarness | "auto";
@@ -55,6 +57,8 @@ export interface LaunchOptions {
   allowExpensive?: boolean;
   providerApproved?: boolean;
   activeHost?: DelegateHarness | null;
+  /** Codex profile folder whose config.toml a `baseline` launch reads; tests point it elsewhere. */
+  codexHome?: string;
 }
 
 export interface LaunchSpec {
@@ -76,6 +80,10 @@ export interface StreamMetrics {
   costUsd: number | null;
   answer: string;
   sessionId?: string;
+  /** Why the run produced no usable answer: an error result, denied tools or actions, no result. */
+  error?: string;
+  /** Claude: tool calls the worker made, by tool name (deduplicated by tool_use id). */
+  toolCalls?: Record<string, number>;
 }
 
 const VALID_HARNESSES = new Set<string>(["claude", "agy", "codex", "grok", "freehand"]);
@@ -86,6 +94,8 @@ const VALID_PERM_MODES = new Set<string>(["dontAsk", "acceptEdits", "auto"]);
 const VALID_TRUSTS = new Set<string>(["trusted-local", "untrusted-web"]);
 const AOS_HARNESSES = new Set<DelegateHarness>(["claude", "codex", "grok", "agy"]);
 const LEAN_FORBIDDEN_TOOLS = new Set(["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Agent"]);
+/** The only tools an untrusted-web role may carry: fetched pages must never reach a shell or the disk. */
+export const WEB_TOOLS = new Set(["WebSearch", "WebFetch"]);
 const KEBAB_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
 // Security-related terms that must not silently run on Haiku (cyber refusal / reasoning risk).
@@ -137,7 +147,7 @@ export function parseRoleProfile(text: string, sourcePath: string): RoleProfile 
     throw new Error(`Role "${name}": model must be a non-empty string.`);
   }
   if (EXPENSIVE_MODEL_RE.test(model)) {
-    throw new Error(`Role "${name}": default model "${model}" cannot be an expensive tier (Opus/Fable).`);
+    throw new Error(`Role "${name}": default model "${model}" cannot be an expensive tier (Opus, Fable, Carbon, Astra).`);
   }
   const effort = fields.effort;
   if (typeof effort !== "string" || !VALID_EFFORTS.has(effort)) {
@@ -187,6 +197,14 @@ export function parseRoleProfile(text: string, sourcePath: string): RoleProfile 
   const trust = fields.trust ?? "trusted-local";
   if (typeof trust !== "string" || !VALID_TRUSTS.has(trust)) {
     throw new Error(`Role "${name}": trust must be trusted-local|untrusted-web.`);
+  }
+  if (trust === "untrusted-web") {
+    if (!tools.every((t) => WEB_TOOLS.has(t))) {
+      throw new Error(`Role "${name}": untrusted-web roles may only carry WebSearch, WebFetch.`);
+    }
+    if (!fields.readOnly || fields.loadSettings || workspace !== "empty-tmp") {
+      throw new Error(`Role "${name}": untrusted-web roles need readOnly: true, loadSettings: false and workspace: empty-tmp.`);
+    }
   }
 
   let outputSchema: string | undefined;
@@ -300,7 +318,8 @@ export function buildBrief(role: RoleProfile, task: string, cwd: string, transpo
   }
   lines.push(
     "[CONTEXT]",
-    `Target repository / cwd: ${cwd}`,
+    // A web worker reads untrusted pages: it gets no local path to leak or act on.
+    ...(role.trust === "untrusted-web" ? [] : [`Target repository / cwd: ${cwd}`]),
     `Role: ${role.name} (${role.readOnly ? "read-only" : "bounded-write"})`,
     "",
     "[TASK]",
@@ -320,14 +339,39 @@ export function buildBrief(role: RoleProfile, task: string, cwd: string, transpo
 }
 
 /** Validate guardrails and construct the exact host command for headless or AOS launch. */
+// The model a Codex `baseline` launch runs on: `model` in the profile's config.toml, which
+// `codex exec` reads when no `-m` is passed. Null when unset or unreadable.
+export function codexBaselineModel(codexHome = process.env.CODEX_HOME || join(homedir(), ".codex")): string | null {
+  try {
+    const model = parseToml(readFileSync(join(codexHome, "config.toml"), "utf8")).model;
+    return typeof model === "string" && model ? model : null;
+  } catch {
+    return null;
+  }
+}
+
 export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
   const { role } = opts;
   const transport: DelegateTransport = opts.transport ?? role.transport;
   const active = opts.activeHost === undefined ? detectActiveHost() : opts.activeHost;
-  const harness: DelegateHarness = opts.harness ?? (role.harness === "auto" ? active ?? "claude" : role.harness);
-
+  // The worker runs on the host the caller is on; the role's own harness only outside any host.
+  const fallback = role.harness === "auto" ? null : role.harness;
+  const harness = opts.harness ?? active ?? fallback;
+  if (!harness) {
+    throw new Error(`Role "${role.name}" cannot detect the active host; pass --harness <claude|agy|codex|grok|freehand>.`);
+  }
   if (!VALID_HARNESSES.has(harness)) {
     throw new Error(`Unsupported harness "${harness}".`);
+  }
+  if (harness !== role.harness && !role.hostOverrides[harness]) {
+    const declared = [role.harness, ...Object.keys(role.hostOverrides)].filter((h) => h !== "auto");
+    throw new Error(`Role "${role.name}" has no verified profile for ${harness} (declared: ${declared.join(", ")}). Report it as blocked or pass --harness with a declared host.`);
+  }
+  if (role.trust === "untrusted-web" && opts.allowRoBash) {
+    throw new Error(`Role "${role.name}" is untrusted-web: --allow-ro-bash would hand fetched pages a shell.`);
+  }
+  if (role.trust === "untrusted-web" && transport === "aos") {
+    throw new Error(`Role "${role.name}" is untrusted-web: --via aos runs with the host's full permissions; use headless.`);
   }
   if (transport === "aos" && !AOS_HARNESSES.has(harness)) {
     throw new Error(`Agentic OS (--via aos) does not support harness "${harness}". Use headless mode instead.`);
@@ -345,9 +389,20 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
   const model = opts.model ?? override.model ?? role.model;
   const effort: DelegateEffort = opts.effort ?? override.effort ?? role.effort;
 
-  if (EXPENSIVE_MODEL_RE.test(model) && !opts.allowExpensive) {
+  // A Codex alias runs on the profile's model, so the guard judges that one.
+  const alias = harness === "codex" && (model === "baseline" || model === "default");
+  const resolved = alias ? codexBaselineModel(opts.codexHome) : model;
+  // An alias config.toml does not resolve runs on Codex's built-in default, which may be expensive.
+  if (resolved === null && !opts.allowExpensive) {
     throw new Error(
-      `Refusing launch on expensive model "${model}" without --allow-expensive (CLAUDE.md §Agents and skills).`,
+      `Refusing Codex ${model}: config.toml sets no model, so Codex picks its own default. Pass --model with a cheaper Codex model, or --allow-expensive.`,
+    );
+  }
+  const guarded = resolved ?? model;
+  if (EXPENSIVE_MODEL_RE.test(guarded) && !opts.allowExpensive) {
+    const source = guarded === model ? "" : ` (Codex ${model}, from config.toml; pass --model with a cheaper Codex model)`;
+    throw new Error(
+      `Refusing launch on expensive model "${guarded}"${source} without --allow-expensive (CLAUDE.md §Agents and skills).`,
     );
   }
   if (isSecurityPrompt(opts.task) && /haiku/i.test(model)) {
@@ -396,6 +451,9 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
         : role.readOnly
           ? ["--restricted", ...leanSettings, "--system-prompt", role.body]
           : ["--setting-sources", "", ...leanSettings, "--system-prompt", role.body]),
+      // dontAsk denies any tool without an allow rule, and --restricted loads none. Bash stays under the
+      // loaded settings and hooks. Keep this before the positional brief: the flag is variadic.
+      ...(role.readOnly ? ["--allowedTools", tools.filter((t) => t !== "Bash").join(",")] : []),
       "--permission-mode", role.permissionMode,
       "--max-budget-usd", String(role.maxBudgetUsd),
       ...(role.outputSchemaCompact ? ["--json-schema", role.outputSchemaCompact] : []),
@@ -419,7 +477,9 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
       "--effort", effort,
       "--output-format", "stream-json",
       "--disable-slash-commands",
-      ...(role.readOnly ? ["--sandbox", "--mode", "plan"] : []),
+      // `--mode plan` has no effect next to `--disable-slash-commands` (agy 1.5.29 warns); a
+      // read-only role is held by the sandbox plus deny rules, which win over any allow.
+      ...(role.readOnly ? ["--sandbox", "--settings", JSON.stringify({ permissions: { deny: opts.allowRoBash ? ["write_file(*)", "edit_file(*)"] : ["command(*)", "write_file(*)", "edit_file(*)"] } })] : []),
       ...(role.outputSchema ? ["--json-schema", role.outputSchema] : []),
       ...(opts.resumeSessionId ? ["--resume", opts.resumeSessionId] : []),
       `-p=${briefText}`,
@@ -428,18 +488,17 @@ export function buildLaunchSpec(opts: LaunchOptions): LaunchSpec {
   }
 
   if (harness === "codex") {
-    if (opts.resumeSessionId) {
-      const argv = ["codex", "exec", "resume", opts.resumeSessionId, "-"];
-      return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, stdin: briefText, briefText };
-    }
-    const argv = ["codex", "exec"];
-    if (model !== "default" && model !== "baseline") argv.push("-m", model);
+    const argv = opts.resumeSessionId ? ["codex", "exec", "resume"] : ["codex", "exec"];
+    if (!alias) argv.push("-m", model);
     argv.push("-c", `model_reasoning_effort=${effort}`);
     if (tools.includes("WebSearch")) argv.push("-c", "web_search=live");
-    if (role.readOnly) argv.push("-s", "read-only");
-    if (!opts.keepSession) argv.push("--ephemeral");
+    // `exec resume` has no -s flag; the config key holds the same sandbox.
+    if (role.readOnly) argv.push(...(opts.resumeSessionId ? ["-c", 'sandbox_mode="read-only"'] : ["-s", "read-only"]));
+    if (!opts.resumeSessionId && !opts.keepSession) argv.push("--ephemeral");
+    // codex exec refuses a folder outside a git repo, and an empty-tmp workspace never is one.
+    if (role.workspace === "empty-tmp") argv.push("--skip-git-repo-check");
     if (role.outputSchema) argv.push("--output-schema", role.outputSchema);
-    argv.push("-C", opts.workDir, "-");
+    argv.push(...(opts.resumeSessionId ? [opts.resumeSessionId, "-"] : ["-C", opts.workDir, "-"]));
     return { harness, transport, model, effort, loadSettings, tools, workDir: opts.workDir, argv, stdin: briefText, briefText };
   }
 
@@ -472,13 +531,25 @@ export function parseClaudeStream(text: string): StreamMetrics {
   let costUsd: number | null = null;
   let answer = "";
   let sessionId: string | undefined;
+  let error: string | undefined;
+  let result = false;
   const seen = new Set<string>();
+  const toolIds = new Set<string>();
+  const toolCalls: Record<string, number> = {};
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let o: any;
     try { o = JSON.parse(line); } catch { continue; }
     if (!sessionId && typeof o.session_id === "string" && o.session_id) {
       sessionId = o.session_id;
+    }
+    // One assistant message spans several lines; count each tool_use block once.
+    if (o.type === "assistant" && Array.isArray(o.message?.content)) {
+      for (const c of o.message.content) {
+        if (c?.type !== "tool_use" || typeof c.name !== "string" || (c.id && toolIds.has(c.id))) continue;
+        if (c.id) toolIds.add(c.id);
+        toolCalls[c.name] = (toolCalls[c.name] ?? 0) + 1;
+      }
     }
     if (o.type === "assistant" && o.message?.usage && !(o.message.id && seen.has(o.message.id))) {
       if (o.message.id) seen.add(o.message.id);
@@ -490,6 +561,11 @@ export function parseClaudeStream(text: string): StreamMetrics {
       }
     }
     if (o.type === "result") {
+      result = true;
+      // Exit 0 and a structured answer do not prove the work ran: a denied tool is a failure.
+      const denied = Array.isArray(o.permission_denials) ? o.permission_denials.map((d: any) => String(d?.tool_name ?? "?")) : [];
+      const failed = o.is_error === true ? String(o.subtype || "error result") : "";
+      error = [failed, denied.length ? `permission denied: ${[...new Set(denied)].join(", ")}` : ""].filter(Boolean).join("; ") || undefined;
       if (typeof o.total_cost_usd === "number") costUsd = o.total_cost_usd;
       if (typeof o.session_id === "string" && o.session_id) sessionId = o.session_id;
       if (o.structured_output !== undefined && o.structured_output !== null) {
@@ -499,7 +575,8 @@ export function parseClaudeStream(text: string): StreamMetrics {
       }
     }
   }
-  return { firstCtx, turns, costUsd, answer, ...(sessionId ? { sessionId } : {}) };
+  if (!result) error = "no result event";
+  return { firstCtx, turns, costUsd, answer, ...(sessionId ? { sessionId } : {}), ...(error ? { error } : {}), toolCalls };
 }
 
 /** Parse Antigravity (`agy`) `--output-format stream-json` stdout. */
@@ -508,6 +585,8 @@ export function parseAgyStream(text: string): StreamMetrics {
   let turns = 0;
   let answer = "";
   let sessionId: string | undefined;
+  let error: string | undefined;
+  let result = false;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
     let o: any;
@@ -524,9 +603,17 @@ export function parseAgyStream(text: string): StreamMetrics {
         turns++;
       }
     }
-    if (o.event === "result" && typeof o.result?.response === "string") {
-      answer = o.result.response;
+    if (o.event === "result" && o.result) {
+      result = true;
+      const r = o.result;
+      if (typeof r.response === "string") answer = r.response;
+      const denied = Array.isArray(r.denied_actions) ? r.denied_actions : [];
+      const deniedText = denied.length ? `denied actions: ${denied.map((d: unknown) => (typeof d === "string" ? d : JSON.stringify(d))).join(", ")}` : "";
+      const failed = r.status === "ERROR" || (typeof r.error === "string" && r.error);
+      error = [failed ? String(r.error || r.status) : "", deniedText].filter(Boolean).join("; ") || (answer.trim() ? undefined : "empty response");
     }
   }
-  return { firstCtx, turns, costUsd: null, answer, ...(sessionId ? { sessionId } : {}) };
+  // A stream cut before its result (a crash, a kill, an empty stdout) has no answer to trust.
+  if (!result) error = "no result event";
+  return { firstCtx, turns, costUsd: null, answer, ...(sessionId ? { sessionId } : {}), ...(error ? { error } : {}) };
 }

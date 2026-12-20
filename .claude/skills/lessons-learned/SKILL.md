@@ -1,12 +1,12 @@
 ---
 name: lessons-learned
 description: >-
-  Consulta y amplía el registro entre proyectos de errores reales (lessons learned),
-  cada uno con su evidencia y la regla que aplicar. Se lee en toda review de un diff o
-  una PR y al comprobar que un fix aguanta; se amplía cuando el feedback de una review
-  destapa un error que se repetiría. Úsala para "revisa la PR", "haz un repaso para
-  saber si lo hemos solucionado", "¿lo hemos arreglado?", "did we fix it", "apunta esta
-  lección". No es para guardar una preferencia o un dato del proyecto (la memoria).
+  Consulta y amplía el registro entre proyectos de errores reales (lessons learned), cada
+  uno con su evidencia y su regla. Se lee en toda review de un diff o una PR y al
+  comprobar que un fix aguanta; se amplía cuando el feedback de una review destapa un
+  error que se repetiría. Úsala para "revisa la PR", "haz un repaso para saber si lo hemos
+  solucionado", "¿lo hemos arreglado?", "did we fix it", "apunta esta lección". No es para
+  guardar una preferencia o un dato del proyecto (la memoria).
 disable-model-invocation: false
 ---
 
@@ -36,8 +36,7 @@ works without that addon and must not discover or activate it automatically.
 | **memory** (`memory/*.md`) | Facts about Oriol, his preferences, project state: how to work *with him*. **Per-machine cache**: it lives under `~/.claude/projects/<path>/memory/` and does not travel between machines | Auto-injected every session |
 
 A lesson belongs in exactly **one** layer. Anything that must survive the machine is
-written here (or in `docs/`), never only in memory: four `feedback-*` memories cited
-by evals and docs were lost that way; G9–G12 now hold them. When an entry has a memory sibling, this file points at it: no copies.
+written here (or in `docs/`), never only in memory (G9–G12 were lost that way). When an entry has a memory sibling, this file points at it: no copies.
 
 ## Triggers
 
@@ -51,11 +50,14 @@ by evals and docs were lost that way; G9–G12 now hold them. When an entry has 
 
 ## Admission rule: three conditions, all mandatory
 
-1. **Real evidence**: a concrete PR, finding or lost cycle. "Good practice" with no
-   incident behind it is not a lesson; it is filler, and it dilutes the ones that matter.
+1. **Real evidence**: a concrete PR, finding or lost cycle. Good practice with no
+   incident behind it is filler.
 2. **Not already default behavior**: if the model does it right without being told
    (tutorial material: "comments explain why, not what"): it does not enter.
 3. **Cross-repo reach**: tied to one stack or company → its private reference, not the tables below. A promotion needs human privacy review; keep the detailed evidence private and link to the shared rule instead of copying it.
+
+Prefer a check or hook, then a repo rule (`REVIEW.md`, a path rule), then a lesson; prune a
+lesson a check covers.
 
 Entry format: a `| Lesson | Rule to apply |` row here, and its evidence (where it bit us) in `references/evidence.md`.
 
@@ -91,7 +93,7 @@ Entry format: a `| Lesson | Rule to apply |` row here, and its evidence (where i
 | **G26: A check the user asked for is part of the deliverable** | Every check named in the ask or the DoD (coverage, a specific test run, a lint, a manual flow) is run and its result reported; one that cannot run is declared as skipped with the reason. Running the default checks instead does not satisfy it |
 | **G27: The purpose comes before the design** | Open every non-trivial plan with who will use the result and which problem it solves for them, with its source (the ticket or the user's words); ask only when it cannot be deduced. A piece that does not serve that purpose is removed or justified in one line. Sibling: G19 |
 | **G28: A doubt is not a decision, and "Recommended" says what it rests on** | An answer that carries a question mark or a hedge is restated in one line before anything is built on it, and asked again only when the restatement has to choose between options. A recommended option states what was read or run to back it; between options that serve the purpose equally, recommend the one with less code; an idea the user already gave stays among the options until it is assessed |
-| **G29: What was decided stays decided, and stays written** | Before proposing or defending a design, read the decisions already taken on what you touch (ticket, review threads, memory, lessons); reopen one only with a new fact, and name it. Save a user's order, or a reviewer's written preference the user accepted, in its durable home (memory, the lessons layer, a ticket comment) in the same turn: a note that lives only in an uncommitted file is lost with its checkout |
+| **G29: What was decided stays decided, and stays written** | Before proposing or defending a design, read the decisions already taken on what you touch (ticket, review threads, memory, lessons); reopen one only with a new fact, and name it. Save a user's order, or a reviewer's written preference the user accepted, in the same turn: in `CLAUDE.md` or a rule if it must bind, else memory, the lessons layer or a ticket comment: a note that lives only in an uncommitted file is lost with its checkout |
 | **G30: A follow-up promised in a thread is recorded the same day** | "That goes to another ticket" means the ticket is drafted in that turn, and the reply cites its key once it exists |
 | **G31: A git hook is never skipped** | Mechanised: CLAUDE.md §Hard rules, Hooks + `remote-git-gate.ts` (handler (3) in `rules/paths/hooks.md`) |
 

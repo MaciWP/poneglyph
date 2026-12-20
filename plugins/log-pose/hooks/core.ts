@@ -283,10 +283,9 @@ export function phaseHint(tool: string, input: Readonly<Record<string, unknown>>
   if (!p || hinted.has(p.skill) || !known.has(p.skill)) return null;
   if ([...loaded].some((n) => n.split(":").pop() === p.skill)) return null;
   if (tool === "Artifact" && (input.action ?? "publish") !== "publish") return null;
-  // The router takes a one-line task, and the critic a fixed brief that Poneglyph's
-  // .claude/hooks/router/agent-hooks.ts already checks (this assumes those hooks are installed);
-  // refusing either would only cost a step.
-  if (tool === "Agent" && (input.subagent_type === "prompt-router" || input.subagent_type === "critic")) return null;
+  // The router takes a one-line task that Poneglyph's .claude/hooks/router/agent-hooks.ts already
+  // writes (this assumes those hooks are installed); refusing it would only cost a step.
+  if (tool === "Agent" && input.subagent_type === "prompt-router") return null;
   return { skill: p.skill, text: `Log Pose: Skill(${p.skill}) is not loaded; ${p.hint}` };
 }
 

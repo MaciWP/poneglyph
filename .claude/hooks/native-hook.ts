@@ -12,7 +12,8 @@ import { noteOnce, noteOutput } from "./design-file-hint";
 import { readHookStdin } from "./lib/hook-stdin";
 import { ROUTER_PENDING_LINE, routablePrompt, routerNoteFile, routerTurnFile, takeRouterNote } from "./prompt-router";
 import { BYPASS_REASON, hookBypasses, judge, recursiveRemoval, remoteActions } from "./lib/remote-git";
-import { recordFreehandPreBash, resetLoopState, takeLoopNote } from "./lib/loop-guard";
+import { recordFreehandPreBash, resetLoopState, stageLoopNote, takeLoopNote } from "./lib/loop-guard";
+import { takeMemoryNote } from "./lib/memory-note";
 
 export type NativeHost = "codex" | "grok" | "agy" | "freehand";
 type Payload = Record<string, unknown>;
@@ -41,9 +42,14 @@ const CODEX_HINT_LINES: ReadonlyMap<string, string> = new Map([
   [ROUTING_LINES.quick, "Quick-lookup shape → consider lower reasoning effort via `/model` in the Codex interactive CLI. Launch alternative: `codex -c model_reasoning_effort=low` (shape-only suggestion, session state unknown, playbook §4)."],
 ]);
 
+// agy has `/model` and `/effort`, so only the context ceiling, a Claude command, is dropped.
+const AGY_HINT_LINES: ReadonlyMap<string, string> = new Map([
+  [FLOW_HINT_LINE, "Feature-shaped task → consider /flow-lifecycle, the full lifecycle (Skill flow: scope→plan→test-plan→build→review→retro)."],
+]);
+
 /** Rewrites the shared hint into what the target host actually offers. */
-function translateHintForCodex(injection: string): string {
-  return injection.split("\n").map(line => CODEX_HINT_LINES.get(line) ?? line).join("\n");
+function translateHint(injection: string, lines: ReadonlyMap<string, string>): string {
+  return injection.split("\n").map(line => lines.get(line) ?? line).join("\n");
 }
 
 /** Paths a Codex patch adds or updates, in patch order. */
@@ -86,9 +92,11 @@ function startRouter(host: NativeHost, payload: Payload, routable: boolean): voi
 }
 
 // The router note and another note (the Codex design-file note) share one context field.
+// Grok reads context only here, so its memory index rides the first tool call that runs.
 function withRouterNote(host: NativeHost, payload: Payload, output: HookOutput | null): HookOutput | null {
   const session = sessionOf(payload);
-  const notes = [session ? takeRouterNote(session) : null, session ? takeLoopNote(host, session) : null].filter(Boolean);
+  const memory = host === "grok" ? takeMemoryNote(host, session, typeof payload.cwd === "string" ? payload.cwd : process.cwd()) : null;
+  const notes = [memory, session ? takeRouterNote(session) : null, session ? takeLoopNote(host, session) : null].filter(Boolean);
   if (!notes.length) return output;
   const other = output?.hookSpecificOutput?.additionalContext;
   const joined = notes.join("\n\n");
@@ -133,10 +141,32 @@ const injected = (lines: string[]): HookOutput | null => {
 // block, only `decision: deny` does. Stop's systemMessage is not shown, so what Codex gets at
 // Stop reaches agy's model on the next PreInvocation, through `injectSteps`. Every event
 // carries `conversationId`, `cwd` and `lastUserInput`.
+// agy's file tools carry the path in `args.Path` (antigravity.google/docs/hooks). PreToolUse
+// output reaches agy's model only as a deny, so the design-file note is staged in the
+// loop-guard note store under its own key and delivered once by the next PreInvocation.
+const AGY_FILE_TOOLS = ["write_file", "edit_file"];
+const designKey = (session: string) => `design:${session}`;
+// A memory failure must not cost the turn its other notes (the secret warning among them).
+function agyMemoryNote(session: string | null, payload: Payload): string {
+  return takeMemoryNote("agy", session, typeof payload.cwd === "string" ? payload.cwd : process.cwd()) ?? "";
+}
+
+function stageAgyDesignNote(payload: Payload, args: Payload): void {
+  const session = typeof payload.conversationId === "string" ? payload.conversationId : null;
+  if (!session || typeof args.Path !== "string" || process.env.PONEGLYPH_DELEGATE === "1") return;
+  const note = noteOnce({ cwd: typeof payload.cwd === "string" ? payload.cwd : process.cwd(), session, paths: [args.Path] });
+  if (note) stageLoopNote("agy", designKey(session), note);
+}
+
 async function handleAgy(event: string, payload: Payload): Promise<HookOutput | null> {
   const prompt = typeof payload.lastUserInput === "string" ? payload.lastUserInput : null;
   if (event === "PreToolUse") {
     const call = object(payload.toolCall);
+    if (AGY_FILE_TOOLS.includes(String(call.name))) {
+      // Best-effort: a malformed payload yields no note instead of a hook error.
+      try { stageAgyDesignNote(payload, object(call.args)); } catch { /* no note */ }
+      return null;
+    }
     if (call.name !== "run_command") return null;
     const command = object(call.args).CommandLine;
     if (typeof command !== "string") throw new Error("Expected a shell command string.");
@@ -144,6 +174,8 @@ async function handleAgy(event: string, payload: Payload): Promise<HookOutput | 
     return reason ? { decision: "deny", reason } : null;
   }
   if (event !== "PreInvocation") return null;
+  // A delegate worker (`delegate.ts`) has nobody typing: no router, scan or hint per turn.
+  if (process.env.PONEGLYPH_DELEGATE === "1") return null;
   const session = typeof payload.conversationId === "string" ? payload.conversationId : null;
   if (!session || prompt === null) return null;
   // Every model call of a turn runs PreInvocation; the first one with a new message starts the
@@ -154,7 +186,8 @@ async function handleAgy(event: string, payload: Payload): Promise<HookOutput | 
   const mark = createHash("sha256").update(`${session}\n${prompt}`).digest("hex");
   let last: string | null = null;
   try { last = readFileSync(turnFile, "utf8"); } catch { /* first turn */ }
-  if (last === mark) return injected([takeRouterNote(session) ?? "", takeLoopNote("agy", session) ?? ""]);
+  const design = takeLoopNote("agy", designKey(session)) ?? "";
+  if (last === mark) return injected([takeRouterNote(session) ?? "", takeLoopNote("agy", session) ?? "", design]);
   mkdirSync(dirname(turnFile), { recursive: true });
   writeFileSync(turnFile, mark);
   resetLoopState("agy", session);
@@ -162,8 +195,12 @@ async function handleAgy(event: string, payload: Payload): Promise<HookOutput | 
   const routable = routablePrompt(JSON.stringify(routerPayload), process.env, process.platform, "agy") !== null;
   startRouter("agy", routerPayload, routable);
   const secrets = typeof payload.cwd === "string" ? buildStopResponse(await checkModifiedFiles(payload.cwd)) : null;
+  const hint = analyzePayload(JSON.stringify({ prompt })).injection;
   return injected([
+    agyMemoryNote(session, payload),
+    hint ? translateHint(hint, AGY_HINT_LINES) : "",
     routable ? ROUTER_PENDING_LINE : "",
+    design,
     secrets ? `Poneglyph's secret check on the modified files found this; tell the user before anything else:\n${secrets.systemMessage}` : "",
   ]);
 }
@@ -206,9 +243,11 @@ export async function handleNativeHook(host: NativeHost, event: string, input: u
   // Grok takes no UserPromptSubmit or Stop context. Routing and review use the shared runtime rule.
   if (host === "grok") return null;
   if (event === "UserPromptSubmit") {
-    if (typeof payload.prompt === "string" && /^\s*\$[a-z][\w-]*(?:\s|$)/i.test(payload.prompt)) return null;
-    const hint = analyzePayload(JSON.stringify(payload));
-    const context = [hint.injection ? translateHintForCodex(hint.injection) : "", routable ? ROUTER_PENDING_LINE : ""].filter(Boolean).join("\n");
+    const memory = takeMemoryNote(host, sessionOf(payload), typeof payload.cwd === "string" ? payload.cwd : process.cwd());
+    // A `$skill` prompt gets no hint, but the session's first one still carries the memory index.
+    const skillCall = typeof payload.prompt === "string" && /^\s*\$[a-z][\w-]*(?:\s|$)/i.test(payload.prompt);
+    const hint = skillCall ? { injection: "" } : analyzePayload(JSON.stringify(payload));
+    const context = [memory ?? "", hint.injection ? translateHint(hint.injection, CODEX_HINT_LINES) : "", !skillCall && routable ? ROUTER_PENDING_LINE : ""].filter(Boolean).join("\n");
     return context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: context } } : null;
   }
   if (event === "Stop") {

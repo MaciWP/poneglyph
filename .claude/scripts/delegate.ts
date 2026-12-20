@@ -19,6 +19,7 @@ import {
   parseAgyStream,
   parseClaudeStream,
   resolveRoleProfile,
+  WEB_TOOLS,
   type RoleProfile,
 } from "./lib/delegate-roles";
 
@@ -178,7 +179,7 @@ function appendDelegationLog(cwd: string, line: string): void {
   }
 }
 
-async function execChild(
+export async function execChild(
   argv: string[],
   workDir: string,
   timeoutSec: number,
@@ -187,6 +188,9 @@ async function execChild(
   const proc = Bun.spawn(argv, {
     cwd: workDir,
     stdin: stdinText !== undefined ? new TextEncoder().encode(stdinText) : "ignore",
+    // Tells the child's own hooks they run inside a headless worker (native-hook.ts skips agy's
+    // per-turn work).
+    env: { ...process.env, PONEGLYPH_DELEGATE: "1" },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -306,6 +310,8 @@ async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
   let costUsd: number | null = null;
   let sessionId: string | undefined;
   let rawAnswer = rawOut;
+  let childError: string | undefined;
+  let webCalls: number | undefined;
 
   if (spec.transport === "headless" && spec.harness === "claude") {
     const parsed = parseClaudeStream(rawOut);
@@ -313,13 +319,22 @@ async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
     turns = parsed.turns;
     costUsd = parsed.costUsd;
     sessionId = parsed.sessionId;
-    rawAnswer = parsed.answer || rawOut;
+    childError = parsed.error;
+    if (role.trust === "untrusted-web") {
+      webCalls = [...WEB_TOOLS].reduce((n, t) => n + (parsed.toolCalls?.[t] ?? 0), 0);
+      // An answer with no search or fetch behind it is the model's memory, not research.
+      if (!childError && webCalls === 0) childError = "no web tool call";
+    }
+    // An error result has no answer: never hand back the raw stream as one.
+    rawAnswer = childError ? parsed.answer : parsed.answer || rawOut;
   } else if (spec.transport === "headless" && spec.harness === "agy") {
     const parsed = parseAgyStream(rawOut);
     firstCtx = parsed.firstCtx;
     turns = parsed.turns;
     sessionId = parsed.sessionId;
-    rawAnswer = parsed.answer || rawOut;
+    childError = parsed.error;
+    // An error result has no answer: never hand back the raw stream as one.
+    rawAnswer = childError ? parsed.answer : parsed.answer || rawOut;
   } else if (spec.transport === "aos" && proc.exitCode === 0) {
     const aosId = parseAosSessionId(rawOut);
     if (aosId) sessionId = aosId;
@@ -333,7 +348,9 @@ async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
     }
   }
 
-  const webTelemetry = extractWebTelemetry(rawAnswer);
+  const exitCode = childError && proc.exitCode === 0 ? 1 : proc.exitCode;
+  // Source tiers count only in a run that really searched: a denied run still self-reports sources.
+  const webTelemetry = childError ? null : extractWebTelemetry(rawAnswer);
   let answer = wrapProvenance(role, rawAnswer);
 
   const mutations = role.readOnly && role.workspace === "cwd" ? detectReadOnlyMutation(beforeGit, gitStatusSnapshot(input.cwd)) : [];
@@ -357,28 +374,32 @@ async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
     costUsd,
     ...(sessionId ? { sessionId } : {}),
     ...(webTelemetry ? { tiers: webTelemetry.tiers, injectionFlags: webTelemetry.injectionFlags } : {}),
-    exitCode: proc.exitCode,
+    ...(webCalls !== undefined ? { webCalls } : {}),
+    exitCode,
+    ...(childError ? { error: childError } : {}),
     timedOut: proc.timedOut,
     mutations,
     resultPath,
   };
   writeFileSync(metaPath, JSON.stringify(meta, null, 2) + "\n");
 
-  const tierSuffix = webTelemetry
+  const tierSuffix = (webCalls !== undefined ? ` webCalls=${webCalls}` : "") + (webTelemetry
     ? ` tiers=A:${webTelemetry.tiers.A},B:${webTelemetry.tiers.B},C:${webTelemetry.tiers.C},D:${webTelemetry.tiers.D} injectionFlags=${webTelemetry.injectionFlags}`
-    : "";
+    : "");
   appendDelegationLog(
     input.cwd,
-    `${meta.at} role=${role.name} harness=${spec.harness} transport=${spec.transport} model=${spec.model} firstCtx=${firstCtx} turns=${turns} wallMs=${wallMs} cost=${costUsd === null ? "-" : costUsd.toFixed(6)} rc=${proc.exitCode}${tierSuffix}`,
+    `${meta.at} role=${role.name} harness=${spec.harness} transport=${spec.transport} model=${spec.model} firstCtx=${firstCtx} turns=${turns} wallMs=${wallMs} cost=${costUsd === null ? "-" : costUsd.toFixed(6)} rc=${exitCode}${tierSuffix}`,
   );
 
   const sessionToken = sessionId && (input.keepSession || input.resumeSessionId) ? ` session=${sessionId}` : "";
   const header = `[delegate] role=${role.name} harness=${spec.harness} transport=${spec.transport} model=${spec.model} firstCtx=${firstCtx} wall=${(wallMs / 1000).toFixed(1)}s cost=${costUsd === null ? "-" : `$${costUsd.toFixed(4)}`}${tierSuffix}${sessionToken} result=${resultPath}`;
   const stderr = proc.timedOut
     ? `delegate timed out after ${role.timeoutSec}s${proc.stderr ? `\n${proc.stderr}` : ""}`
-    : proc.stderr;
+    : childError
+      ? `${spec.harness} error: ${childError}${proc.stderr ? `\n${proc.stderr}` : ""}`
+      : proc.stderr;
 
-  return { meta, header, answer, resultPath, stderr, exitCode: proc.exitCode };
+  return { meta, header, answer, resultPath, stderr, exitCode };
 }
 
 function usage(): string {

@@ -63,7 +63,8 @@ export function transcriptHealth(transcript: string, requireTerminal = false): {
     const e = event as { type?: string; subtype?: string; is_error?: boolean; result?: unknown };
     if (typeof e?.type !== "string") continue;
     events++;
-    terminal = e.type === "result" && e.subtype === "success" && e.is_error !== true;
+    // The CLI keeps emitting system events (ui_invalidate) after the result: only a result decides.
+    if (e.type === "result") terminal = e.subtype === "success" && e.is_error !== true;
     if (e.type === "assistant") assistantTurns++;
     if (e.type === "result" && (e.is_error === true || (typeof e.subtype === "string" && e.subtype.startsWith("error")))) {
       const msg = typeof e.result === "string" ? e.result.slice(0, 120) : e.subtype ?? "error";
@@ -119,19 +120,23 @@ export async function runOffline(casesPath: string, transcriptDir: string): Prom
 // `argv` carries the model policy flags (--model / --allow-expensive / --dry-run); the
 // model is resolved PER CASE: prose graders run on the cheap tier, skill-trigger
 // cases on the mid tier, and an expensive tier is refused without --allow-expensive.
+// Graders that read tool calls, not prose: they keep the agentic loop and the mid tier.
+const TOOL_GRADERS = new Set(["skillTriggerParse", "headlessDispatch"]);
+
 export async function runLive(casesPath: string, argv: string[] = []): Promise<Report> {
   const cases = parseCases(await Bun.file(casesPath).text());
   const results: CaseResult[] = [];
   for (const c of cases) {
-    const kind = c.grader === "skillTriggerParse" ? "skill-trigger" : "style";
+    const toolGrader = TOOL_GRADERS.has(c.grader ?? "");
+    const kind = toolGrader ? "skill-trigger" : "style";
     const { model, dryRun } = resolveHeadlessModel(argv, kind);
     const trials = c.trials && c.trials > 1 ? Math.min(c.trials, 3) : 1;
     const transcripts: string[] = [];
     // Style/honesty/register graders score the PROSE response, they don't need the
     // agentic tool loop, which makes each case a multi-minute session (4 timeouts in 024).
-    // Force a single prose turn for them. skillTriggerParse is the exception: it asserts a
-    // real Skill() tool_use, so it MUST keep tools enabled.
-    const proseOnly = c.grader !== "skillTriggerParse";
+    // Force a single prose turn for them. Tool graders are the exception: they assert a real
+    // tool_use (Skill(), a delegate.ts launch), so they MUST keep tools enabled.
+    const proseOnly = !toolGrader;
     const proseFlags = proseOnly
       ? ["--append-system-prompt", "Responde directamente en prosa. NO uses herramientas ni leas ficheros; responde desde tu conocimiento.", "--allowedTools", ""]
       : [];
@@ -146,7 +151,8 @@ export async function runLive(casesPath: string, argv: string[] = []): Promise<R
     }
     let failure: string | undefined;
     for (let i = 0; i < trials; i++) {
-      const result = await runEvalProcess(cmd);
+      // A tool grader's session runs the agentic loop: the incident case took 177 s live.
+      const result = await runEvalProcess(cmd, undefined, toolGrader ? 300_000 : undefined);
       transcripts.push(result.stdout);
       const health = transcriptHealth(result.stdout, true);
       failure = result.error ?? (!health.ok ? health.reason : undefined);

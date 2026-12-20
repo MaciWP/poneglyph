@@ -177,6 +177,14 @@ describe("generated AGENTS.md (doctrine + system prompt)", () => {
     expect(content.indexOf("doctrine body")).toBeLessThan(content.indexOf("system prompt body"));
   });
 
+  it("drops a line that is only a Claude @ import, and keeps an @ inside prose", () => {
+    const link = makeLink();
+    writeFileSync(link.source, "doctrine body, see @mention\n\n@~/.claude/memory-global/MEMORY.md\n");
+    const content = generatedContent(link)!;
+    expect(content).not.toContain("memory-global");
+    expect(content).toContain("doctrine body, see @mention");
+  });
+
   it("content-equal generated file is linked; edited sources make it stale", () => {
     const link = makeLink();
     writeFileSync(link.dest, generatedContent(link)!);

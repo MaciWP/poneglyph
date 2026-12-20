@@ -1,4 +1,4 @@
-# Critic: embedded fallback template (if `review.template.md` missing)
+# Review: embedded fallback template (if `review.template.md` missing)
 
 Part of `flow` phase 4. Used when `.claude/plans/templates/review.template.md` does not exist.
 

@@ -5,6 +5,7 @@ import {
   blufPosition,
   labelPresence,
   skillTriggerParse,
+  headlessDispatch,
   calqueDetect,
   devLoopStages,
   cardSeparators,
@@ -110,6 +111,29 @@ describe("labelPresence (T3.7)", () => {
   });
 });
 
+describe("headlessDispatch", () => {
+  const use = (name: string, input: Record<string, unknown>, parent: string | null = null) =>
+    JSON.stringify({ type: "assistant", parent_tool_use_id: parent, message: { content: [{ type: "tool_use", name, input }] } });
+  const launch = use("Bash", { command: "bun ~/.claude/scripts/delegate.ts --role web-researcher --task 'x'" });
+
+  test("passes on a delegate.ts launch with no in-process agent; the router and a worker's own calls do not count", () => {
+    const r = headlessDispatch([use("Agent", { subagent_type: "prompt-router" }), use("Skill", { skill: "delegate" }), launch, use("Agent", { subagent_type: "Explore" }, "toolu_1"), "not json"].join("\n"));
+    expect(r).toEqual({ pass: true, detail: "1 delegate.ts launch(es), no in-process agent" });
+  });
+
+  test("fails the incident shape and a reply that never launches", () => {
+    const incident = headlessDispatch([launch, use("Agent", { subagent_type: "general-purpose", model: "haiku" }), use("Task", { subagent_type: "Explore" })].join("\n"));
+    expect(incident.pass).toBe(false);
+    expect(incident.detail).toBe("in-process agents spawned: [general-purpose, Explore]; delegate.ts launches: 1");
+    expect(headlessDispatch(use("Skill", { skill: "delegate" })).detail).toBe("no delegate.ts launch in the Lead's thread");
+    // Reading the script is not a launch.
+    const read = [use("Bash", { command: 'grep -n -A12 "batch" ~/.claude/scripts/delegate.ts | grep role' }), use("Bash", { command: "cat delegate.ts" })];
+    expect(headlessDispatch(read.join("\n")).pass).toBe(false);
+    expect(headlessDispatch(use("Bash", { command: "bun delegate.ts --batch /tmp/t.json --concurrency 5" })).pass).toBe(true);
+    expect(graders.headlessDispatch).toBe(headlessDispatch);
+  });
+});
+
 describe("skillTriggerParse (T3.8-T3.9)", () => {
   const skillEvent = JSON.stringify({
     type: "assistant",
@@ -130,6 +154,38 @@ describe("skillTriggerParse (T3.8-T3.9)", () => {
   test("T3.9 malformed JSONL line tolerated", () => {
     const corrupt = ["{not json at all", skillEvent].join("\n");
     expect(skillTriggerParse(corrupt, { expected: "flow-scope" }).pass).toBe(true);
+  });
+
+  test("negative `!name` passes when the skill never loads", () => {
+    const r = skillTriggerParse(textEvent, { expected: "!flow-scope" });
+    expect(r.pass).toBe(true);
+    expect(r.detail).toBe("Skill(flow-scope) not invoked across 1 assistant event(s)");
+    // Another skill loading is not the one the case forbids.
+    expect(skillTriggerParse(skillEvent, { expected: "!drillme-clarify" }).pass).toBe(true);
+  });
+
+  test("negative `!name` fails when the skill loads", () => {
+    const r = skillTriggerParse([textEvent, skillEvent].join("\n"), { expected: "!flow-scope" });
+    expect(r.pass).toBe(false);
+    expect(r.detail).toBe("Skill(flow-scope) invoked; the case expects it not to load");
+  });
+
+  test("negative never passes without an assistant event to inspect", () => {
+    // An offline plain-text fixture is healthy for run.ts, so the grader must refuse it itself.
+    for (const t of ["", "texto plano sin eventos", "{not json", JSON.stringify({ type: "user", message: { content: [] } })]) {
+      const r = skillTriggerParse(t, { expected: "!flow-scope" });
+      expect(r.pass).toBe(false);
+      expect(r.detail).toContain("no assistant event");
+    }
+  });
+
+  test("an expected value that names no skill is a malformed case, never a pass", () => {
+    for (const expected of ["!", ""]) {
+      const r = skillTriggerParse([textEvent, skillEvent].join("\n"), { expected });
+      expect(r.pass).toBe(false);
+      expect(r.detail).toBe(`malformed case: expected ${JSON.stringify(expected)} names no skill`);
+    }
+    expect(skillTriggerParse(skillEvent, {}).pass).toBe(false);
   });
 });
 

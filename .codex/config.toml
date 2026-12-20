@@ -6,3 +6,6 @@ model_auto_compact_token_limit = 300000
 
 [skills]
 max_context_tokens = 800
+
+[features]
+memories = false

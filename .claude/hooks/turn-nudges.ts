@@ -7,8 +7,8 @@
 //
 // A Stop block would force a full extra model turn, so nothing here blocks:
 //   PostToolUse (mid-turn, rides the next request): router note unanswered · last visible note in
-//     English · Poneglyph config edited without `harness-config` loaded · six read-only calls in a
-//     row with no `Explore` launched (1,125 such runs in 30 days, 44 M characters read by the Lead).
+//     English · Poneglyph config edited without `harness-config` loaded · eight read-only calls in a
+//     row with no scout launched (runs of six: 1,125 in 30 days, 44 M characters read by the Lead).
 //   UserPromptSubmit (next turn): the previous turn closed on a decision asked as plain text.
 // Each reminder fires once per turn (config: once per session). One line per reminder in
 // `<project>/.claude/learned/turn-nudges.log` is both the log and the marker. Claude only:
@@ -20,7 +20,7 @@ import { appendLog } from "./instructions-loaded";
 import { learnedLog } from "./lib/paths";
 import { readHookStdin } from "./lib/hook-stdin";
 import { noteRun } from "./lib/run-log";
-import { launchesExplore, nextReadStreak, READ_STREAK } from "../scripts/lib/read-calls";
+import { launchesScout, nextReadStreak, READ_STREAK } from "../scripts/lib/read-calls";
 
 export type NudgeKind = "router" | "english" | "config" | "question" | "reads";
 
@@ -32,7 +32,7 @@ export interface TurnState {
   lastText: string | null;
   asks: number;
   reads: number; // current run of consecutive read-only calls
-  explores: number; // `Explore` agents launched this turn
+  explores: number; // scouts launched this turn: `delegate.ts` workers or `Explore`
 }
 
 export interface TailState {
@@ -82,7 +82,7 @@ export function readTail(jsonl: string): TailState {
       if (b?.type === "tool_use" && b.name === "AskUserQuestion") turn.asks++;
       if (b?.type === "tool_use" && typeof b.name === "string" && !(b.id && counted.has(b.id))) {
         if (b.id) counted.add(b.id);
-        if (launchesExplore(b.name, b.input)) turn.explores++;
+        if (launchesScout(b.name, b.input)) turn.explores++;
         turn.reads = nextReadStreak(turn.reads, b.name, b.input);
       }
       if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
@@ -123,7 +123,7 @@ export const NUDGE_TEXT: Record<NudgeKind, string> = {
   english: "The last visible note was written in English; the house style keeps every visible text in es-ES, progress notes included.",
   config: "This edits Poneglyph configuration and `harness-config` is not loaded in this session; the doctrine loads it before any skill, rule, hook, setting or style change.",
   question: "The previous answer ended on a decision asked as plain text; the house style asks decisions through AskUserQuestion with the recommended option first.",
-  reads: `This turn has made ${READ_STREAK} or more read-only calls in a row in the main session and launched no \`Explore\`; the doctrine sends reads of three or more files, an unknown place, logs or the web to \`Explore\` on the cheapest tier, one per area.`,
+  reads: `This turn has made ${READ_STREAK} or more read-only calls in a row in the main session and launched no scout; the doctrine sends a sweep too wide for a handful of reads, an unknown place, logs or the web to \`Skill(delegate)\` workers (\`code-explorer\`, \`doc-reader\`, \`web-researcher\`) or \`Explore\` on the cheapest tier, one per area.`,
 };
 
 function alreadyNudged(log: string, session: string, kind: NudgeKind, key: string): boolean {

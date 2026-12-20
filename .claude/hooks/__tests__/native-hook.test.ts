@@ -10,6 +10,8 @@ import { ignoreLearned } from "./learned-fixture";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
 
 setDefaultTimeout(SPAWN_TEST_TIMEOUT_MS);
+// These contracts assert exact outputs; the memory note has its own tests (memory-note.test.ts).
+process.env.PONEGLYPH_MEMORY_NOTE = "0";
 
 describe("native hook contracts", () => {
   it("applies one command decision through Codex and Grok payloads", async () => {
@@ -263,5 +265,66 @@ describe("native hook: agy context through PreInvocation", () => {
     // Other events and a payload with no message add nothing.
     expect(await handleNativeHook("agy", "Stop", { conversationId: session, cwd: dir })).toBeNull();
     expect(await handleNativeHook("agy", "PreInvocation", { conversationId: session, cwd: dir })).toBeNull();
+  });
+
+  it("a feature-shaped message gets the shape hint once, without Claude-only commands", async () => {
+    // Long enough for the router: keep it from spawning a real one.
+    const router = process.env.PONEGLYPH_ROUTER;
+    process.env.PONEGLYPH_ROUTER = "off";
+    try {
+      const session = `agy-hint-${process.pid}-${Date.now()}`;
+      const call = () => handleNativeHook("agy", "PreInvocation", { conversationId: session, lastUserInput: "quiero llevar esta funcionalidad de principio a fin" });
+      const text = (await call())?.injectSteps?.map((s) => s.systemMessage.systemMessage).join("\n") ?? "";
+      expect(text).toContain("/flow-lifecycle");
+      expect(text).not.toContain("/autocompact");
+      expect(await call()).toBeNull();
+      // A message that already invokes a command gets no hint.
+      const slash = await handleNativeHook("agy", "PreInvocation", { conversationId: `${session}-s`, lastUserInput: "/flow-lifecycle quiero una nueva funcionalidad" });
+      expect(slash?.injectSteps?.map((s) => s.systemMessage.systemMessage).join("\n") ?? "").not.toContain("Feature-shaped");
+    } finally {
+      if (router === undefined) delete process.env.PONEGLYPH_ROUTER;
+      else process.env.PONEGLYPH_ROUTER = router;
+    }
+  });
+
+  it("an agy edit of a UI file brings the design note once, at the next model call", async () => {
+    const dir = ignoreLearned(mkdtempSync(join(tmpdir(), "native-agy-design-")));
+    const session = `agy-design-${process.pid}-${Date.now()}`;
+    const edit = (Path: string, name = "edit_file", s = session) =>
+      handleNativeHook("agy", "PreToolUse", { conversationId: s, cwd: dir, lastUserInput: "sigue así", toolCall: { name, args: { Path } } });
+    const invoke = (s = session) => handleNativeHook("agy", "PreInvocation", { conversationId: s, cwd: dir, lastUserInput: "sigue así", invocationNum: 0 });
+    const notes = async (s = session) => (await invoke(s))?.injectSteps?.map((x) => x.systemMessage.systemMessage).join("\n") ?? "";
+    // Outside the project or not a UI file: no note.
+    expect(await edit("/elsewhere/App.tsx")).toBeNull();
+    expect(await edit(join(dir, "src", "util.ts"), "write_file")).toBeNull();
+    expect(await notes()).not.toContain("Design file:");
+    // A UI file in the project: the file tool is never denied, the note comes once.
+    expect(await edit(join(dir, "src", "App.tsx"))).toBeNull();
+    expect(await notes()).toContain("Design file: none found");
+    expect(await edit(join(dir, "src", "Other.tsx"), "write_file")).toBeNull();
+    expect(await notes()).not.toContain("Design file:");
+    // Another session gets its own note; a delegate worker never stages one.
+    expect(await edit(join(dir, "src", "App.tsx"), "write_file", `${session}-b`)).toBeNull();
+    expect(await notes(`${session}-b`)).toContain("Design file:");
+    process.env.PONEGLYPH_DELEGATE = "1";
+    try {
+      expect(await edit(join(dir, "src", "App.tsx"), "edit_file", `${session}-d`)).toBeNull();
+    } finally {
+      delete process.env.PONEGLYPH_DELEGATE;
+    }
+    expect(await notes(`${session}-d`)).not.toContain("Design file:");
+    // A malformed file-tool payload is no hook error.
+    expect(await handleNativeHook("agy", "PreToolUse", { conversationId: session, toolCall: { name: "edit_file", args: null } })).toBeNull();
+  });
+
+  it("a delegate worker gets nothing per turn", async () => {
+    process.env.PONEGLYPH_DELEGATE = "1";
+    try {
+      const session = `agy-delegate-${process.pid}-${Date.now()}`;
+      expect(await handleNativeHook("agy", "PreInvocation", { conversationId: session, lastUserInput: "quiero llevar esta funcionalidad de principio a fin" })).toBeNull();
+      expect(existsSync(routerTurnFile(session))).toBe(false);
+    } finally {
+      delete process.env.PONEGLYPH_DELEGATE;
+    }
   });
 });

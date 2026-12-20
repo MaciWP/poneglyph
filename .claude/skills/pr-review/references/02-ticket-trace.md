@@ -40,6 +40,7 @@ Rules:
 - `✗` names what is ABSENT and where it was looked for; a claim of absence is also verified (Grep, not memory).
 - `⚠` names exactly what to verify or ask.
 - An AC with no evidence found defaults to `✗`, never to "probably fine".
+- A change that no AC asks for is a Scope finding.
 - ACs out of the PR's declared scope (split into another ticket/PR) → mark `—` with the
   pointer, don't punish the score.
 

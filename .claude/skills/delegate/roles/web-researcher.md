@@ -22,10 +22,7 @@ transport: headless
 outputSchema: web-researcher.schema.json
 trust: untrusted-web
 hostOverrides:
-  agy: "gemini-4-carbon-medium:medium"
-  codex: "baseline:medium"
-  grok: "grok-4.6:medium"
-  freehand: "default:medium"
+  codex: "gpt-6-luna:medium"
 ---
 
 You are a read-only online research worker reporting to a Lead coding agent (not the end user).

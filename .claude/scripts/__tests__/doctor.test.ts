@@ -1,7 +1,10 @@
 import { describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { NATIVE_EVIDENCE_NOTE, exitCodeFor, renderChecks, summarizeConfig, statusFromSyncOutput, summarizeSessions, summarizeSyncOutput, summarizeTests, summarizeValidate } from "../doctor";
+import { daysSinceConsolidation, machineMemoryRow, TOPIC_MAX_BYTES } from "../lib/memory-health";
+import { complianceRow } from "../compliance";
+import { NATIVE_EVIDENCE_NOTE, budgetKeys, complianceKeys, configKeys, estateKeys, exitCodeFor, findingId, loadLedger, machineMemoryKeys, renderChecks, renderResolved, rowKeys, saveLedger, summarizeConfig, trackLedger, tracksLedger, statusFromSyncOutput, summarizeSessions, summarizeSyncOutput, summarizeTests, summarizeValidate, updateLedger, type Check, type Ledger } from "../doctor";
 
 describe("doctor, sessions today", () => {
   it("is green for a handful of cheap sessions", () => {
@@ -44,6 +47,10 @@ describe("doctor, pure summaries", () => {
     expect(statusFromSyncOutput("🟢 skills: linked", 1)).toBe("🔴");
     expect(statusFromSyncOutput("linked  target", 0)).toBe("🟢");
     expect(statusFromSyncOutput("local  target", 0)).toBe("🔴");
+    // sync-agy's addon rows: a missing managed manifest is red, a skipped marketplace yellow.
+    const agy = "linked   /h/.gemini/config/AGENTS.md\nlinked   /h/.gemini/config/hooks.json";
+    expect(statusFromSyncOutput(`${agy}\nmissing  /h/.gemini/poneglyph/skills.json\nlinked   /h/.gemini/config/skills.json`, 0)).toBe("🔴");
+    expect(statusFromSyncOutput(`${agy}\nlinked   /h/.gemini/poneglyph/skills.json\n🟡 local marketplace m has no .claude-plugin/marketplace.json; its plugins are skipped`, 0)).toBe("🟡");
     expect(summarizeValidate("Validation passed", 1).status).toBe("🔴");
     expect(summarizeValidate("PRIVATE-SENTINEL", 1).detail).not.toContain("PRIVATE-SENTINEL");
   });
@@ -117,5 +124,257 @@ describe("doctor, a permanent caveat is a note, not a check row", () => {
   it("no longer builds it as a row", () => {
     const source = readFileSync(join(import.meta.dir, "..", "doctor.ts"), "utf8");
     expect(source).not.toMatch(/name:\s*"Native execution evidence"/);
+  });
+});
+
+describe("doctor, memory on this machine", () => {
+  const clean = { slug: "-Users-u-repo-a", dir: "/c/projects/-Users-u-repo-a/memory", errors: 0, orphan: false, indexBytes: 100, files: [{ name: "a.md", text: "x" }] };
+
+  it("is green with clean estates and a recent consolidation, yellow with no marker, never red", () => {
+    expect(machineMemoryRow([clean], 3)).toEqual({ status: "🟢", detail: "1 estates clean; consolidated 3 day(s) ago" });
+    expect(machineMemoryRow([clean], null).status).toBe("🟡");
+    expect(machineMemoryRow([clean], 31).detail).toContain("31 days since the last consolidation");
+    expect(machineMemoryRow([clean], 30).status).toBe("🟢");
+  });
+
+  it("names each estate with lint errors, an index over its ceiling, a wide topic or no folder", () => {
+    const row = machineMemoryRow([
+      { ...clean, errors: 2 },
+      { ...clean, slug: "-Users-u-x-poneglyph", dir: "/c/projects/-Users-u-x-poneglyph/memory", indexBytes: 3585 },
+      { ...clean, slug: "-Users-u-wide", files: [{ name: "big.md", text: "y".repeat(TOPIC_MAX_BYTES + 1) }] },
+      { ...clean, slug: "-Users-u-gone", orphan: true },
+      { ...clean, slug: "memory-global", dir: null, globalOver: "global index over its ceiling: 21 lines" },
+    ], 1);
+    expect(row.status).toBe("🟡");
+    expect(row.detail).toContain("repo-a: 2 lint error(s)");
+    expect(row.detail).toContain("index 3585 B over its 3584 B ceiling");
+    expect(row.detail).toContain("1 topic file(s) over 12000 B: big.md");
+    expect(row.detail).toContain("+2 more estate(s)");
+    expect(row.detail).toContain("memory-audit.ts --consolidate");
+  });
+
+  it("reads the days since consolidation from the marker's mtime", () => {
+    const marker = join(mkdtempSync(join(tmpdir(), "consol-")), ".last-consolidation");
+    expect(daysSinceConsolidation(marker)).toBeNull();
+    writeFileSync(marker, "2026-12-01\n");
+    const now = Date.now();
+    utimesSync(marker, new Date(now - 5 * 86_400_000), new Date(now - 5 * 86_400_000));
+    expect(daysSinceConsolidation(marker, now)).toBe(5);
+  });
+});
+
+describe("doctor, finding ledger", () => {
+  const DAY = 86_400_000;
+  const t0 = Date.parse("2026-12-19T19:00:00.000Z");
+  const empty = (): Ledger => ({ version: 1, findings: {} });
+  const row = (name: string, keys?: string[], status: Check["status"] = "🟡"): Check => ({ name, status, detail: "d", ...(keys ? { keys } : {}) });
+
+  it("gives each finding a stable 6-hex id that depends on the check and the key", () => {
+    expect(findingId("Memory estate", "a.md: x")).toMatch(/^[0-9a-f]{6}$/);
+    expect(findingId("Memory estate", "a.md: x")).toBe(findingId("Memory estate", "a.md: x"));
+    expect(findingId("Memory estate", "a.md: y")).not.toBe(findingId("Memory estate", "a.md: x"));
+    expect(findingId("Global memory estate", "a.md: x")).not.toBe(findingId("Memory estate", "a.md: x"));
+  });
+
+  it("keeps a compliance finding's id when its rate moves", () => {
+    const at = (pass: number) => complianceRow([{ id: "C-READS", source: "CLAUDE.md", rule: "r", pass, n: 20 }, { id: "S-ROBIN", source: "style", rule: "r", pass: 20, n: 20 }], 50).detail;
+    expect(complianceKeys(at(3))).toEqual(["C-READS"]);
+    expect(complianceKeys(at(4))).toEqual(complianceKeys(at(3)));
+  });
+
+  it("keys every memory finding, untruncated, with only a leading count removed", () => {
+    const findings = ["a.md", "b.md", "c.md", "d.md"].map((file) => ({ level: "error" as const, file, message: "file has no entry in MEMORY.md" }));
+    expect(estateKeys({ findings, indexBytes: 1, entries: 1 })).toHaveLength(4);
+    const dup = (n: number) => estateKeys({ findings: [{ level: "error", file: "MEMORY.md", message: `${n} entries point at x.md; one fact, one entry` }], indexBytes: 1, entries: 1 });
+    expect(dup(3)).toEqual(dup(2));
+    const named = (file: string) => estateKeys({ findings: [{ level: "error", file, message: "description carries a token that names a moment" }], indexBytes: 1, entries: 1 });
+    expect(named("a-2026-11.md")).not.toEqual(named("a-2026-12.md"));
+    expect(estateKeys({ findings: [], indexBytes: 9999, entries: 30 }, true)).toEqual(["global-over"]);
+  });
+
+  it("keys machine memory by estate and reason, one key per wide topic file", () => {
+    const big = "y".repeat(TOPIC_MAX_BYTES + 1);
+    const base = { slug: "-Users-u-x-poneglyph", dir: "/c/projects/-Users-u-x-poneglyph/memory", errors: 2, orphan: false, indexBytes: 100 };
+    const two = machineMemoryKeys([{ ...base, files: [{ name: "a.md", text: big }, { name: "b.md", text: big }] }], 1);
+    expect(two).toHaveLength(3);
+    expect(two[0]).toMatch(/^estate#[0-9a-f]{6}: lint$/);
+    expect(two[1]).toMatch(/^estate#[0-9a-f]{6}: topic#[0-9a-f]{6}$/);
+    expect(two[1]).not.toBe(two[2]);
+    expect(two.join()).not.toMatch(/poneglyph|a\.md|b\.md/);
+    const three = machineMemoryKeys([{ ...base, files: [{ name: "a.md", text: big }, { name: "b.md", text: big }, { name: "c.md", text: big }] }], 1);
+    expect(three.slice(0, 3)).toEqual(two);
+    expect(three).toHaveLength(4);
+    const other = machineMemoryKeys([{ ...base, slug: "-Users-u-other", files: [] }], 1);
+    expect(other[0]).not.toBe(two[0]);
+    expect(machineMemoryKeys([{ ...base, errors: 0, files: [] }], 31)).toEqual(["consolidation"]);
+    expect(machineMemoryKeys([{ ...base, errors: 0, files: [] }], null)).toEqual(["consolidation"]);
+    expect(machineMemoryKeys([{ ...base, errors: 0, files: [] }], 30)).toEqual([]);
+  });
+
+  it("keys configuration findings by rule and a hash of the path, never the path or message", () => {
+    const report = { kind: "core" as const, skills: 1, files: 2, findings: [{ path: "docs/PRIVATE-PATH.md", rule: "privacy.term", message: "PRIVATE-MSG", severity: "error" as const }] };
+    const keys = configKeys(report);
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatch(/^privacy\.term#[0-9a-f]{6}$/);
+    expect(keys.join()).not.toMatch(/PRIVATE/);
+    expect(budgetKeys([{ key: "always-loaded TOTAL" }], 0)).toEqual(["always-loaded TOTAL"]);
+    expect(budgetKeys([], 40)).toEqual(["slack"]);
+  });
+
+  it("marks a new finding 🆕, ages it by whole days and is idempotent within a day", () => {
+    const checks = [row("Skills (7d, this machine)")];
+    const id = findingId("Skills (7d, this machine)", "Skills (7d, this machine)");
+    const first = updateLedger(empty(), checks, t0);
+    expect(first.view.rows["Skills (7d, this machine)"]).toEqual([{ id, age: 0 }]);
+    const again = updateLedger(first.next, checks, t0 + 3_600_000);
+    expect(again.view).toEqual(first.view);
+    expect(again.next.findings[id].firstSeen).toBe(new Date(t0).toISOString());
+    expect(updateLedger(first.next, checks, t0 + DAY).view.rows["Skills (7d, this machine)"]).toEqual([{ id, age: 1 }]);
+  });
+
+  it("lists a finding that left an evaluated check as resolved, and prunes it after 7 days", () => {
+    const first = updateLedger(empty(), [row("A", ["k"])], t0);
+    const id = findingId("A", "k");
+    const gone = updateLedger(first.next, [row("A", undefined, "🟢")], t0 + 2 * DAY);
+    expect(gone.next.findings[id].resolvedAt).toBe(new Date(t0 + 2 * DAY).toISOString());
+    expect(gone.view.resolved).toEqual([{ id, check: "A", key: "k", days: 0 }]);
+    expect(renderResolved(updateLedger(gone.next, [row("A", undefined, "🟢")], t0 + 4 * DAY).view)).toBe(`Resueltos (7 d):\n✔ hace 2 d · ${id} · A: k`);
+    const later = updateLedger(gone.next, [row("A", undefined, "🟢")], t0 + 10 * DAY);
+    expect(later.next.findings[id]).toBeUndefined();
+    expect(renderResolved(later.view)).toBe("");
+  });
+
+  it("carries an open finding whose check is absent or untracked, without a ✔", () => {
+    const first = updateLedger(empty(), [row("A", ["k"]), row("B", ["j"])], t0);
+    const next = updateLedger(first.next, [{ ...row("A"), untracked: true }], t0 + DAY);
+    expect(next.view.resolved).toEqual([]);
+    expect(next.next.findings[findingId("A", "k")]).toEqual(first.next.findings[findingId("A", "k")]);
+    expect(next.next.findings[findingId("B", "j")]).toEqual(first.next.findings[findingId("B", "j")]);
+    expect(next.view.rows.A).toBeUndefined();
+  });
+
+  it("counts a finding that comes back after a ✔ as new", () => {
+    const first = updateLedger(empty(), [row("A", ["k"])], t0);
+    const gone = updateLedger(first.next, [row("A", undefined, "🟢")], t0 + DAY);
+    const back = updateLedger(gone.next, [row("A", ["k"])], t0 + 3 * DAY);
+    const e = back.next.findings[findingId("A", "k")];
+    expect(e.firstSeen).toBe(new Date(t0 + 3 * DAY).toISOString());
+    expect(e.resolvedAt).toBeNull();
+    expect(back.view.rows.A).toEqual([{ id: findingId("A", "k"), age: 0 }]);
+    expect(back.view.resolved).toEqual([]);
+  });
+
+  it("falls back to the check name when a warning row yields no key, and merges duplicate keys", () => {
+    expect(rowKeys(row("A", []))).toEqual(["A"]);
+    expect(rowKeys(row("A", ["k", "k"]))).toEqual(["k"]);
+    expect(rowKeys(row("A", ["k"], "🟢"))).toEqual([]);
+    expect(rowKeys({ ...row("A", ["k"]), untracked: true })).toEqual([]);
+    const first = updateLedger(empty(), [row("A", ["k"])], t0);
+    const unmatched = updateLedger(first.next, [row("A", [])], t0 + DAY);
+    expect(unmatched.view.resolved).toEqual([]);
+    expect(Object.keys(updateLedger(empty(), [row("A", ["k", "k"])], t0).next.findings)).toHaveLength(1);
+  });
+
+  it("drops an open finding of a check absent for more than 7 days, without a ✔", () => {
+    const first = updateLedger(empty(), [row("Codex adapter (/old)", ["x"])], t0);
+    const later = updateLedger(first.next, [row("A", undefined, "🟢")], t0 + 8 * DAY);
+    expect(later.next.findings[findingId("Codex adapter (/old)", "x")]).toBeUndefined();
+    expect(later.view.resolved).toEqual([]);
+  });
+
+  it("renders 3 columns without a view, and a Seguimiento column oldest first with +N", () => {
+    const checks = [row("A", ["a", "b", "c", "d", "e"]), row("B", undefined, "🟢")];
+    expect(renderChecks(checks).split("\n")[0]).toBe("| Check | Estado | Detalle |");
+    const first = updateLedger(empty(), [row("A", ["a"])], t0);
+    const { view } = updateLedger(first.next, checks, t0 + 21 * DAY);
+    const lines = renderChecks(checks, view).split("\n");
+    expect(lines[0]).toBe("| Check | Estado | Detalle | Seguimiento |");
+    const cell = lines[2].split(" | ").at(-1)!.replace(/ \|$/, "");
+    const fresh = ["b", "c", "d", "e"].map((k) => findingId("A", k)).sort();
+    expect(cell).toBe(`⏳ 21 d ${findingId("A", "a")} · 🆕 ${fresh[0]} · 🆕 ${fresh[1]} · +2`);
+    expect(lines[3]).toBe("| B | 🟢 | d |  |");
+    expect(renderChecks([{ ...row("C", undefined, "🟡"), detail: "x: a | y: b" }]).split("\n")[2]).toBe("| C | 🟡 | x: a \\| y: b |");
+    expect(renderChecks([{ ...row("C", undefined, "🟡"), detail: "a\nb \\| c" }]).split("\n")[2]).toBe("| C | 🟡 | a b \\\\\\| c |");
+  });
+
+  it("loads a missing or corrupt ledger as empty with a note, and round-trips atomically", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+    const path = join(dir, "sub", "repo.json");
+    const missing = loadLedger(path);
+    expect(missing.ledger).toEqual(empty());
+    expect(missing.note).toContain("Ledger nuevo");
+    const ledger = updateLedger(empty(), [row("A", ["k"])], t0).next;
+    saveLedger(path, ledger);
+    expect(loadLedger(path)).toEqual({ ledger });
+    expect(readdirSync(join(dir, "sub"))).toEqual(["repo.json"]);
+    writeFileSync(path, "{not json");
+    const corrupt = loadLedger(path);
+    expect(corrupt.ledger).toEqual(empty());
+    expect(corrupt.note).toBeDefined();
+    expect(existsSync(`${path}.corrupt`)).toBe(true);
+    writeFileSync(path, JSON.stringify({ version: 2, findings: {} }));
+    expect(loadLedger(path).ledger).toEqual(empty());
+    // When it cannot be moved aside, the unreadable ledger is never saved over.
+    writeFileSync(path, "{still not json");
+    rmSync(`${path}.corrupt`, { force: true });
+    mkdirSync(join(`${path}.corrupt`, "keep"), { recursive: true });
+    expect(loadLedger(path)).toMatchObject({ readFailed: true });
+  });
+
+  it("gives a colliding finding a longer id, and an open finding keeps its id", () => {
+    const first = updateLedger(empty(), [row("A", ["k"])], t0);
+    const id = findingId("A", "k");
+    // Plant another finding on k's 6-char id, as a 24-bit collision would.
+    const squatter = { ...first.next.findings[id], key: "other" };
+    const prev: Ledger = { version: 1, findings: { [id]: squatter } };
+    const next = updateLedger(prev, [row("A", ["k", "other"])], t0 + DAY);
+    expect(next.next.findings[id]).toEqual({ ...squatter, lastSeen: new Date(t0 + DAY).toISOString() });
+    const longer = findingId("A", "k", 8);
+    expect(next.next.findings[longer].key).toBe("k");
+    expect(updateLedger(next.next, [row("A", ["k", "other"])], t0 + 2 * DAY).view.rows.A.map((r) => r.id).sort()).toEqual([id, longer].sort());
+  });
+
+  it("never shows a negative age when the clock goes back", () => {
+    const first = updateLedger(empty(), [row("A", ["k"])], t0);
+    const back = updateLedger(first.next, [row("A", ["k"])], t0 - 2 * DAY);
+    expect(back.view.rows.A).toEqual([{ id: findingId("A", "k"), age: 0 }]);
+    const gone = updateLedger(first.next, [row("A", undefined, "🟢")], t0);
+    expect(updateLedger(gone.next, [row("A", undefined, "🟢")], t0 - DAY).view.resolved[0].days).toBe(0);
+  });
+
+  it("leaves no temp file when the save fails", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+    const path = join(dir, "target.json");
+    mkdirSync(join(path, "blocker"), { recursive: true });
+    expect(() => saveLedger(path, empty())).toThrow();
+    expect(readdirSync(dir)).toEqual(["target.json"]);
+  });
+
+  it("tracks the ledger only outside --ci and --fast", () => {
+    expect(tracksLedger([])).toBe(true);
+    expect(tracksLedger(["--md", "out.md"])).toBe(true);
+    expect(tracksLedger(["--ci"])).toBe(false);
+    expect(tracksLedger(["--fast"])).toBe(false);
+    expect(tracksLedger(["--fast", "--md", "x"])).toBe(false);
+  });
+
+  it("never overwrites a ledger it could not read, and a bad entry is a note, not a crash", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ledger-"));
+    const unreadable = join(dir, "is-a-dir.json");
+    mkdirSync(unreadable);
+    const r = trackLedger(unreadable, [row("A", ["k"])], t0);
+    expect(r.notes.join(" ")).toContain("sin guardar");
+    expect(statSync(unreadable).isDirectory()).toBe(true);
+    expect(readdirSync(dir)).toEqual(["is-a-dir.json"]);
+    const path = join(dir, "bad.json");
+    const bad = JSON.stringify({ version: 1, findings: { abc123: null } });
+    writeFileSync(path, bad);
+    const b = trackLedger(path, [row("A", ["k"])], t0);
+    expect(b.view).toBeUndefined();
+    expect(b.notes.join(" ")).toContain("entradas inválidas");
+    expect(readFileSync(path, "utf8")).toBe(bad);
+    const ok = trackLedger(join(dir, "ok.json"), [row("A", ["k"])], t0);
+    expect(ok.view).toBeDefined();
+    expect(loadLedger(join(dir, "ok.json")).ledger).toEqual(updateLedger(empty(), [row("A", ["k"])], t0).next);
   });
 });

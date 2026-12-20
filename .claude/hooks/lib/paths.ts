@@ -7,6 +7,12 @@ export function claudeConfigDir(env: NodeJS.ProcessEnv = process.env): string {
   return env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 }
 
+/** The estate every repository shares. Fixed under the home directory, not `claudeConfigDir`:
+ * CLAUDE.md imports it as `@~/.claude/memory-global/MEMORY.md`, which ignores `CLAUDE_CONFIG_DIR`. */
+export function globalMemoryDir(home: string = homedir()): string {
+  return join(home, ".claude", "memory-global");
+}
+
 // The payload cwd follows the agent's `cd`; CLAUDE_PROJECT_DIR stays at the project root, so a
 // log keyed on cwd alone scatters `.claude/learned/` copies into subdirectories.
 export function projectRoot(cwd: unknown): string {

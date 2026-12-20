@@ -16,11 +16,11 @@ The table of principles P1–P8 stays inline in `SKILL.md`; this diagram only re
 ```mermaid
 graph TD
   START["Trabajo para el Lead"] --> BIG{"Eje-1: ¿lectura de contexto grande<br/>(barrido amplio, logs largos, web)?"}
-  BIG -->|"No (1-2 ficheros, grep rápido)"| INLINE["INLINE en main"]
+  BIG -->|"No (unas pocas lecturas o un grep)"| INLINE["INLINE en main"]
   BIG -->|"Sí"| RO{"Eje-2: ¿read-only<br/>(research/exploración/review)?"}
   RO -->|"No → escritura"| OPTIN["INLINE secuencial<br/>salvo OPT-IN explícito del usuario<br/>(ultracode) → agentes en worktree"]
   RO -->|"Sí"| NAT{"Eje-3: ¿NEGOCIAN<br/>interfaces entre sí?"}
-  NAT -->|"No"| AG["Un Explore por zona en un mensaje<br/>(tier barato explícito; panel de DECISIÓN ≥4)"]
+  NAT -->|"No"| AG["Un worker delegate por zona (--batch)<br/>(tier barato; panel de DECISIÓN ≥4)"]
   NAT -->|"Sí → ≥3 dominios"| TEAM["TEAM mode (narrow · experimental)<br/>negocian vía task list (#24316 general-purpose)"]
 ```
 

@@ -9,23 +9,38 @@
 //   --fast   skip `bun test ./.claude/` (the slowest check)
 //   --ci     skip machine-bound sync/session checks; local privacy terms are optional
 //   --md F   also write the table as markdown to F (input for the html-report skill)
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+//
+// Outside --ci and --fast, each 🟡/🔴 finding gets a short stable id and a Seguimiento
+// cell (🆕 first seen < 24 h ago, ⏳ N d open); findings resolved in the last 7 days are
+// listed under the table. The ledger lives per checkout in ~/.claude/doctor/<slug>.json.
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compare, loadSnapshot, measure, ratchetedSnapshotTotal, slack, total } from "./lib/budget";
 import { detectHosts, realProbe } from "./lib/hosts";
 import { check, type Report } from "./check-config";
-import { lintEstate, summarizeEstate } from "./lib/memory-estate";
+import { globalIndexOver, lintEstate, slugOf, summarizeEstate } from "./lib/memory-estate";
 import { collectTranscripts, contextRow, loadTranscripts, summarizeContext } from "./usage-profile";
 import { defaultSkillDirs, knownSkills, loadSkillTurns, skillsRow, summarizeSkills, windowStart } from "./skill-usage";
 import { complianceRow, loadComplianceTurns, summarizeCompliance } from "./compliance";
-import { claudeConfigDir } from "../hooks/lib/paths";
+import { claudeConfigDir, globalMemoryDir } from "../hooks/lib/paths";
+import { repoMemoryDir } from "../hooks/lib/memory-note";
+import { loadEstates, readDir, stemsOf } from "./memory-audit";
+import { CONSOLIDATION_DAYS, daysSinceConsolidation, estateHealth, machineMemoryRow, type EstateHealthInput } from "./lib/memory-health";
+import type { EstateReport } from "./lib/memory-estate";
 
 export type Status = "🟢" | "🟡" | "🔴";
+// The ledger ids hash `name`: renaming a check restarts its findings as 🆕, and the old
+// entries are dropped 7 days after they were last seen.
 export interface Check {
   name: string;
   status: Status;
   detail: string;
+  /** Finding keys, built from the full data, never from the printed detail; no private data. */
+  keys?: string[];
+  /** The row was skipped, unreadable or excluded: it neither records nor resolves findings. */
+  untracked?: true;
 }
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -113,15 +128,210 @@ export function summarizeSessions(models: string[], warnAt = SESSIONS_PER_DAY_WA
 export const NATIVE_EVIDENCE_NOTE =
   "Note: these are configuration checks. They do not establish Codex hook trust, model activation, or MCP connectivity, inspect the native UI and report those gates separately.";
 
-export function renderChecks(checks: Check[]): string {
-  return ["| Check | Estado | Detalle |", "|---|---|---|", ...checks.map((c) => `| ${c.name} | ${c.status} | ${c.detail} |`)].join("\n");
+/** A `|` inside a cell would end it and shift the row. */
+// A cell is one line: a backslash first, so `\|` stays a literal, then the pipe, then line breaks.
+const cellText = (s: string) => s.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+
+export function renderChecks(checks: Check[], view?: LedgerView): string {
+  if (!view) return ["| Check | Estado | Detalle |", "|---|---|---|", ...checks.map((c) => `| ${cellText(c.name)} | ${c.status} | ${cellText(c.detail)} |`)].join("\n");
+  const cell = (name: string) => {
+    const open = view.rows[name] ?? [];
+    const shown = open.slice(0, 3).map((f) => `${f.age ? `⏳ ${f.age} d` : "🆕"} ${f.id}`);
+    return [...shown, ...(open.length > 3 ? [`+${open.length - 3}`] : [])].join(" · ");
+  };
+  return ["| Check | Estado | Detalle | Seguimiento |", "|---|---|---|---|", ...checks.map((c) => `| ${cellText(c.name)} | ${c.status} | ${cellText(c.detail)} | ${cell(c.name)} |`)].join("\n");
+}
+
+// --- finding ledger (pure) ----------------------------------------------------
+
+const DAY_MS = 86_400_000;
+const RESOLVED_DAYS = 7;
+const hex = (s: string, len = 6) => createHash("sha256").update(s).digest("hex").slice(0, len);
+const hex6 = (s: string) => hex(s);
+
+/** 6 hex chars; `updateLedger` passes a longer `len` only to step around a collision. */
+export const findingId = (name: string, key: string, len = 6): string => hex(`${name}\0${key}`, len);
+
+/** Drops a leading count only (`3 entries point at x.md` → `# entries point at x.md`): other
+ *  digits belong to identifiers such as `notes-2026-12.md`. */
+export const normalizeKey = (s: string): string => s.replace(/^\d+ /, "# ");
+
+export function rowKeys(c: Check): string[] {
+  if (c.status === "🟢" || c.untracked) return [];
+  const keys = [...new Set(c.keys ?? [])];
+  return keys.length ? keys : [c.name];
+}
+
+export function estateKeys(report: EstateReport, global = false): string[] {
+  const keys = report.findings.map((f) => `${f.file}: ${normalizeKey(f.message)}`);
+  return global && globalIndexOver(report) ? [...keys, "global-over"] : keys;
+}
+
+const REASON_TOKENS: [RegExp, string][] = [[/^\d+ lint error/, "lint"], [/^orphan\b/, "orphan"], [/^index \d+ B over/, "index-over"], [/^global index over/, "global-over"]];
+
+/** One key per estate and reason of `estateHealth`, one per wide topic file, plus a stale consolidation.
+ *  The estates are other repositories' memory, so slugs, file names and free-text reasons enter
+ *  the key only as hashes: the key is printed with --md. */
+export function machineMemoryKeys(estates: EstateHealthInput[], days: number | null): string[] {
+  const keys = estates.flatMap((e) => {
+    const estate = `estate#${hex6(e.slug)}`;
+    return estateHealth(e).flatMap((why) => {
+      const topics = why.match(/^\d+ topic file\(s\) over \d+ B: (.+)$/);
+      if (topics) return topics[1].split(", ").map((f) => `${estate}: topic#${hex6(f)}`);
+      return [`${estate}: ${REASON_TOKENS.find(([re]) => re.test(why))?.[1] ?? `reason#${hex6(normalizeKey(why))}`}`];
+    });
+  });
+  return days === null || days > CONSOLIDATION_DAYS ? [...keys, "consolidation"] : keys;
+}
+
+export const budgetKeys = (viol: { key: string }[], unlocked: number): string[] => (viol.length ? viol.map((x) => x.key) : unlocked ? ["slack"] : []);
+
+/** Rule plus a hash of the path: the key is printed with --md, so neither path nor message enters it. */
+export const configKeys = (report: Report): string[] => report.findings.map((f) => `${f.rule}#${hex6(f.path)}`);
+
+/** Rule ids under the threshold, read off `complianceRow`'s detail (`C-READS 20 %`). */
+export const complianceKeys = (detail: string): string[] => [...detail.matchAll(/\b([A-Z]+(?:-[A-Z0-9]+)+) \d+ %/g)].map((m) => m[1]);
+
+export interface LedgerEntry { check: string; key: string; status: Status; firstSeen: string; lastSeen: string; resolvedAt: string | null }
+export interface Ledger { version: 1; findings: Record<string, LedgerEntry> }
+export interface LedgerView {
+  /** Open findings per check name, oldest first; `age` in whole days since first seen. */
+  rows: Record<string, { id: string; age: number }[]>;
+  /** Findings resolved in the last 7 days, most recent first. */
+  resolved: { id: string; check: string; key: string; days: number }[];
+}
+
+/** Everything derives from stored timestamps and `now`, never from "the previous run": agents run
+ *  doctor often and would use up the 🆕 before the user sees it. */
+export function updateLedger(prev: Ledger, checks: Check[], now: number): { next: Ledger; view: LedgerView } {
+  const iso = new Date(now).toISOString();
+  // A warning row that fell back to its name (its key parser matched nothing) cannot say which
+  // earlier findings went away, so it resolves none of them.
+  const fellBack = (c: Check) => c.status !== "🟢" && !new Set(c.keys ?? []).size;
+  const evaluated = new Set(checks.filter((c) => !c.untracked && !fellBack(c)).map((c) => c.name));
+  const present = new Set(checks.map((c) => c.name));
+  const next: Ledger = { version: 1, findings: {} };
+  const current = new Set<string>();
+  // An open finding keeps the id it was given; a new one takes the 6-char id unless another
+  // finding already holds it, then a longer prefix of the same hash.
+  const openIds = new Map<string, string>();
+  for (const [id, e] of Object.entries(prev.findings)) if (e.resolvedAt === null) openIds.set(`${e.check}\0${e.key}`, id);
+  const idFor = (name: string, key: string): string => {
+    const kept = openIds.get(`${name}\0${key}`);
+    if (kept && !next.findings[kept]) return kept;
+    const other = (id: string) => { const e = next.findings[id] ?? prev.findings[id]; return !!e && (e.check !== name || e.key !== key); };
+    let len = 6;
+    while (other(findingId(name, key, len)) && len < 64) len += 2;
+    return findingId(name, key, len);
+  };
+  for (const c of checks) {
+    for (const key of rowKeys(c)) {
+      const id = idFor(c.name, key);
+      const old = prev.findings[id];
+      current.add(id);
+      next.findings[id] = old && old.resolvedAt === null
+        ? { ...old, status: c.status, lastSeen: iso }
+        : { check: c.name, key, status: c.status, firstSeen: iso, lastSeen: iso, resolvedAt: null };
+    }
+  }
+  for (const [id, e] of Object.entries(prev.findings)) {
+    if (current.has(id)) continue;
+    if (e.resolvedAt !== null) {
+      if (now - Date.parse(e.resolvedAt) <= RESOLVED_DAYS * DAY_MS) next.findings[id] = e;
+    } else if (evaluated.has(e.check)) next.findings[id] = { ...e, resolvedAt: iso };
+    else if (present.has(e.check) || now - Date.parse(e.lastSeen) <= RESOLVED_DAYS * DAY_MS) next.findings[id] = e;
+  }
+  // A clock set back would give negative ages; they read as today.
+  const days = (at: string) => Math.max(0, Math.floor((now - Date.parse(at)) / DAY_MS));
+  const view: LedgerView = { rows: {}, resolved: [] };
+  const entries = Object.entries(next.findings).sort(([a, x], [b, y]) => x.firstSeen.localeCompare(y.firstSeen) || a.localeCompare(b));
+  for (const [id, e] of entries) {
+    if (e.resolvedAt !== null) view.resolved.push({ id, check: e.check, key: e.key, days: days(e.resolvedAt) });
+    else if (current.has(id)) (view.rows[e.check] ??= []).push({ id, age: days(e.firstSeen) });
+  }
+  view.resolved.sort((a, b) => a.days - b.days || a.id.localeCompare(b.id));
+  return { next, view };
+}
+
+export function renderResolved(view: LedgerView): string {
+  if (!view.resolved.length) return "";
+  return [`Resueltos (${RESOLVED_DAYS} d):`, ...view.resolved.map((r) => `✔ ${r.days ? `hace ${r.days} d` : "hoy"} · ${r.id} · ${r.check}: ${r.key}`)].join("\n");
+}
+
+// --- finding ledger (I/O) -----------------------------------------------------
+
+const emptyLedger = (): Ledger => ({ version: 1, findings: {} });
+
+/** A missing file is a fresh ledger; an unreadable one is moved aside to `.corrupt`. Never throws. */
+/** readFailed: the file exists but could not be read, so saving over it would erase its history. */
+export function loadLedger(path: string): { ledger: Ledger; note?: string; readFailed?: true } {
+  if (!existsSync(path)) return { ledger: emptyLedger(), note: "Ledger nuevo: todos los avisos salen como 🆕." };
+  try {
+    const raw = JSON.parse(readFileSync(path, "utf8"));
+    if (raw?.version === 1 && raw.findings && typeof raw.findings === "object" && !Array.isArray(raw.findings)) return { ledger: raw as Ledger };
+  } catch (e) {
+    if (!(e instanceof SyntaxError)) return { ledger: emptyLedger(), note: `Ledger no legible (${(e as Error).message}); seguimiento sin historial y sin guardar.`, readFailed: true };
+  }
+  try {
+    renameSync(path, `${path}.corrupt`);
+    return { ledger: emptyLedger(), note: `Ledger ilegible, movido a ${path}.corrupt: todos los avisos salen como 🆕.` };
+  } catch (e) {
+    // Still on disk and unread: saving would overwrite the only copy.
+    return { ledger: emptyLedger(), note: `Ledger ilegible y no se pudo apartar (${(e as Error).message}); seguimiento sin guardar.`, readFailed: true };
+  }
+}
+
+/** Atomic: write a sibling temp file, then rename over the ledger. */
+export function saveLedger(path: string, ledger: Ledger): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.tmp`;
+  try {
+    writeFileSync(tmp, `${JSON.stringify(ledger, null, 2)}\n`);
+    renameSync(tmp, path);
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+/** The ledger is machine state: --ci and --fast neither read nor write it. */
+export const tracksLedger = (argv: string[]): boolean => !argv.includes("--ci") && !argv.includes("--fast");
+
+/** Load, update and save the ledger; any failure becomes a note under the table and never stops doctor. */
+export function trackLedger(path: string, checks: Check[], now: number): { view?: LedgerView; notes: string[] } {
+  const loaded = loadLedger(path);
+  const notes = loaded.note ? [loaded.note] : [];
+  let updated: ReturnType<typeof updateLedger>;
+  try {
+    updated = updateLedger(loaded.ledger, checks, now);
+  } catch (e) {
+    return { notes: [...notes, `Ledger con entradas inválidas (${(e as Error).message}); seguimiento omitido y fichero sin tocar.`] };
+  }
+  if (!loaded.readFailed) {
+    try {
+      saveLedger(path, updated.next);
+    } catch (e) {
+      notes.push(`Ledger no guardado (${(e as Error).message}).`);
+    }
+  }
+  return { view: updated.view, notes };
+}
+
+function machineMemoryRowNow(): Pick<Check, "status" | "detail" | "keys" | "untracked"> {
+  try {
+    const estates = loadEstates().map((e) => e.health);
+    const days = daysSinceConsolidation();
+    return { ...machineMemoryRow(estates, days), keys: machineMemoryKeys(estates, days) };
+  } catch (e) {
+    return { status: "🟡", detail: `memory estates unreadable: ${(e as Error).message}`, untracked: true };
+  }
 }
 
 // Reads the estate off disk and turns it into a row. Absence is not a defect; an estate with
 // memories but no index is, because the index is what makes them reachable.
-function readEstate(dir: string): { status: Status; detail: string } {
+function readEstate(dir: string, external: ReadonlySet<string> = new Set(), global = false): Pick<Check, "status" | "detail" | "keys" | "untracked"> {
   try {
-    if (!existsSync(dir)) return { status: "🟡", detail: "no memory directory for this repository" };
+    if (!existsSync(dir)) return { status: "🟡", detail: global ? "no global memory directory" : "no memory directory for this repository" };
     const names = readdirSync(dir).filter((f) => f.endsWith(".md"));
     const index = names.includes("MEMORY.md");
     if (!index) {
@@ -130,9 +340,13 @@ function readEstate(dir: string): { status: Status; detail: string } {
         : { status: "🟡", detail: "memory directory is empty" };
     }
     const files = names.filter((f) => f !== "MEMORY.md").map((f) => ({ name: f, text: readFileSync(join(dir, f), "utf8") }));
-    return summarizeEstate(lintEstate(readFileSync(join(dir, "MEMORY.md"), "utf8"), files));
+    const report = lintEstate(readFileSync(join(dir, "MEMORY.md"), "utf8"), files, external);
+    const row = summarizeEstate(report);
+    const over = global ? globalIndexOver(report) : null;
+    const keys = estateKeys(report, global);
+    return over && row.status === "🟢" ? { status: "🟡", detail: `${over} (${row.detail})`, keys } : { ...row, keys };
   } catch (e) {
-    return { status: "🔴", detail: `estate unreadable: ${(e as Error).message}` };
+    return { status: "🔴", detail: `estate unreadable: ${(e as Error).message}`, untracked: true };
   }
 }
 
@@ -163,7 +377,7 @@ async function main(): Promise<void> {
 
   // Same detector as /sync-poneglyph: a host that is not installed is skipped, not red.
   const hosts = new Map(detectHosts(realProbe()).map((h) => [h.name, h]));
-  const skipped = (name: string): Check => ({ name, status: "🟡", detail: "not installed on this machine, skipped" });
+  const skipped = (name: string): Check => ({ name, status: "🟡", detail: "not installed on this machine, skipped", untracked: true });
   if (!ci) {
     if (hosts.get("claude")!.installed) {
       const sc = await run(["bun", ".claude/scripts/sync-claude.ts", "--status"]);
@@ -192,7 +406,7 @@ async function main(): Promise<void> {
   if (hosts.get("claude")!.cli) {
     const v = await run(["claude", "plugin", "validate", ".claude"]);
     checks.push({ name: "Structure (claude plugin validate)", ...summarizeValidate(v.out, v.code) });
-  } else checks.push({ name: "Structure (claude plugin validate)", status: "🟡", detail: "claude CLI not on PATH, structural validation skipped" });
+  } else checks.push({ name: "Structure (claude plugin validate)", status: "🟡", detail: "claude CLI not on PATH, structural validation skipped", untracked: true });
 
   if (!fast) {
     const t = await run(["bun", "test", "./.claude/"]);
@@ -201,8 +415,8 @@ async function main(): Promise<void> {
     const tcErrors = (tc.out.match(/error TS\d+/g) ?? []).length;
     checks.push({ name: "Types (bun run typecheck)", status: tc.code === 0 ? "🟢" : "🔴", detail: tc.code === 0 ? "no type errors" : tcErrors ? `${tcErrors} type errors` : `tsc exited ${tc.code}` });
   } else {
-    checks.push({ name: "Suite (bun test ./.claude/)", status: "🟡", detail: "skipped (--fast)" });
-    checks.push({ name: "Types (bun run typecheck)", status: "🟡", detail: "skipped (--fast)" });
+    checks.push({ name: "Suite (bun test ./.claude/)", status: "🟡", detail: "skipped (--fast)", untracked: true });
+    checks.push({ name: "Types (bun run typecheck)", status: "🟡", detail: "skipped (--fast)", untracked: true });
   }
 
   const snapshot = loadSnapshot(join(here, "lib"));
@@ -217,13 +431,15 @@ async function main(): Promise<void> {
       name: "Always-loaded budget",
       status: viol.length ? "🔴" : unlocked ? "🟡" : "🟢",
       detail: viol.length ? viol.map((x) => `${x.key} ${x.snapshot}→${x.current}`).join("; ") : unlocked ? `${unlocked} B unlocked, bun .claude/scripts/budget.ts --tighten` : within,
+      keys: budgetKeys(viol, unlocked),
     });
   }
 
   try {
-    checks.push({ name: "Configuration and privacy", ...summarizeConfig(check(REPO).report) });
+    const report = check(REPO).report;
+    checks.push({ name: "Configuration and privacy", ...summarizeConfig(report), keys: configKeys(report) });
   } catch {
-    checks.push({ name: "Configuration and privacy", status: "🔴", detail: "Validation could not complete; private details withheld." });
+    checks.push({ name: "Configuration and privacy", status: "🔴", detail: "Validation could not complete; private details withheld.", untracked: true });
   }
 
   if (!ci) {
@@ -233,11 +449,8 @@ async function main(): Promise<void> {
     //   auto memory is per GIT REPOSITORY, every worktree of a repo shares one estate.
     // Deriving both from the checkout finds no memory inside a worktree; deriving both from
     // the repository makes "sessions today" report the main checkout's transcripts instead.
-    const slugOf = (p: string) => p.replace(/[\\/:]/g, "-");
     const projDir = join(claudeConfigDir(), "projects", slugOf(REPO));
-    const common = await run(["git", "-C", REPO, "rev-parse", "--path-format=absolute", "--git-common-dir"]);
-    const repoRoot = common.code === 0 && common.out.trim() ? dirname(common.out.trim()) : REPO;
-    const memoryDir = join(claudeConfigDir(), "projects", slugOf(repoRoot), "memory");
+    const memoryDir = repoMemoryDir(REPO);
     const models: string[] = [];
     if (existsSync(projDir)) {
       const today = new Date();
@@ -250,7 +463,8 @@ async function main(): Promise<void> {
         models.push(head.match(/"model":"(claude-[a-z0-9-]+)"/)?.[1] ?? "unknown");
       }
     }
-    checks.push({ name: "Sessions today (this project)", ...summarizeSessions(models) });
+    // Untracked: the count restarts every day, so it would flip between ✔ and 🆕.
+    checks.push({ name: "Sessions today (this project)", ...summarizeSessions(models), untracked: true });
     // Shape of the spend across every project on this machine: the ceiling is 300k by
     // default (`autoCompactWindow`), so messages above it are the sessions that cost.
     const weekFiles = collectTranscripts(join(claudeConfigDir(), "projects"), 7);
@@ -259,20 +473,31 @@ async function main(): Promise<void> {
     checks.push({ name: "Skills (7d, this machine)", ...skillsRow(summarizeSkills(loadSkillTurns(weekFiles, windowStart(7)), knownSkills(defaultSkillDirs()))) });
     // How often the doctrine and the style are followed, by deterministic rule checks (compliance.ts).
     const ruleTurns = loadComplianceTurns(weekFiles, windowStart(7));
-    checks.push({ name: "Rule compliance (7d, this machine)", ...complianceRow(summarizeCompliance(ruleTurns), ruleTurns.length) });
+    const compliance = complianceRow(summarizeCompliance(ruleTurns), ruleTurns.length);
+    checks.push({ name: "Rule compliance (7d, this machine)", ...compliance, keys: complianceKeys(compliance.detail) });
 
     // The index is the only part of the estate loaded into every session, so its size is
     // reported here rather than by budget.ts, which measures the repo and never sees it.
     // An estate with files but no index is broken, not absent: everything past the index is
     // unreachable. A read that throws is reported in its own row, never allowed to abort the table.
-    checks.push({ name: "Memory estate", ...readEstate(memoryDir) });
+    // The global estate loads in every repository, so a repository note may link its slugs.
+    const globalDir = globalMemoryDir();
+    const globalStems = stemsOf(readDir(globalDir));
+    checks.push({ name: "Memory estate", ...readEstate(memoryDir, globalStems) });
+    checks.push({ name: "Global memory estate", ...readEstate(globalDir, new Set(), true) });
+    // Native memory writes skip memory.ts's guards, so wear shows up machine-wide, never red.
+    checks.push({ name: "Memory, this machine", ...machineMemoryRowNow() });
   }
 
-  const table = renderChecks(checks);
+  const { view, notes } = tracksLedger(argv) ? trackLedger(join(claudeConfigDir(), "doctor", `${slugOf(REPO)}.json`), checks, Date.now()) : { view: undefined, notes: [] as string[] };
+  const table = renderChecks(checks, view);
+  const resolved = view ? renderResolved(view) : "";
+  const below = [resolved, NATIVE_EVIDENCE_NOTE].filter(Boolean).join("\n\n");
   console.log(table);
-  console.log(`\n${NATIVE_EVIDENCE_NOTE}`);
+  for (const n of notes) console.log(n);
+  console.log(`\n${below}`);
   if (mdFile) {
-    writeFileSync(mdFile, `# poneglyph doctor, ${new Date().toISOString().slice(0, 10)}\n\n${table}\n\n${NATIVE_EVIDENCE_NOTE}\n`);
+    writeFileSync(mdFile, `# poneglyph doctor, ${new Date().toISOString().slice(0, 10)}\n\n${table}\n\n${below}\n`);
     console.log(`\nmarkdown → ${mdFile}`);
   }
   process.exit(exitCodeFor(checks));

@@ -5,11 +5,12 @@ import { homedir } from "node:os";
 import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { createLink, linkStatus, type CodexLink } from "./sync-codex";
-import { describePolicy, grokConfigPlan } from "./lib/host-config";
+import { describePolicy, grokConfigPlan, grokSkillIgnores } from "./lib/host-config";
 import { backupDestination, hookFilePlan, installHookFile, nativeHookConfig } from "./lib/native-hooks";
 
 // Native keys Poneglyph owns in ~/.grok/config.toml: inherited Claude hooks off (the native
-// adapter replaces them) plus the shared context/effort policy. Other keys survive.
+// adapter replaces them), native memory off (native-hook injects the shared estates) plus the
+// shared context/effort policy and the two skill trash paths. Other keys survive.
 export { grokConfigPlan };
 
 function buildGrokLinks(coreRoot: string, home: string): CodexLink[] {
@@ -18,7 +19,7 @@ function buildGrokLinks(coreRoot: string, home: string): CodexLink[] {
       source: path.join(coreRoot, ".claude", "system-prompts", "poneglyph-sp.md"),
       dest: path.join(home, ".grok", "rules", "poneglyph-sp.md"), type: "file",
     },
-    // Claude resolves the runtime contract natively; only Codex (concatenated) and Grok read it.
+    // Grok reads the runtime contract as a rule. The AGENTS.md hosts embed it.
     {
       source: path.join(coreRoot, ".claude", "docs", "harness-runtime.md"),
       dest: path.join(home, ".grok", "rules", "harness-runtime.md"), type: "file",
@@ -45,7 +46,8 @@ if (import.meta.main) {
     const root = fs.realpathSync.native(path.resolve(import.meta.dir, "../.."));
     const links = buildGrokLinks(root, home);
     const configFile = path.join(home, ".grok", "config.toml");
-    const configPlan = grokConfigPlan(fs.existsSync(configFile) ? fs.readFileSync(configFile, "utf8") : "");
+    const machine = grokSkillIgnores(root, home);
+    const configPlan = grokConfigPlan(fs.existsSync(configFile) ? fs.readFileSync(configFile, "utf8") : "", machine);
     const hookFile = path.join(home, ".grok", "hooks", "poneglyph.json");
     const hooks = nativeHookConfig("grok", root);
     hookFilePlan(hookFile, hooks); // Validate before changing links or settings.
@@ -73,7 +75,7 @@ if (import.meta.main) {
     for (const link of links) console.log(`${linkStatus(link).padEnd(8)} ${link.dest}`);
     console.log(`${hookFilePlan(hookFile, hooks).status.padEnd(8)} ${hookFile}`);
     console.log(`${(fs.existsSync(shared) ? "linked" : "missing").padEnd(8)} shared Claude installation`);
-    const compat = fs.existsSync(configFile) && !grokConfigPlan(fs.readFileSync(configFile, "utf8")).changed;
+    const compat = fs.existsSync(configFile) && !grokConfigPlan(fs.readFileSync(configFile, "utf8"), machine).changed;
     console.log(`${(compat ? "linked" : "stale").padEnd(8)} ${configFile} (${describePolicy("grok")})`);
     console.log("Native inspection and a user session are required to verify effective discovery and hook execution.");
   } catch (e) {

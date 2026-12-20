@@ -33,7 +33,10 @@ detected → it says so and exits without changes.
 
 ## Order and dependencies
 
-Engines run sequentially, fail-fast, always in this order:
+Engines run sequentially, fail-fast, always in this order: Claude → Codex → Grok →
+Antigravity → FreeHand. Codex, Antigravity and FreeHand embed the style twin the Claude
+engine regenerates, and Grok reuses `~/.claude`, so selecting any of them always syncs
+Claude first (the command tells you).
 
 1. **Claude**: links `~/.claude/*`, generates `~/.claude/settings.json` (base + machine
    overlay, validated by `claude doctor`) and regenerates the style twin
@@ -41,8 +44,12 @@ Engines run sequentially, fail-fast, always in this order:
 2. **Codex**: generates `AGENTS.md` (doctrine + twin), links the core skills, generates
    `$name` command entrypoints and the native hooks; removes generated wrappers whose
    command does not exist. Once per profile.
-3. **Grok**: links the style twin and installs its native hook. Grok reuses `~/.claude`, so
-   selecting Grok always syncs Claude first (the command tells you).
+3. **Grok**: links the style twin and installs its native hook.
+4. **Antigravity**: generates `AGENTS.md`, links the core skills and installs the native hook
+   group in `~/.gemini/config`.
+5. **FreeHand**: generates `AGENTS.md`, links the core skills and the shared commands, and
+   installs the native `pre_bash` hook in `~/.freehand`. Antigravity and FreeHand share one
+   engine (`lib/agents-md-host.ts`).
 
 A failing engine stops the run; the summary shows 🟢 ran / 🔴 failed (exit code) / ⚪ not run.
 
@@ -53,7 +60,7 @@ A failing engine stops the run; the summary shows 🟢 ran / 🔴 failed (exit c
 | *(none)* | Preview: each engine shows what it would change |
 | `--status` | Current state of every detected host |
 | `--execute` | Apply changes; asks once for the whole set |
-| `--backup` | Save existing content before replacing; Codex and Grok **require** it when a target already exists |
+| `--backup` | Save existing content before replacing; Codex, Grok, Antigravity and FreeHand **require** it when a target already exists |
 | `--force` | Skip the confirmation; **required** without an interactive terminal (exit 2 otherwise) |
 | `--hosts LIST` | Override detection: `claude,codex,grok,agy,freehand` in any combination, or `all` |
 | `--no-validate` | Skip the `claude doctor` acceptance check of the generated settings.json (Claude only) |

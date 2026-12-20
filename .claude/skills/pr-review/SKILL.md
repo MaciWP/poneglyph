@@ -1,13 +1,12 @@
 ---
 name: pr-review
 description: >-
-  Revisa una PR, una rama o un módulo y da un veredicto: contrasta los criterios de
-  aceptación del ticket con el diff, ejecuta los checks y mira mantenibilidad y
-  rendimiento. Aplica también para valorar los comentarios de review que dejó otra
-  persona y ante código que huele mal o va lento. Úsala para "revisa la PR", "revisa mi
-  rama antes de subirla", "mira este diff", "¿tiene razón el revisor?", "este endpoint
-  va lento". No es para dejar comentarios en borrador en GitHub (pr-comments) ni para
-  verificar tu propio cambio antes de darlo por hecho (changes-verify).
+  Revisa PR, rama o módulo y da un veredicto. Contrasta los criterios de aceptación del
+  ticket con el diff, ejecuta checks y revisa mantenibilidad y rendimiento. Valora
+  comentarios de review ajenos y código que huele mal o va lento. "revisa la PR", "revisa mi
+  rama antes de subirla", "mira este diff", "¿tiene razón el revisor?", "este endpoint va
+  lento". Para comentarios en borrador en GitHub, pr-comments. Para verificar tu propio
+  cambio antes de darlo por hecho, changes-verify.
 disable-model-invocation: false
 argument-hint: "[PR number | PR URL | branch | file-or-module] (empty = local mode: current branch vs base)"
 ---
@@ -32,16 +31,15 @@ spec.md-anchored, /flow-lifecycle Phase 4 after all HUs close), the two never sh
 
 ### 0. Coexistence check
 If the current repo has its own PR-review command/skill (`.claude/commands/review-pr.md`
-or similar), **defer to it and say so**: project-specific criteria beat the generic core.
-This skill is the repo-agnostic default, not an absorption layer.
+or similar), **defer to it and say so**, then still run the final re-check: project-specific
+criteria beat the generic core.
 
 ### 1. Target resolution
 `$ARGUMENTS` is a target ONLY if it looks like one: PR number, PR URL, or a branch that
 verifies via `git rev-parse --verify <arg>`. An existing file or folder, or a request about
 code rather than a change ("huele mal este módulo", "está lento") → **module mode**: run only
 steps 3 (read the code), 4 and 5 with the lenses, then report; there is no diff, ticket or
-score. Anything else (prose, empty) → **local mode**: current branch vs the base branch, plus,
-before a PR, the `critic` on `<base>...<sha>`.
+score. Anything else (prose, empty) → **local mode**: current branch vs the base branch, plus uncommitted and untracked changes.
 State the resolved mode and depth (`references/07-depth-and-verification.md`). A PR you already reviewed → follow-up round
 (`references/04-follow-up-round.md`).
 
@@ -57,7 +55,7 @@ Never invent ticket content (protocol: `references/02-ticket-trace.md`).
 `<target>` is what step 1 resolved, not the local checkout: PR → `gh pr diff <n>` or its
 fetched head ref; else that branch. Run
 `git log --oneline <base>..<target>` + `git diff --stat <base>...<target>` + full diff, state
-the range, then Read every changed file whole; findings need context, not hunks.
+the range (local mode adds `git status`), then Read every changed file whole; findings need context, not hunks.
 
 ### 4. Discover and run the project checks
 Find the check command per `references/03-check-discovery.md` (project CLAUDE.md
@@ -67,8 +65,7 @@ Find the check command per `references/03-check-discovery.md` (project CLAUDE.md
 ### 5. Criteria pass (core + project extension)
 Apply `references/01-criteria-core.md` (Correctness / Tests / Security / Style /
 Scope-discipline / Maintainability / Performance) plus any project-specific criteria found in the repo's rules. It owns the
-weights, the score and the verdict: consequence floor included: a required AC at `✗` or a red
-gate forbids APPROVE. Read it there. Before scoring, run the **lessons pass**: `Skill(lessons-learned)`: cross-repo
+weights, the score, the verdict and its floors. Before scoring, run the **lessons pass**: `Skill(lessons-learned)`: cross-repo
 guards (G6 forbids APPROVE while a merge gate is red) plus the `references/<stack>` file
 matching the diff (Django, React, …). A lesson violated in the diff is a finding like any
 other, quoted with its rule.
@@ -84,7 +81,7 @@ Lens severities map onto the core scale: High → Major, Medium and Low → Mino
 stays Critical. A requested refactor follows the lens's safety classification: risky
 changes need the user's confirmation, and the tests pass after each step.
 
-**Verify before scoring.** Re-check the findings in fresh context (`references/07-depth-and-verification.md`); only confirmed findings score.
+**Verify before scoring.** Re-check the findings in fresh context, then the final re-check (`references/07-depth-and-verification.md`); only confirmed findings score.
 
 ### 6. AC-trace
 For EACH acceptance criterion from step 2: `✓` implemented (evidence: `file:line`) /

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFile
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BUDGET_LINE, SONNET_BUDGET_LINE } from "../lib/haiku-budget";
-import { agentTask, bakedSkills, briefGaps, CRITIC_BRIEF, capFromEnv, criticSpawn, defaultExploreModel, isSecuritySweep, modelNudge, projectLessonsBlock, RETRY_REASON, routerTaskInput, subagentCap } from "../router/agent-hooks";
+import { agentTask, bakedSkills, capFromEnv, defaultExploreModel, headlessNudge, isSecuritySweep, lastHumanPrompt, modelNudge, RETRY_REASON, routerTaskInput, subagentCap } from "../router/agent-hooks";
 import { ignoreLearned } from "./learned-fixture";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
 
@@ -141,6 +141,33 @@ describe("router subagent hooks", () => {
     expect(JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "prompt-router", prompt: "implementa a" } })).hookSpecificOutput.additionalContext).toBeUndefined();
   });
 
+  test("a spawn after the user asked for headless agents gets a delegate note, never a block", () => {
+    const { run, lead } = fixture();
+    const spawn = { subagent_type: "general-purpose", model: "haiku", prompt: "busca X" };
+    // The 2026-12-13 incident prompt, a queued one, and the readings that are not a request.
+    expect(headlessNudge(spawn, "usa headless hasta 20 con agentes baratos ejemplo haiku 5.5")).toContain("Skill(delegate)");
+    expect(headlessNudge({ subagent_type: "Explore" }, "Use HEADLESS workers")).toContain("this Explore Agent");
+    for (const prompt of ["hazlo sin headless", "no headless agents here", "abre un headless browser", "prueba con headless chrome", "busca agentes baratos", null]) {
+      expect(headlessNudge(spawn, prompt)).toBeNull();
+    }
+    expect(headlessNudge({ subagent_type: "prompt-router", prompt: "x" }, "usa headless")).toBeNull();
+    // The prompt is the transcript's last human one: tool results and agent wake-ups do not count.
+    writeFileSync(lead, [
+      { type: "user", message: { content: "primero una cosa" } },
+      { type: "user", message: { content: "usa headless con agentes baratos" } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "sin headless" }] } },
+      { type: "user", origin: { kind: "task-notification" }, message: { content: "sin headless" } },
+    ].map((o) => JSON.stringify(o)).join("\n") + "\n");
+    expect(lastHumanPrompt(lead)).toBe("usa headless con agentes baratos");
+    expect(lastHumanPrompt(undefined)).toBeNull();
+    const out = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: spawn }, "haiku")).hookSpecificOutput;
+    // "allow" comes from the Haiku budget rewrite; the note never denies.
+    expect(out.permissionDecision).not.toBe("deny");
+    expect(out.additionalContext).toBe(headlessNudge(spawn, "usa headless"));
+    writeFileSync(lead, JSON.stringify({ type: "user", message: { content: "hazlo sin headless" } }) + "\n");
+    expect(JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: spawn }, "haiku")).hookSpecificOutput.additionalContext).toBeUndefined();
+  });
+
   test("SubagentStop sends an unreadable answer back once, then logs", () => {
     const { run, agent, logFile } = fixture();
     const stop = { hook_event_name: "SubagentStop", agent_type: "prompt-router", agent_transcript_path: agent, last_assistant_message: "I think you need a." };
@@ -155,95 +182,6 @@ describe("router subagent hooks", () => {
     const answer = '```json\n{"fixes": [], "skills": [{"why": "implement a", "name": "a"}, {"why": "x", "name": "b"}, {"why": "y", "name": "zz"}]}\n```';
     expect(run({ hook_event_name: "SubagentStop", agent_type: "prompt-router", agent_transcript_path: agent, last_assistant_message: answer })).toBe("");
     expect(readFileSync(logFile, "utf8")).toMatch(/via=agent session=sess-123 outcome=ok ms=\d+ skills=a fixes=0 effort=- past=1\n$/);
-  });
-});
-
-describe("criticSpawn", () => {
-  const brief = "MODE: feature\nGOAL: x\nARTEFACT: src/a.ts";
-  test("drops model and effort from a critic call and says so", () => {
-    const { input, note } = criticSpawn({ subagent_type: "critic", prompt: brief, model: "haiku", effort: "low", description: "d" });
-    expect(input).toEqual({ subagent_type: "critic", prompt: brief, description: "d" });
-    expect(note).toContain("dropped");
-  });
-  test("leaves a complete critic call alone when the session has no prompt to append", () => {
-    expect(criticSpawn({ subagent_type: "critic", prompt: brief })).toEqual({ input: null, note: null });
-    expect(criticSpawn({ subagent_type: "critic", prompt: CRITIC_BRIEF.map((b) => `${b}: ${b === "MODE" ? "plan" : "x"}`).join("\n") }, "/nonexistent.jsonl")).toEqual({ input: null, note: null });
-  });
-  test("names what the three required blocks lack", () => {
-    expect(briefGaps(brief)).toEqual([]);
-    expect(briefGaps("MODE: doubt (second round)\nGOAL (verbatim):\n«x»\nARTEFACT (working tree): a.ts")).toEqual([]);
-    expect(briefGaps("Review this change, focus on the tests.")).toHaveLength(3);
-    expect(briefGaps("MODE: plan\nGOAL: x")).toEqual(["`ARTEFACT:` with content"]);
-    expect(briefGaps("MODE: plan\nGOAL:\nARTEFACT: a.ts")).toEqual(["`GOAL:` with content"]);
-    expect(briefGaps("MODE: plan\nGOAL:\nDOD tests pass: the user's words\nARTEFACT: a.ts")).toEqual([]);
-    expect(briefGaps("MODE: plan\nGOAL:\nDOD (agreed): x\nARTEFACT: a.ts")).toEqual(["`GOAL:` with content"]);
-    expect(briefGaps("MODE: feature\nGOAL: x\nARTEFACT:\nPRIOR: feature-1a2b3c4 H1")).toEqual(["`ARTEFACT:` with content"]);
-    expect(briefGaps("MODE: finished feature review\nGOAL: x\nARTEFACT: a.ts")[0]).toContain("`MODE:`");
-    expect(briefGaps("MODE: feature-ish\nGOAL: x\nARTEFACT: a.ts")[0]).toContain("`MODE:`");
-    expect(briefGaps("MODE-extra: plan\nGOAL: x\nARTEFACT: a.ts")[0]).toContain("`MODE:`");
-  });
-  test("denies a brief with a gap, and the deny wins over the model strip", () => {
-    const { input, note, deny } = criticSpawn({ subagent_type: "critic", prompt: "MODE: plan\nGOAL: x", model: "haiku" });
-    expect(deny).toContain("`ARTEFACT:` with content");
-    expect({ input, note }).toEqual({ input: null, note: null });
-  });
-  test("appends the first user entry and the last four, each cut, and skips what no person typed", () => {
-    const { lead } = fixture();
-    const user = (content: string, extra: object = {}) => JSON.stringify({ type: "user", message: { role: "user", content }, ...extra });
-    const ask = (id: string, answers: object, prefilled = false) => [
-      JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id, name: "AskUserQuestion", input: prefilled ? { answers } : {} }] } }),
-      JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "answered" }] }, toolUseResult: { answers } }),
-    ];
-    writeFileSync(lead, [
-      user("<command-message>dev-workflow</command-message>\n<command-name>/dev-workflow</command-name>\n<command-args>primero</command-args>"),
-      ...ask("q0", { "¿Sigo?": "nunca llegó al usuario" }, true), ...ask("q1", { "¿Qué hago?": "reenfoca" }), user("x".repeat(1600)),
-      user("The courier plugin sent a message", { origin: { kind: "plugin", name: "courier" } }),
-      user("<task-notification>\n<tool-use-id>t1</tool-use-id>\n</task-notification>"),
-      user("resumen", { isCompactSummary: true }),
-      JSON.stringify({ type: "attachment", attachment: { type: "queued_command", commandMode: "prompt", prompt: "a mitad de turno" } }),
-      user("p5"), user("último"),
-    ].join("\n"));
-    const added = String(criticSpawn({ subagent_type: "critic", prompt: brief }, lead).input?.prompt).slice(brief.length);
-    expect(added).toStartWith("\n\nUSER-PROMPTS (appended by the harness");
-    expect(added.match(/^\[\d of 6\]/gm)).toEqual(["[1 of 6]", "[3 of 6]", "[4 of 6]", "[5 of 6]", "[6 of 6]"]);
-    expect(added).toContain("[1 of 6] /dev-workflow primero\n");
-    expect(added).toContain(`[3 of 6] ${"x".repeat(1500)} [cut]\n[4 of 6] a mitad de turno`);
-    expect(added).not.toMatch(/reenfoca|nunca llegó|courier|task-notification|resumen/);
-    const noted = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "q2", content: "answered" }] }, toolUseResult: { answers: { "¿Umbral?": "400 €" }, annotations: { "¿Umbral?": { notes: "pero no lo descartes" } } } });
-    writeFileSync(lead, [user("primero"), ...ask("q1", { "¿Qué hago?": "reenfoca" }), noted].join("\n"));
-    expect(criticSpawn({ subagent_type: "critic", prompt: brief }, lead).input?.prompt).toEndWith("[1 of 3] primero\n[2 of 3] answer to «¿Qué hago?»: reenfoca\n[3 of 3] answer to «¿Umbral?»: 400 € (note: pero no lo descartes)");
-  });
-  test("the hook denies a free-form critic brief and appends the prompts to a valid one", () => {
-    const { run } = fixture();
-    const call = (prompt: string) => JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "critic", prompt, model: "haiku" } })).hookSpecificOutput;
-    expect(call("Review my change")).toMatchObject({ permissionDecision: "deny", permissionDecisionReason: expect.stringContaining("`MODE:`") });
-    expect(call("Review my change").updatedInput).toBeUndefined();
-    const ok = call(brief);
-    expect(ok.permissionDecision).toBe("allow");
-    expect(ok.updatedInput).toEqual({ subagent_type: "critic", prompt: `${brief}\n\nUSER-PROMPTS (appended by the harness from the session transcript, not by the author):\n[1 of 1] implementa la parte b del plan` });
-  });
-  test("appends the lesson paths an enabled plugin declares, and drops paths that leave the plugin", () => {
-    const root = mkdtempSync(join(tmpdir(), "critic-lessons-"));
-    const addon = join(root, "addon");
-    mkdirSync(join(addon, "skills", "acme-lessons"), { recursive: true });
-    writeFileSync(join(addon, "skills", "acme-lessons", "SKILL.md"), "# lessons");
-    writeFileSync(join(root, "outside.md"), "# not the plugin's");
-    writeFileSync(join(addon, "critic-lessons.json"), JSON.stringify({ lessons: [
-      { path: "skills/acme-lessons/SKILL.md", scope: "acme repos" },
-      { path: "../outside.md", scope: "x" }, { path: join(root, "outside.md") }, { path: "skills/missing.md" }, { scope: "no path" },
-    ] }));
-    const plain = join(root, "plain");
-    mkdirSync(plain);
-    const plugins = [{ name: "acme", root: addon }, { name: "plain", root: plain }];
-    expect(projectLessonsBlock(plugins)).toBe(`\n\nPROJECT-LESSONS (appended by the harness from enabled plugins, not by the author; read each file whose scope covers the repository under review):\n- ${join(addon, "skills", "acme-lessons", "SKILL.md")} (plugin acme; scope: acme repos)`);
-    expect(String(criticSpawn({ subagent_type: "critic", prompt: brief }, undefined, plugins).input?.prompt)).toStartWith(`${brief}\n\nPROJECT-LESSONS`);
-    expect(projectLessonsBlock([{ name: "plain", root: plain }])).toBe("");
-    writeFileSync(join(addon, "critic-lessons.json"), "{ not json");
-    expect(projectLessonsBlock(plugins)).toBe("");
-  });
-  test("ignores other agents, and the model nudge skips the critic", () => {
-    expect(criticSpawn({ subagent_type: "Explore", prompt: "x", model: "haiku" })).toEqual({ input: null, note: null });
-    expect(modelNudge({ subagent_type: "critic", prompt: "x" }, "/nonexistent")).toBeNull();
   });
 });
 
@@ -275,11 +213,11 @@ describe("subagentCap", () => {
     expect(subagentCap(explore, 3, "s1", transcript, "d", dir)).toBeNull();
   });
 
-  test("a spawn a hook denied, the critic and the router are not counted", () => {
-    const { transcript, dir } = setup([J({ type: "user", message: { content: "do it" } }), spawn("a"), spawn("b"), spawn("x"), denied("x"), spawn("k", "critic"), spawn("r", "prompt-router")]);
+  test("a spawn a hook denied and the router are not counted", () => {
+    const { transcript, dir } = setup([J({ type: "user", message: { content: "do it" } }), spawn("a"), spawn("b"), spawn("x"), denied("x"), spawn("r", "prompt-router")]);
     expect(subagentCap(explore, 3, "s1", transcript, "c", dir)).toBeNull();
     expect(subagentCap(explore, 3, "s1", transcript, "d", dir)).not.toBeNull();
-    expect(subagentCap({ subagent_type: "critic" }, 3, "s1", transcript, "e", dir)).toBeNull();
+    expect(subagentCap({ subagent_type: "prompt-router" }, 3, "s1", transcript, "e", dir)).toBeNull();
   });
 
   test("a spawn the cap allowed and a later hook denied stops counting", () => {

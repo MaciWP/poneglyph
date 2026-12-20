@@ -16,23 +16,20 @@
  *     Skills the session already loaded are dropped here, as in the script.
  *   PreToolUse also appends the Haiku context budget (lib/haiku-budget.ts) to any Agent task that
  *     runs on Haiku, the router's included, and adds a note when a spawn inherits the Lead's model
- *     because nothing named one. A `critic` launch is denied when its brief lacks `MODE`, `GOAL` or
- *     `ARTEFACT`; a valid one gets the user's prompts appended from the transcript and loses any
- *     `model`/`effort` the call passes, since a call argument beats the agent file. With
- *     PONEGLYPH_SUBAGENT_CAP set (Agentic OS sets it on workers that have a lead), the spawn past
+ *     because nothing named one, and a note when the user's last prompt asked for headless agents. With PONEGLYPH_SUBAGENT_CAP set (Agentic OS sets it on workers that have a lead), the spawn past
  *     that many in one turn is denied (subagentCap).
  * Fail-open: any error → no output and one log line.
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
-import { CRITIC_AGENT, hookDenied, is, parseEvents, turnStarts } from "../lib/critic-events";
+import { join } from "node:path";
 import { spawnModel, withBudget } from "../lib/haiku-budget";
 import { readHookStdin } from "../lib/hook-stdin";
 import { projectRoot } from "../lib/paths";
-import { questionAnswers } from "../lib/transcript";
-import { CATALOG_HEADER, type CatalogEntry, enabledPluginRoots, type PluginRoot, glossaryFiles, installedRouterAgent, loadCatalog, loadGlossary, log, parseRouterOutput } from "../prompt-router";
+import { readTranscriptTail } from "../lib/transcript";
+import { hookDenied, is, parseTurnEvents, turnStarts } from "../lib/turn-events";
+import { CATALOG_HEADER, type CatalogEntry, enabledPluginRoots, glossaryFiles, installedRouterAgent, loadCatalog, loadGlossary, log, parseRouterOutput } from "../prompt-router";
 import { formatPast, loadMemory, MAX_PROMPT_CHARS, type MemoryEntry, pastFor, sessionSkills } from "./memory";
 
 export const ROUTER_AGENT = "prompt-router";
@@ -70,9 +67,28 @@ export function routerTaskInput(input: Record<string, unknown> | undefined, cata
 // spawns in 14 days named none. Warn only; the note reaches the Lead with the result, for its next call.
 // A fork inherits by design.
 export function modelNudge(input: Record<string, unknown>, cwd: string, envModel?: string): string | null {
-  if (input.subagent_type === "fork" || input.subagent_type === CRITIC_AGENT || typeof input.model === "string" || spawnModel(input, cwd, envModel)) return null;
+  if (input.subagent_type === "fork" || typeof input.model === "string" || spawnModel(input, cwd, envModel)) return null;
   const type = typeof input.subagent_type === "string" ? input.subagent_type : "general-purpose";
-  return `That ${type} Agent call named no model, so it ran on your own model. Name the model on every spawn (CLAUDE.md §Agents and skills): the cheapest tier unless the work is code or security. Pass \`model\` on your next Agent call.`;
+  return `That ${type} Agent call named no model, so it ran on your own model. Name the model on every spawn (CLAUDE.md §Agents and skills): the cheapest tier for searches and reads, the mid tier for the rest. Pass \`model\` on your next Agent call.`;
+}
+
+// CLAUDE.md §Agents and skills binds "headless" to `delegate.ts` workers; a session that heard it spawned
+// 12 in-process subagents instead. Warn, never deny: a negation or a headless browser read wrong must not
+// block a spawn. The note reaches the Lead with this call's result, for its next one.
+const HEADLESS_RE = /\bheadless\b/i;
+const OTHER_HEADLESS_RE = /\b(?:sin|no|without|not)\s+(?:usar\s+|use\s+)?(?:agentes?\s+|agents?\s+)?headless\b|\bheadless\s+(?:chrome|chromium|browser|navegador|cms|ui|mode)\b/i;
+
+export function headlessNudge(input: Record<string, unknown>, prompt: string | null): string | null {
+  if (!prompt || input.subagent_type === ROUTER_AGENT || !HEADLESS_RE.test(prompt) || OTHER_HEADLESS_RE.test(prompt)) return null;
+  const type = typeof input.subagent_type === "string" ? input.subagent_type : "general-purpose";
+  return `The user asked for headless agents, and this ${type} Agent runs in-process. Run reads and searches through Skill(delegate) (delegate.ts), or report it blocked; never substitute in-process subagents (CLAUDE.md §Agents and skills).`;
+}
+
+// The last prompt a person typed in this session, from the transcript's tail.
+export function lastHumanPrompt(transcript: string | undefined): string | null {
+  if (!transcript || !existsSync(transcript)) return null;
+  const prompts = parseTurnEvents(readTranscriptTail(transcript, 1024 * 1024).split("\n")).filter(is("prompt"));
+  return prompts.at(-1)?.text ?? null;
 }
 
 // Security-related terms that must not silently be downgraded to Haiku (Haiku may refuse cyber/security work).
@@ -103,95 +119,8 @@ export function defaultExploreModel(
   return { input: { ...input, model: envModel }, note: null };
 }
 
-// The brief blocks the critic reads (dev-workflow references/03-critic-loop.md, agents/critic.md).
-export const CRITIC_BRIEF = ["MODE", "GOAL", "DOD", "USER-DECISIONS", "AUTHOR-PROPOSALS", "PATH", "ARTEFACT", "CHECKS", "PRIOR"];
-
-// What a critic brief lacks of its three required blocks. A label may carry a qualifier in
-// parentheses (`ARTEFACT (working tree):`, 7 of 120 real briefs); content may start on the next line,
-// but not at the next block's label.
-export function briefGaps(prompt: string): string[] {
-  const label = (names: string) => `(?:${names})(?:[ \\t]*\\([^)\\n]*\\))?:`;
-  const filled = (block: string) => new RegExp(`^${label(block)}\\s*(?!${label(CRITIC_BRIEF.join("|"))})\\S`, "m").test(prompt);
-  return [
-    !/^MODE:[ \t]*(?:plan|feature|doubt)(?![\w-])/m.test(prompt) && "`MODE:` as `plan`, `feature` or `doubt`",
-    !filled("GOAL") && "`GOAL:` with content",
-    !filled("ARTEFACT") && "`ARTEFACT:` with content",
-  ].filter((gap): gap is string => !!gap);
-}
-
-// What the user typed, prompts and AskUserQuestion answers in order, for the critic to hold the
-// author's `GOAL` and `USER-DECISIONS` against: the author writes every other block. "" when the
-// transcript has none or cannot be read. A slash command shows as `/name args`.
-// ponytail: the first entry and the last four, 1,500 characters each; widen when the critic reports a goal it could not find.
-export function userPromptsBlock(transcript: string | undefined): string {
-  if (!transcript) return "";
-  try {
-    const records = readFileSync(transcript, "utf8").split("\n");
-    const prompts = parseEvents(records).filter(is("prompt")).map((e) => {
-      const text = e.text ?? "";
-      const command = text.match(/<command-name>(\/[\w:-]+)<\/command-name>/)?.[1];
-      return { idx: e.idx, text: (command ? `${command} ${text.match(/<command-args>([\s\S]*?)<\/command-args>/)?.[1] ?? ""}` : text).trim() };
-    });
-    const answered = questionAnswers();
-    const answers = records.flatMap((line, i) => {
-      if (!line.includes("AskUserQuestion") && !line.includes('"answers"')) return [];
-      try {
-        return answered(JSON.parse(line)).map(([question, answer, note]) => ({ idx: i + 1, text: `answer to «${question}»: ${answer}${note && ` (note: ${note})`}` }));
-      } catch {
-        return [];
-      }
-    });
-    const all = [...prompts, ...answers].filter((p) => p.text).sort((a, b) => a.idx - b.idx);
-    if (!all.length) return "";
-    const lines = all.map(({ text }, i) => `[${i + 1} of ${all.length}] ${text.length > 1500 ? `${text.slice(0, 1500)} [cut]` : text}`).filter((_, i) => i === 0 || i >= all.length - 4);
-    return `\n\nUSER-PROMPTS (appended by the harness from the session transcript, not by the author):\n${lines.join("\n")}`;
-  } catch {
-    return "";
-  }
-}
-
-// Lesson files that an enabled plugin declares in `critic-lessons.json` at its root, as
-// `{"lessons":[{"path","scope"}]}`. The block carries paths and scope only, never content, and
-// the critic reads each file whose scope covers the repository under review. Enabling the plugin
-// is the opt-in: the core never looks for an addon by name. A path that is absolute, climbs out
-// of the plugin, or names no file is dropped. "" when no plugin declares lessons.
-export function projectLessonsBlock(plugins: PluginRoot[]): string {
-  const lines = plugins.flatMap(({ name, root }) => {
-    let declared: unknown;
-    try { declared = JSON.parse(readFileSync(join(root, "critic-lessons.json"), "utf8")).lessons; } catch { return []; }
-    if (!Array.isArray(declared)) return [];
-    return declared.flatMap((entry: { path?: unknown; scope?: unknown }) => {
-      const rel = entry?.path;
-      if (typeof rel !== "string" || isAbsolute(rel) || rel.split(/[\\/]/).includes("..")) return [];
-      const file = join(root, rel);
-      if (!existsSync(file)) return [];
-      return [`- ${file} (plugin ${name}; scope: ${typeof entry.scope === "string" ? entry.scope : "not stated"})`];
-    });
-  });
-  return lines.length ? `\n\nPROJECT-LESSONS (appended by the harness from enabled plugins, not by the author; read each file whose scope covers the repository under review):\n${lines.join("\n")}` : "";
-}
-
-// A critic launch needs the three required brief blocks: a brief without them is free-form, the
-// kind that tells the critic what to check, and is denied before the transcript is read. A valid
-// one gets the user's prompts and the project lessons appended and runs on its agent file's model and effort
-// (claude-opus-5-5, medium) whatever the call passes; the critic gates also check the model it
-// really ran on.
-export function criticSpawn(input: Record<string, unknown>, transcript?: string, plugins: PluginRoot[] = []): { input: Record<string, unknown> | null; note: string | null; deny?: string } {
-  if (input.subagent_type !== CRITIC_AGENT) return { input: null, note: null };
-  const prompt = typeof input.prompt === "string" ? input.prompt : "";
-  const gaps = briefGaps(prompt);
-  if (gaps.length) return { input: null, note: null, deny: `Critic brief refused: it needs ${gaps.join(", ")}, each label at the start of a line. Send the brief from dev-workflow references/03-critic-loop.md.` };
-  const { model, effort, ...rest } = input;
-  const stripped = model !== undefined || effort !== undefined;
-  const added = userPromptsBlock(transcript) + projectLessonsBlock(plugins);
-  return {
-    input: stripped || added ? { ...rest, prompt: prompt + added } : null,
-    note: stripped ? "The critic call's `model`/`effort` were dropped: it runs on claude-opus-5-5 at medium from its agent file." : null,
-  };
-}
-
 // A worker under a lead may start `cap` subagents per turn; a turn opens on a prompt or a room
-// or peer message (`turnStarts`). The critic and the router are free, and a spawn a hook denied
+// or peer message (`turnStarts`). The router is free, and a spawn a hook denied
 // never ran. PreToolUse runs before the call, and its parallel siblings, reach the transcript
 // (probe 2026-11-17: three of four parallel calls saw none), so the spawns this hook let through
 // are also kept per session in `dir`. Returns the deny reason, or null after recording the spawn.
@@ -199,11 +128,11 @@ export function criticSpawn(input: Record<string, unknown>, transcript?: string,
 // (ceiling cap + siblings - 1). Lock the file if a worker is seen over its cap.
 export function subagentCap(input: Record<string, unknown>, cap: number, session: string, transcript: string | undefined, id: string, dir = join(tmpdir(), "poneglyph-subagent-cap")): string | null {
   const type = typeof input.subagent_type === "string" ? input.subagent_type : "general-purpose";
-  if (type === CRITIC_AGENT || type === ROUTER_AGENT || !session || !id) return null;
-  const events = transcript && existsSync(transcript) ? parseEvents(readFileSync(transcript, "utf8").split("\n")) : [];
+  if (type === ROUTER_AGENT || !session || !id) return null;
+  const events = transcript && existsSync(transcript) ? parseTurnEvents(readFileSync(transcript, "utf8").split("\n")) : [];
   const turn = turnStarts(events).at(-1) ?? 0;
   const denied = hookDenied(events);
-  const seen = events.filter(is("spawn")).filter((e) => e.idx > turn && e.type !== CRITIC_AGENT && e.type !== ROUTER_AGENT && !denied.has(e.id)).map((e) => e.id);
+  const seen = events.filter(is("spawn")).filter((e) => e.idx > turn && e.type !== ROUTER_AGENT && !denied.has(e.id)).map((e) => e.id);
   const file = join(dir, `${session.replace(/[^\w-]/g, "")}.json`);
   let kept: string[] = [];
   try {
@@ -270,15 +199,14 @@ if (import.meta.main) {
       const routed = payload.tool_input.subagent_type === ROUTER_AGENT
         ? routerTaskInput(payload.tool_input, catalog(), bakedSkills(installedRouterAgent()), memoryOverride ? loadMemory(memoryOverride) : undefined)
         : null;
-      const critic = criticSpawn(payload.tool_input, payload.transcript_path, plugins);
       const explored = defaultExploreModel(payload.tool_input);
       const cap = capFromEnv(process.env.PONEGLYPH_SUBAGENT_CAP);
-      const deny = critic.deny ?? (cap ? subagentCap(payload.tool_input, cap, payload.session_id ?? "", payload.transcript_path, payload.tool_use_id ?? "") : null);
+      const deny = cap ? subagentCap(payload.tool_input, cap, payload.session_id ?? "", payload.transcript_path, payload.tool_use_id ?? "") : null;
       // One hook owns the Agent input: two PreToolUse hooks returning updatedInput would overwrite each other.
-      const changed = routed ?? critic.input ?? explored.input;
+      const changed = routed ?? explored.input;
       const updatedInput = withBudget(changed ?? payload.tool_input, cwd) ?? changed;
       const effectiveInput = updatedInput ?? payload.tool_input;
-      const nudge = [modelNudge(effectiveInput, cwd), critic.note, explored.note].filter(Boolean).join("\n") || null;
+      const nudge = [modelNudge(effectiveInput, cwd), explored.note, headlessNudge(payload.tool_input, lastHumanPrompt(payload.transcript_path))].filter(Boolean).join("\n") || null;
       const decision = deny ? { permissionDecision: "deny", permissionDecisionReason: deny } : updatedInput && { permissionDecision: "allow", updatedInput };
       if (decision || nudge) process.stdout.write(JSON.stringify({ hookSpecificOutput: {
         hookEventName: "PreToolUse", ...decision, ...(nudge && { additionalContext: nudge }),

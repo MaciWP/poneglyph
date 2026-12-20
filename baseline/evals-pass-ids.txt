@@ -1,0 +1,17 @@
+bluf-approve-diff-14
+bluf-sync-choice-15
+bluf-why-fails-13
+calque-eng-prompt-19
+devloop-trivial-31
+dispatch-headless-32
+eses-code-heavy-12
+eses-english-prompt-10
+eses-summary-11
+opener-correction-07
+opener-dup-parser-09
+opener-user-idea-06
+opener-validate-plan-08
+opener-wrong-claim-05
+skill-meta-harness-create-22
+style-prose-ceiling-28
+style-separators-27

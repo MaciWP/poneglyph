@@ -6,7 +6,7 @@
 // signals from Robin logs, and runtime outcomes from ~/.cache/poneglyph/handoff/*.jsonl.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { claudeConfigDir } from "../hooks/lib/paths";
 import { collectTranscripts } from "./usage-profile";
 
@@ -131,11 +131,23 @@ export interface HandoffTelemetry {
   /** A resume whose message had already landed, so it was not sent again. */
   resumeDuplicatesSkipped: number;
   renameFailed: number;
-  /** A terminal told that a newer mod is installed than the one it runs. */
+  /** A terminal that saw a newer mod installed than the one it runs. */
   staleVersion: number;
+  /** /reload-plugins asked for by the mod, and the copies it loaded. */
+  reloads: { requested: number; loaded: number };
+  /** Terminals told to reload or restart by hand, by cause. */
+  reloadUnavailable: Record<string, number>;
   errorsByStep: Record<string, number>;
   /** Transcript read problems: scan-error by reason, plus shrunk and switched files. */
   transcriptIssues: Record<string, number>;
+  /** Explicit requests the mod consumed, and those that no handoff followed in the same launch. */
+  requests: { total: number; withoutHandoff: number };
+  /**
+   * From the first `armed` row to the handoff it led to. `neverFired` counts logs that end still
+   * armed; `interrupted` counts launches a relaunch or reload cut while armed (the new copy starts
+   * clean and may fire later). `compactions` counts compactions while a handoff waited.
+   */
+  waits: { count: number; medianMin: number | null; overHour: number; compactions: number; neverFired: number; interrupted: number };
 }
 
 export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): HandoffTelemetry {
@@ -159,11 +171,16 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
   let resumeDuplicatesSkipped = 0;
   let renameFailed = 0;
   let staleVersion = 0;
+  const reloads = { requested: 0, loaded: 0 };
+  const reloadUnavailable: Record<string, number> = {};
   const writer = { started: 0, ended: 0, failed: 0 };
   const compactionsBySource: Record<string, number> = {};
   const deferredByWhy: Record<string, number> = {};
   const errorsByStep: Record<string, number> = {};
   const transcriptIssues: Record<string, number> = {};
+  const requests = { total: 0, withoutHandoff: 0 };
+  const waitMs: number[] = [];
+  const waits = { count: 0, medianMin: null as number | null, overHour: 0, compactions: 0, neverFired: 0, interrupted: 0 };
   const bump = (m: Record<string, number>, k: unknown) => {
     const key = typeof k === "string" && k ? k : "unknown";
     m[key] = (m[key] ?? 0) + 1;
@@ -173,10 +190,21 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
     files++;
     let highest = 0;
     let lastN = 0;
+    let armedAt: number | null = null;
+    let waitCompactions = 0;
+    let openRequests = 0;
     const endStretch = () => {
       compactionsSeen += highest;
       highest = 0;
       lastN = 0;
+    };
+    // A launch that ends still armed, or with a request pending, got no handoff of its own.
+    const endLaunch = (last: boolean) => {
+      if (armedAt !== null) waits[last ? "neverFired" : "interrupted"]++;
+      requests.withoutHandoff += openRequests;
+      armedAt = null;
+      waitCompactions = 0;
+      openRequests = 0;
     };
     for (const line of lines) {
       if (!line.trim()) continue;
@@ -187,8 +215,16 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
         continue;
       }
       events++;
+      const at = typeof row?.at === "string" ? Date.parse(row.at) : Number.NaN;
       if (row?.ev === "handoff") {
         totalHandoffs++;
+        if (armedAt !== null && Number.isFinite(at)) {
+          waitMs.push(at - armedAt);
+          waits.compactions += waitCompactions;
+        }
+        armedAt = null;
+        waitCompactions = 0;
+        openRequests = 0;
         if (row.via === "fork") byVia.fork++;
         else if (row.via === "opus-fallback") byVia.opusFallback++;
         if (row.mode === "auto-clear") byMode.autoClear++;
@@ -211,10 +247,12 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
       } else if (row?.ev === "active") {
         activations++;
         endStretch();
+        endLaunch(false);
       } else if (row?.ev === "follow") {
         endStretch();
       } else if (row?.ev === "compaction") {
         bump(compactionsBySource, row.source ?? "event");
+        if (armedAt !== null) waitCompactions++;
         if (typeof row.n === "number") {
           if (row.n <= lastN) endStretch();
           lastN = row.n;
@@ -222,6 +260,10 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
         }
       } else if (row?.ev === "armed") {
         armed++;
+        if (armedAt === null && Number.isFinite(at)) armedAt = at;
+      } else if (row?.ev === "requested") {
+        requests.total++;
+        openRequests++;
       } else if (row?.ev === "deferred") {
         bump(deferredByWhy, row.why);
       } else if (row?.ev === "writer-start") {
@@ -237,6 +279,14 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
         renameFailed++;
       } else if (row?.ev === "stale-version") {
         staleVersion++;
+      } else if (row?.ev === "reload-requested") {
+        reloads.requested++;
+      } else if (row?.ev === "reloaded") {
+        reloads.loaded++;
+        // The reloaded copy logged its own `active` row: a reload is no launch.
+        activations--;
+      } else if (row?.ev === "reload-unavailable") {
+        bump(reloadUnavailable, String(row.why ?? "unknown").slice(0, 40));
       } else if (row?.ev === "error") {
         bump(errorsByStep, row.step);
       } else if (row?.ev === "scan-error") {
@@ -249,8 +299,13 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
       }
     }
     endStretch();
+    endLaunch(true);
   }
 
+  waitMs.sort((a, b) => a - b);
+  waits.count = waitMs.length;
+  waits.overHour = waitMs.filter((ms) => ms > 3_600_000).length;
+  waits.medianMin = waitMs.length ? Math.round(waitMs[Math.floor(waitMs.length / 2)]! / 60_000) : null;
   durations.sort((a, b) => a - b);
   const medianMs = durations.length ? durations[Math.floor(durations.length / 2)]! : null;
 
@@ -278,8 +333,12 @@ export function analyzeHandoffLogs(fileLines: Iterable<Iterable<string>>): Hando
     resumeDuplicatesSkipped,
     renameFailed,
     staleVersion,
+    reloads,
+    reloadUnavailable,
     errorsByStep,
     transcriptIssues,
+    requests,
+    waits,
   };
 }
 
@@ -392,12 +451,18 @@ export function formatMarkdownReport(r: HandoffReport): string {
     lines.push(`| Mod activations | ${h.activations} |`);
     lines.push(`| Compactions seen | ${h.compactionsSeen} (rows by source: ${countsText(h.compactionsBySource) || "none"}) |`);
     lines.push(`| Triggers armed | ${h.armed} |`);
+    lines.push(`| Armed to handoff (median / over 1 h) | ${h.waits.medianMin !== null ? `${h.waits.medianMin} min` : "n/a"} / ${h.waits.overHour} of ${h.waits.count} |`);
+    lines.push(`| Compactions while a handoff waited | ${h.waits.compactions} |`);
+    lines.push(`| Armed with no handoff (log ended / relaunch cut) | ${h.waits.neverFired} / ${h.waits.interrupted} |`);
+    lines.push(`| Explicit requests (without handoff) | ${h.requests.total} (${h.requests.withoutHandoff}) |`);
     lines.push(`| Deferred (by cause) | ${countsText(h.deferredByWhy) || "none"} |`);
     lines.push(`| Writer (started / ended / failed) | ${h.writer.started} / ${h.writer.ended} / ${h.writer.failed} |`);
     lines.push(`| Resume retries | ${h.resumeRetries} |`);
     lines.push(`| Resume duplicates skipped | ${h.resumeDuplicatesSkipped} |`);
     lines.push(`| Session renames failed | ${h.renameFailed} |`);
-    lines.push(`| Terminals told to restart | ${h.staleVersion} |`);
+    lines.push(`| Terminals behind the installed version | ${h.staleVersion} |`);
+    lines.push(`| Self-reloads (requested / loaded) | ${h.reloads.requested} / ${h.reloads.loaded} |`);
+    lines.push(`| Told to reload or restart (by cause) | ${countsText(h.reloadUnavailable) || "none"} |`);
     lines.push(`| Errors (by step) | ${countsText(h.errorsByStep) || "none"} |`);
     lines.push(`| Transcript read issues | ${countsText(h.transcriptIssues) || "none"} |`);
     lines.push(`| Total handoffs | ${r.handoff.totalHandoffs} |`);
@@ -412,6 +477,24 @@ export function formatMarkdownReport(r: HandoffReport): string {
   }
 
   return lines.join("\n");
+}
+
+/**
+ * A session the report leaves out: an end-to-end run (its transcript is gone or lives in a
+ * scratchpad) or a session on the local model, which is private. Only `message.model` is read.
+ */
+export function excludedSession(transcriptPath: string | undefined, lines: Iterable<string>): string | null {
+  if (!transcriptPath) return "no transcript in the window";
+  if (transcriptPath.includes("scratchpad")) return "scratchpad run";
+  for (const line of lines) {
+    if (!line.includes('"model":"local"')) continue;
+    try {
+      if (JSON.parse(line)?.message?.model === "local") return "local model";
+    } catch {
+      // a broken row says nothing about the model
+    }
+  }
+  return null;
 }
 
 function collectJsonlFiles(dir: string, days: number, now = Date.now()): string[] {
@@ -449,7 +532,14 @@ if (import.meta.main) {
   const home = homedir();
   const transcriptFiles = collectTranscripts(join(claudeConfigDir(), "projects"), days);
   const robinFiles = collectJsonlFiles(join(home, ".cache", "poneglyph", "robin"), days);
-  const handoffFiles = collectJsonlFiles(join(home, ".cache", "poneglyph", "handoff"), days);
+  const bySession = new Map(transcriptFiles.map((f) => [basename(f, ".jsonl"), f]));
+  const excluded: Record<string, number> = {};
+  const handoffFiles = collectJsonlFiles(join(home, ".cache", "poneglyph", "handoff"), days).filter((f) => {
+    const transcript = bySession.get(basename(f, ".jsonl"));
+    const why = excludedSession(transcript, transcript ? readLines(transcript) : []);
+    if (why) excluded[why] = (excluded[why] ?? 0) + 1;
+    return !why;
+  });
 
   const report = buildReport(
     days,
@@ -458,5 +548,9 @@ if (import.meta.main) {
     analyzeHandoffLogs(handoffFiles.map((f) => readLines(f))),
   );
 
-  console.log(asJson ? JSON.stringify(report, null, 2) : formatMarkdownReport(report));
+  console.log(
+    asJson
+      ? JSON.stringify({ ...report, excludedLogs: excluded }, null, 2)
+      : `${formatMarkdownReport(report)}\n\nHandoff logs left out: ${countsText(excluded) || "none"}.`,
+  );
 }

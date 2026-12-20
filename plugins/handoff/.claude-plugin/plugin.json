@@ -1,6 +1,6 @@
 {
   "name": "handoff",
-  "version": "0.2.15",
+  "version": "0.2.21",
   "description": "Writes a structured handoff document, clears the session and resumes on request, language drift, lost Robin canary, Workboard plan switch or compaction pressure.",
   "author": { "name": "Oriol Macias" }
 }

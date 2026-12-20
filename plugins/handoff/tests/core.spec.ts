@@ -9,6 +9,9 @@ import {
   formatTranscriptTail,
   formatWorkboardSection,
   handoffHeading,
+  newPlanTitle,
+  TITLE_MAX,
+  chainTitle,
   handoffPaths,
   handoffWriterPrompt,
   isEnglishOptIn,
@@ -21,6 +24,7 @@ import {
   REQUIRED_SECTIONS,
   resumeMarker,
   resumePrompt,
+  registryLists,
   staleInstall,
   staleMessage,
   triggerLabel,
@@ -28,6 +32,8 @@ import {
   type RobinSnapshot,
   type WorkboardSnapshot,
   scanCompactBoundaries,
+  releasedTaskIds,
+  applyTaskStates,
 } from "../hooks/core.ts";
 
 const cfg = readConfig(() => undefined);
@@ -69,6 +75,7 @@ test("readConfig parses defaults and environment overrides safely", () => {
     englishStreak: 2,
     onPlanEnd: false,
     autoClear: true,
+    writerTimeoutS: 180,
   });
   const custom = readConfig((k) => ({
     HANDOFF_COMPACT_LIMIT: "1",
@@ -76,6 +83,7 @@ test("readConfig parses defaults and environment overrides safely", () => {
     HANDOFF_ENGLISH_STREAK: "3",
     HANDOFF_ON_PLAN_END: "1",
     HANDOFF_AUTO_CLEAR: "0",
+    HANDOFF_WRITER_TIMEOUT_S: "60",
   })[k]);
   expect(custom).toEqual({
     compactLimit: 1,
@@ -83,9 +91,10 @@ test("readConfig parses defaults and environment overrides safely", () => {
     englishStreak: 3,
     onPlanEnd: true,
     autoClear: false,
+    writerTimeoutS: 60,
   });
   // Invalid values fall back to defaults.
-  expect(readConfig((k) => ({ HANDOFF_COMPACT_LIMIT: "0", HANDOFF_PRE_COMPACT_PCT: "999" })[k])).toEqual(cfg);
+  expect(readConfig((k) => ({ HANDOFF_COMPACT_LIMIT: "0", HANDOFF_PRE_COMPACT_PCT: "999", HANDOFF_WRITER_TIMEOUT_S: "5" })[k])).toEqual(cfg);
 });
 
 test("effectiveContext matches hud's compaction-window math", () => {
@@ -124,6 +133,55 @@ test("nextEnglishStreak reuses Robin counts, ignores wait/skip, and respects exp
   expect(isEnglishOptIn("Arregla el bug del login")).toBe(false);
   expect(nextEnglishStreak(1, strongEn, true)).toBe(0);
   expect(nextEnglishStreak(1, robin({ lastLang: "en", lastPromptLang: "en", lastWords: 25, lastEn: 6, lastEs: 0 }), false)).toBe(0);
+});
+
+test("newPlanTitle names new work that gets no handoff", () => {
+  const done = board({ tasks: [{ id: "T", title: "Notas de inventario", state: "completed" }], open: 0 });
+  const next = board({
+    tasks: [
+      { id: "M", title: "Revisar  el servidor de correo", state: "pending" },
+      { id: "M1", parent: "M", title: "Registros MX", state: "pending" },
+    ],
+  });
+  const held = {
+    sessionId: "s1",
+    now: 1000,
+    turnsSinceReset: 1,
+    cooldownUntilMs: 1000 + COOLDOWN_MS,
+    config: cfg,
+    compactions: 0,
+    effectiveContextPct: 30,
+    englishStreak: 0,
+    robin: null,
+    lastRobinTurnId: null,
+    workboard: next,
+    previousPlan: done,
+  };
+  expect(evaluateTriggers(held)).toEqual([]);
+  expect(newPlanTitle(held, [])?.title).toBe("Revisar el servidor de correo");
+  // Turns alone or time alone still hold it back.
+  expect(newPlanTitle({ ...held, turnsSinceReset: COOLDOWN_TURNS }, [])?.title).toBe("Revisar el servidor de correo");
+  expect(newPlanTitle({ ...held, now: held.cooldownUntilMs }, [])?.title).toBe("Revisar el servidor de correo");
+  // Outside the cooldown the trigger itself fires and nothing is held.
+  const free = { ...held, turnsSinceReset: COOLDOWN_TURNS, now: held.cooldownUntilMs };
+  expect(evaluateTriggers(free)).toEqual(["workboard-plan-switch"]);
+  expect(newPlanTitle(free, [])?.title).toBeUndefined();
+  // No switch, another session's board, or no open feature: nothing to name.
+  expect(newPlanTitle({ ...held, previousPlan: next }, [])?.title).toBeUndefined();
+  expect(newPlanTitle({ ...held, workboard: { ...next, sessionId: "s2" } }, [])?.title).toBeUndefined();
+  expect(newPlanTitle({ ...held, workboard: board({ tasks: [{ id: "X", title: "Otra", state: "completed" }], planSwitchSeq: 1, open: 0 }) }, [])?.title).toBeUndefined();
+
+  // A resumed session's first board, in or out of the cooldown: compared with the handed-off plan.
+  for (const first of [{ ...held, previousPlan: null }, { ...free, previousPlan: null }]) {
+    expect(newPlanTitle(first, ["Notas de inventario"])?.title).toBe("Revisar el servidor de correo");
+    expect(newPlanTitle(first, ["revisar  el servidor de correo "])?.title).toBeUndefined();
+    expect(newPlanTitle(first, [])?.title).toBeUndefined();
+  }
+  // A feature title over the limit comes back whole too, for the haiku rewrite.
+  const long = "Revisar el servidor de correo de la oficina y migrar los buzones antiguos al nuevo dominio corporativo";
+  const named = newPlanTitle({ ...held, workboard: board({ tasks: [{ id: "M", title: long, state: "pending" }] }) }, []);
+  expect(named?.full).toBe(long);
+  expect(named!.title.endsWith("…") && named!.title.length <= TITLE_MAX).toBe(true);
 });
 
 test("only standalone handoff requests are consumed", () => {
@@ -215,7 +273,11 @@ test("only the registry entry installed beside the running copy, at another vers
   expect(staleInstall(registry(`${cache}/0.2.10-copy`, "0.2.10"), `${cache}/0.2.10`, "0.2.10")).toBe(null);
   expect(staleInstall("not json", `${cache}/0.2.10`, "0.2.10")).toBe(null);
   expect(staleInstall(registry("C:\\cache\\handoff\\0.3.0", "0.3.0"), "C:\\cache\\handoff\\0.2.10", "0.2.10")).toBe("0.3.0");
-  expect(staleMessage("0.2.10", "0.2.11")).toBe("Esta terminal ejecuta el mod handoff 0.2.10, pero está instalada la 0.2.11. Reinicia la terminal (/exit y claude --resume) para cargarla.");
+  expect(registryLists(registry(`${cache}/0.2.11`, "0.2.11"), "0.2.11")).toBe(true);
+  expect(registryLists(registry(`${cache}/0.2.11`, "0.2.11"), "0.2.12")).toBe(false);
+  expect(registryLists(registry(`${cache}/0.2.12`, "0.2.12", "robin@poneglyph"), "0.2.12")).toBe(false);
+  expect(registryLists("not json", "0.2.11")).toBe(false);
+  expect(staleMessage("0.2.10", "0.2.11")).toBe("Esta terminal ejecuta el mod handoff 0.2.10, pero está instalada la 0.2.11. Ejecuta /reload-plugins o reinicia la terminal para cargarla.");
 });
 
 const RESUME = {
@@ -259,9 +321,17 @@ test("the heading keeps a concrete title and summary and replaces a generic or m
       summary: "Arreglar el parser de facturas de `src/billing.ts`. Faltan los tests de redondeo.",
     });
   }
-  const long = handoffHeading({ Title: "x".repeat(90), Goal: goal }).title;
-  expect(long.length).toBe(70);
+  const long = handoffHeading({ Title: "x".repeat(120), Goal: goal }).title;
+  expect(long.length).toBe(90);
   expect(long.endsWith("…")).toBe(true);
+  // A title is cut between words, a summary between sentences.
+  const words = handoffHeading({ Title: "palabra ".repeat(20), Goal: goal }).title;
+  expect(words).toMatch(/palabra…$/);
+  expect(words.length).toBeLessThanOrEqual(90);
+  const sentence = "Una frase completa sobre el trabajo hecho. ";
+  const summary = handoffHeading({ Summary: sentence.repeat(30), Goal: goal }).summary;
+  expect(summary.endsWith("hecho.")).toBe(true);
+  expect(summary.length).toBeLessThanOrEqual(900);
   expect(handoffHeading({}).title).toBe("Trabajo sin título");
 });
 
@@ -285,9 +355,30 @@ test("the writer asks for a concrete title, a human summary and Spanish content 
   expect(writer).toContain("exact 8 `## ` sections");
   expect(writer.indexOf("## Title")).toBeLessThan(writer.indexOf("## Summary"));
   expect(writer.indexOf("## Summary")).toBeLessThan(writer.indexOf("## Goal"));
-  for (const phrase of ["Spanish from Spain (es-ES)", "headings exactly as listed, in English", "at most 70 characters", "Never a generic label", "2-4 plain sentences"]) {
+  for (const phrase of ["Spanish from Spain (es-ES)", "headings exactly as listed, in English", "at most 90 characters", "Never a generic label", "2-4 plain sentences", "Never predict what the user will bring", "write that question", "open risks", "copy it verbatim", "name the repository"]) {
     expect(writer).toContain(phrase);
   }
+});
+
+test("the chain keeps its title unless the task moved on, and a plan switch always names it afresh", () => {
+  const kept = "Parser de facturas";
+  expect(chainTitle({ Title: "parser de FACTURAS" }, kept)).toEqual({ title: kept, changed: false, full: kept });
+  expect(chainTitle({ Title: "Handoff" }, kept)).toEqual({ title: kept, changed: false, full: kept });
+  expect(chainTitle({ Title: "Exportación de cobros" }, kept)).toEqual({ title: "Exportación de cobros", changed: true, full: "Exportación de cobros" });
+  expect(chainTitle({ Title: "Parser de facturas: tests" }, kept, true)).toEqual({ title: "Parser de facturas: tests", changed: true, full: "Parser de facturas: tests" });
+  expect(chainTitle({ Title: "Handoff" }, kept, true)).toEqual({ title: kept, changed: false, full: kept });
+  // `full` carries the uncut text, so a caller can tell a title that ends in «…» from a short one.
+  const long = "Publicar en workboard el plan R «Planificar la reforma de la cocina» con R1 y R2 pendientes y sin ejecutar nada más";
+  const cut = chainTitle({ Title: long }, kept);
+  expect(cut.title).toEndWith("R1 y R2…");
+  expect(cut.full).toBe(long);
+  // Even when the cut equals the chain's stored title, and when the Goal stands in for the title.
+  expect(chainTitle({ Title: long }, cut.title).full).toBe(long);
+  expect(chainTitle({ Goal: `${long}. Y algo más.` }, "").full).toBe(`${long}.`);
+  // The writer is told to compare with Goal, and to complete a title an older version cut.
+  expect(handoffWriterPrompt([], kept)).toContain("Compare it with your `## Goal`");
+  expect(handoffWriterPrompt([], kept)).not.toContain("complete the words");
+  expect(handoffWriterPrompt([], "Parser de fact…")).toContain("complete the words an older version cut");
 });
 
 test("assembleHandoff + validateHandoffDoc enforce all 8 required sections and embed workboard JSON", () => {
@@ -345,7 +436,7 @@ test("handoffPaths, formatFilesSection, formatWorkboardSection, formatTranscript
   const resume = (hasOpenWorkboard: boolean, workboardRestored: boolean) =>
     resumePrompt({ ...RESUME, path: paths.archive, hasOpenWorkboard, workboardRestored });
   expect(resume(true, false)).toContain("mcp__workboard__progress");
-  expect(resume(true, true)).toContain("ya se ha restaurado solo");
+  expect(resume(true, true)).toContain("ya se ha restaurado, con los estados corregidos");
   expect(resume(true, true)).not.toContain("mcp__workboard__progress");
   expect(resume(false, false)).not.toContain("mcp__workboard__progress");
 });
@@ -385,31 +476,52 @@ test("archive identities keep the complete session id and milliseconds inside a 
   expect(path("id").dir).toEndWith("/default");
 });
 
-test("file limits are explicit and edits and named delegate paths outrank shared changes", () => {
+test("files list only what the session edited or named, and count the rest of the shared tree", () => {
   const unrelated = Array.from({ length: 60 }, (_, i) => ` M other/${i}`);
   const files = formatFilesSection(["/repo/src/app.ts"], [...unrelated, "?? src/test.ts", " M src/app.ts"].join("\n"), "Wrote `src/test.ts`.");
-  expect(files).toContain("ownership unknown");
-  expect(files).toContain(" M src/app.ts\n?? src/test.ts\n M other/0");
-  expect(files).toContain("2 more paths omitted");
-  expect(files).not.toContain("other/59");
+  expect(files).toContain("```text\n?? src/test.ts\n M src/app.ts\n```");
+  expect(files).toContain("60 more changes in the shared tree");
+  expect(files).not.toContain("other/0");
   const folder = formatFilesSection([], [...unrelated, " M mod/hooks.ts", " M app/main.ts"].join("\n"), "In `mod/` and `app/main.ts`");
-  expect(folder).toContain(" M app/main.ts\n M mod/hooks.ts\n M other/0");
+  expect(folder).toContain(" M mod/hooks.ts\n M app/main.ts\n```");
+  expect(formatFilesSection([], unrelated.join("\n"))).toBe("None.\n\n60 more changes in the shared tree, from other sessions or unrelated.");
   expect(formatFilesSection([...unrelated, "tail"], "")).toContain("1 more paths omitted");
   expect(formatFilesSection(unrelated, unrelated.join("\n"))).not.toContain("omitted");
 });
 
-test("the last eight check results retain counts and a generic failure gets only matching detail", () => {
+test("checks show only when one reported a result, and the stale failure line is gone", () => {
   const plan = board({
     checks: Array.from({ length: 9 }, (_, i) => ({ title: "build", tool: "bun test", state: i ? "unknown" : "passed", at: i })),
     failure: { text: "Bash: falló", at: 9 },
   });
-  const result = formatWorkboardSection(plan, "Bash(build): exit 1");
+  const result = formatWorkboardSection(plan);
   expect(result).toContain("may lag");
-  expect(result).toContain("bun test: `unknown` ×8");
-  expect(result).not.toContain("passed");
-  expect(result).toContain("Last recorded failure: Bash(build): exit 1");
-  expect(formatWorkboardSection(plan, "Read(x): missing")).toContain("Bash: falló");
+  expect(result).not.toContain("Recent checks");
+  expect(result).not.toContain("Last recorded failure");
   expect(formatWorkboardSection(board())).toContain("bun test: `passed`\n");
+});
+
+test("applyTaskStates corrects only existing tasks to known states, tolerates a note and recounts open leaves", () => {
+  const plan = board();
+  const fixed = applyTaskStates(plan, "- `f1a`: completed (los tests pasan)\n- ghost: completed\n- f1: done\nNone.");
+  expect(fixed.plan!.tasks.map((t) => [t.id, t.state])).toEqual([["f1", "running"], ["f1a", "completed"]]);
+  expect(fixed.plan!.open).toBe(0);
+  expect([fixed.fixed, fixed.unread]).toEqual([1, 2]);
+  // A failed leaf is still open work, as on the board.
+  expect(applyTaskStates(plan, "f1a: failed").plan!.open).toBe(1);
+  // Nothing changed: the very same snapshot, its own count untouched.
+  expect(applyTaskStates(plan, "ghost: completed").plan).toBe(plan);
+  expect(applyTaskStates(plan, "f1a: pending").plan).toBe(plan);
+  expect(applyTaskStates(null, "f1: completed").plan).toBeNull();
+  // A plan the session finished never reopens (seen live: a Haiku writer set both to pending).
+  const done = board({ tasks: [{ id: "T", title: "Inventario", state: "completed" }, { id: "T1", parent: "T", title: "Cajas", state: "completed" }], open: 0 });
+  const reopened = applyTaskStates(done, "T: pending\nT1: running");
+  expect(reopened.plan).toBe(done);
+  expect([reopened.fixed, reopened.refused]).toEqual([0, 2]);
+  // Not even a failure reopens it: the board stays as the session left it.
+  const failed = applyTaskStates(done, "T1: failed (el test rompe)\nT: blocked");
+  expect(failed.plan).toBe(done);
+  expect([failed.fixed, failed.refused]).toEqual([0, 2]);
 });
 
 test("bare, lowercase and quoted credential values are scrubbed without breaking restore JSON", () => {
@@ -424,7 +536,7 @@ test("the writer and successor distinguish user scope, evidence, and completed w
     expect(writer).toContain(phrase);
   }
   const prompt = resumePrompt({ ...RESUME, path: "archive.md", session: "source" });
-  for (const phrase of ["`archive.md`", "la sesión del frontmatter no es `source`", "nunca como una autorización nueva", "Concilia", "espera sin ejecutar herramientas"]) {
+  for (const phrase of ["`archive.md`", "la sesión del frontmatter no es `source`", "nunca como una autorización nueva", "Concilia", "espera sin ejecutar herramientas", "Si es una pregunta al usuario, hazla"]) {
     expect(prompt).toContain(phrase);
   }
 });
@@ -433,4 +545,17 @@ test("log detail scrubs exception messages and drop strings before the 200-chara
   const message = "x".repeat(190) + " ghp_1234567890abcdefghij1234567890";
   expect(logDetail(new Error(message))).toBe("x".repeat(190) + " [REDACTED");
   expect(logDetail("TOKEN=private-value")).toBe("TOKEN=[REDACTED]");
+});
+
+test("releasedTaskIds reads terminal notifications and TaskStop results, never a quote or a running event", () => {
+  const rows = [
+    { type: "queue-operation", content: "<task-notification>\n<task-id>done</task-id>\n<status>completed</status>" },
+    { type: "attachment", attachment: { prompt: "<task-id>live</task-id><event>line</event><task-id>gone</task-id><status>killed</status>" } },
+    { type: "user", message: { content: "<task-id>mon</task-id><event>[Monitor expired after 10m]</event>" } },
+    { type: "user", toolUseResult: { message: "Successfully stopped task: stop (sleep)", task_id: "stop" } },
+    { type: "user", toolUseResult: { message: "No task found", task_id: "nope" } },
+    { type: "assistant", message: { content: "<task-id>quoted</task-id><status>completed</status>" } },
+  ];
+  const text = rows.map((r) => JSON.stringify(r)).join("\n") + "\nnot json task-id\n";
+  expect(releasedTaskIds(text).sort()).toEqual(["done", "gone", "mon", "stop"]);
 });

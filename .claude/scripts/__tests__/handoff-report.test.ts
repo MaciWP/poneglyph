@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   analyzeHandoffLogs,
+  excludedSession,
   analyzeRobinLog,
   analyzeTranscriptLines,
   buildReport,
@@ -82,8 +83,12 @@ test("analyzeHandoffLogs aggregates triggers, writer paths, clear mode, restores
     resumeDuplicatesSkipped: 0,
     renameFailed: 0,
     staleVersion: 0,
+    reloads: { requested: 0, loaded: 0 },
+    reloadUnavailable: {},
     errorsByStep: {},
     transcriptIssues: {},
+    requests: { total: 0, withoutHandoff: 0 },
+    waits: { count: 0, medianMin: null, overHour: 0, compactions: 0, neverFired: 0, interrupted: 0 },
   });
 
   const report = buildReport(
@@ -115,6 +120,38 @@ test("user requests count in the existing handoff lifecycle and trigger breakdow
   expect(formatMarkdownReport(buildReport(14, [], [], stats))).toContain("| Triggers | user-request: 1 |");
 });
 
+test("waits run from the first armed row to the handoff, and an armed launch is cut by a relaunch or never fires", () => {
+  const row = (ev: string, at: string, extra = {}) => JSON.stringify({ ev, at: `2026-12-18T${at}Z`, ...extra });
+  const fast = [row("active", "09:00:00"), row("armed", "09:00:00"), row("handoff", "09:02:00")];
+  const slow = [
+    row("active", "10:00:00"),
+    row("armed", "10:00:00"),
+    row("compaction", "10:30:00", { n: 1 }),
+    row("armed", "11:00:00"),
+    row("compaction", "11:30:00", { n: 2 }),
+    row("handoff", "12:00:00"),
+    row("requested", "12:10:00"),
+    row("armed", "12:10:00"),
+    row("active", "13:00:00"),
+  ];
+  const stats = analyzeHandoffLogs([fast, slow]);
+  expect(stats.waits).toEqual({ count: 2, medianMin: 120, overHour: 1, compactions: 2, neverFired: 0, interrupted: 1 });
+  expect(analyzeHandoffLogs([[row("armed", "09:00:00")]]).waits.neverFired).toBe(1);
+  expect(stats.requests).toEqual({ total: 1, withoutHandoff: 1 });
+  const md = formatMarkdownReport(buildReport(14, [], [], stats));
+  expect(md).toContain("| Armed to handoff (median / over 1 h) | 120 min / 1 of 2 |");
+  expect(md).toContain("| Explicit requests (without handoff) | 1 (1) |");
+});
+
+test("the report leaves out end-to-end runs and local-model sessions, reading only the model field", () => {
+  const remote = [JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-5", content: "\"model\":\"local\"" } })];
+  const local = [JSON.stringify({ type: "assistant", message: { model: "local" } })];
+  expect(excludedSession("/p/-repo/s1.jsonl", remote)).toBeNull();
+  expect(excludedSession("/p/-repo/s1.jsonl", local)).toBe("local model");
+  expect(excludedSession(undefined, [])).toBe("no transcript in the window");
+  expect(excludedSession("/p/-private-tmp-x-scratchpad-e2e/s1.jsonl", remote)).toBe("scratchpad run");
+});
+
 test("formatMarkdownReport handles empty telemetry cleanly without throwing", () => {
   const empty = buildReport(14, [], [], analyzeHandoffLogs([]));
   const md = formatMarkdownReport(empty);
@@ -136,6 +173,11 @@ test("analyzeHandoffLogs counts the mod's lifecycle so an active mod that never 
     JSON.stringify({ ev: "resume-duplicate-skipped", attempt: 1 }),
     JSON.stringify({ ev: "rename-failed", reason: "unknown command" }),
     JSON.stringify({ ev: "stale-version", running: "0.2.10", installed: "0.2.11" }),
+    JSON.stringify({ ev: "reload-requested", running: "0.2.10", installed: "0.2.11" }),
+    JSON.stringify({ ev: "active" }),
+    JSON.stringify({ ev: "version-check", running: "0.2.11", installed: null }),
+    JSON.stringify({ ev: "reloaded", from: "0.2.10", version: "0.2.11" }),
+    JSON.stringify({ ev: "reload-unavailable", running: "0.2.11", installed: "0.2.12", why: "still-running" }),
     JSON.stringify({ ev: "scan-error", reason: "EACCES" }),
     JSON.stringify({ ev: "transcript-shrunk", size: 10 }),
   ];
@@ -149,6 +191,8 @@ test("analyzeHandoffLogs counts the mod's lifecycle so an active mod that never 
   expect(stats.resumeDuplicatesSkipped).toBe(1);
   expect(stats.renameFailed).toBe(1);
   expect(stats.staleVersion).toBe(1);
+  expect(stats.reloads).toEqual({ requested: 1, loaded: 1 });
+  expect(stats.reloadUnavailable).toEqual({ "still-running": 1 });
   expect(stats.events).toBe(session.length + 2);
   expect(stats.transcriptIssues).toEqual({ "scan-error: EACCES": 1, "transcript-shrunk": 1 });
   expect(stats.armed).toBe(1);
@@ -161,7 +205,9 @@ test("analyzeHandoffLogs counts the mod's lifecycle so an active mod that never 
   expect(md).toContain("| Writer (started / ended / failed) | 1 / 1 / 1 |");
   expect(md).toContain("| Resume duplicates skipped | 1 |");
   expect(md).toContain("| Session renames failed | 1 |");
-  expect(md).toContain("| Terminals told to restart | 1 |");
+  expect(md).toContain("| Terminals behind the installed version | 1 |");
+  expect(md).toContain("| Self-reloads (requested / loaded) | 1 / 1 |");
+  expect(md).toContain("| Told to reload or restart (by cause) | still-running: 1 |");
 
   // A log holding only a compaction or a deferral is still an event.
   for (const only of [[JSON.stringify({ ev: "compaction", n: 1 })], [JSON.stringify({ ev: "deferred", why: "draft" })]]) {

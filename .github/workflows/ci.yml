@@ -19,7 +19,9 @@ jobs:
       matrix:
         # Windows is a first-class target: 8 tests were red only there for a
         # month (2026-08-24 → 2026-09-02) while CI on Ubuntu stayed green.
-        os: [ubuntu-latest, windows-latest]
+        # macOS is the main development machine: its paths, BSD tools and
+        # case-insensitive disk differ from both.
+        os: [ubuntu-latest, windows-latest, macos-latest]
 
     steps:
       - name: Checkout

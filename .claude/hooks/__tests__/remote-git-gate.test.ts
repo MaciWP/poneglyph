@@ -140,6 +140,17 @@ describe("remote-git-gate: authorized", () => {
     [turn("haz commit, push y PRs"), "pr-create"],
     [turn("sí", "Tests en verde. ¿Abro las PRs?"), "pr-create"],
     [turn("sí", "Test renombrado. ¿Subo el cambio?"), "push"],
+    // A count before PR, an infinitive that opens the sentence and plural remote branches (2026-12-21).
+    [turn("abre las 2 PR"), "pr-create"],
+    [turn("abre las dos PR"), "pr-create"],
+    [turn("abrir las PR"), "pr-create"],
+    [turn("open both PRs"), "pr-create"],
+    [turn("mergea las 2 PR"), "pr-merge"],
+    [turn("borra las ramas remotas"), "push-force"],
+    [turn("borra las 51 ramas remotas mergeadas"), "push-force"],
+    [turn("delete the remote branches"), "push-force"],
+    [turn("Sí, borra la rama remota de las 51 (Recommended)"), "push-force"],
+    [turn("sí", "¿Abro las 2 PR?"), "pr-create"],
   ];
   for (const [t, action] of yes) {
     it(`allows ${action} on: ${t.prompt}`, () => expect(authorized(t, action as never)).toBe(true));
@@ -441,6 +452,17 @@ describe("remote-git-gate: real denials replayed", () => {
     [{ ...turn("revisa y dime"), answers: ["PR⇒push; merge⇒PR según replay (Recomendado)"] }, "pr-create"],
     [{ ...turn("revisa y dime"), answers: ["me asigna como revisor en el ticket y en la pr"] }, "pr-create"],
     // A local merge publishes nothing, so it implies no PR and no push.
+    [turn("no borres las ramas remotas"), "push-force"],
+    // Mentions, conditionals and descriptions an outside review found (2026-12-21).
+    [turn("Abrir las PR es peligroso"), "pr-create"],
+    [turn("Abrir las PR cuando termine el CI"), "pr-create"],
+    [turn("explica: abrir las PR hace X"), "pr-create"],
+    [turn("merge all PRs"), "pr-merge"],
+    [turn("el script borra las ramas remotas viejas"), "push-force"],
+    [turn("this function will delete the remote branches"), "push-force"],
+    [turn("si borras las ramas remotas avisa"), "push-force"],
+    [turn("borrar las ramas remotas sería peligroso"), "push-force"],
+    [turn("revisa las 2 ramas remotas"), "push-force"],
     [turn("mergea dev en mi rama"), "push"],
     [turn("haz merge de dev en mi rama"), "pr-create"],
     // «subido» orders a push only as what to leave done, and a negation still wins.

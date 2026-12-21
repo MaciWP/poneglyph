@@ -2,7 +2,7 @@ import { describe, test, expect, afterAll, setDefaultTimeout } from "bun:test";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { unlinkSync } from "node:fs";
-import { getModifiedFiles, scanFile } from "../security-gate";
+import { getModifiedFiles, isNaturalLabel, isTranslationFile, scanFile, translationLineHasSecret } from "../security-gate";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
 
 setDefaultTimeout(SPAWN_TEST_TIMEOUT_MS);
@@ -239,5 +239,41 @@ describe("modWatchesCanary", () => {
     expect(modWatchesCanary(cwd, config, logs)).toBe(true);
     expect(modWatchesCanary(cwd, config, logs, Date.now() + 8 * 24 * 3600 * 1000)).toBe(false);
     expect(modWatchesCanary(cwd, config, join(root, "no-logs"))).toBe(false);
+  });
+});
+
+describe("translation files: UI labels are not credentials (plan 050, phase E)", () => {
+  test("only .json under a locale folder or named by a language and region", () => {
+    for (const p of ["src/locales/es.json", "public/i18n/es-ES.json", "locales/es/common.json", "messages/zh_Hant.json", "C:\\app\\locales\\en.json"]) expect(isTranslationFile(p)).toBe(true);
+    // Paths an outside review (Codex, 2026-12-21) showed qualifying although they are config.
+    for (const p of ["config/app.json", "es.json", "config/en-US.json", "config/messages/credentials.json", "C:\\app\\messages\\credentials.json", "src/locales/es.ts", ".env"]) expect(isTranslationFile(p)).toBe(false);
+  });
+
+  // Fake tokens, built at run time so no secret scanner reads one in the source.
+  const SK = ["sk", "live", "4f9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c"].join("-");
+  const GHP = ["ghp", "1234567890abcdefghij1234567890abcd"].join("_");
+  const AKIA = ["AKIA", "IOSFODNN7EXAMPLEKEY"].join("");
+
+  test("a label reads as natural language; a token or a bare lowercase word does not", () => {
+    for (const v of ["Contraseña", "Clave de la API", "Password", "Introduce {{count}} caracteres"]) expect(isNaturalLabel(v)).toBe(true);
+    for (const v of ["hunter2hunter2", "correcthorsebattery", AKIA, SK, "a8f4c2d9ñ7b3e6f1", "Correcthorsebatterystaple", "Passw0rd"]) expect(isNaturalLabel(v)).toBe(false);
+  });
+
+  test("a real secret next to a label on one minified line still warns", () => {
+    expect(translationLineHasSecret(`"password": "Contraseña",`)).toBe(false);
+    expect(translationLineHasSecret(`  "showPassword": "Mostrar contraseña",`)).toBe(false);
+    expect(translationLineHasSecret(`{"password":"Contraseña","secret":"${SK}"}`)).toBe(true);
+    expect(translationLineHasSecret(`{"api_key":"Clave de la API","token":"${GHP}"}`)).toBe(true);
+    expect(translationLineHasSecret(`"password": "hunter2hunter2",`)).toBe(true);
+  });
+
+  test("scanFile: a locale file of labels is clean; the same lines in any other .json still warn", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "sg-i18n-"));
+    const body = `{\n  "password": "Contraseña",\n  "api_key": "Clave de la API"\n}\n`;
+    mkdirSync(join(dir, "locales"));
+    writeFileSync(join(dir, "locales", "es.json"), body);
+    writeFileSync(join(dir, "config.json"), body);
+    expect(await scanFile(join(dir, "locales", "es.json"))).toEqual([]);
+    expect(await scanFile(join(dir, "config.json"))).toHaveLength(2);
   });
 });

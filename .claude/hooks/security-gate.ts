@@ -186,6 +186,37 @@ export function codeLineHasSecret(line: string): boolean {
   return value.length >= 8 && !PLACEHOLDER.test(value) && !KEY_NAME.test(value);
 }
 
+// A translation file maps a key to the label a person reads: `"password": "Contraseña"` is a UI
+// string, not a credential, and the plain line rule flagged every locale file (plan 050, phase E).
+// Only `.json` named by a locale code under a locale folder (see LOCALE_PATH); only a pair whose value reads as
+// natural language (a space, a non-ASCII letter or one capitalised word). The exempt pairs are
+// blanked and the rest of the line is checked again, so a real secret next to a label on one
+// minified line still warns. Tradeoff: a passphrase written as words is not caught in such a file.
+// `locales/es.json`, `i18n/es-ES.json`, `locales/es/common.json` (i18next): a locale folder, then a
+// locale code as the file or as the folder of the file. A code alone elsewhere is not enough.
+const LOCALE_CODE = String.raw`[a-z]{2,3}(?:[-_](?:[A-Z]{2}|[A-Z][a-z]{3}))?`;
+const LOCALE_PATH = new RegExp(String.raw`(?:^|[\\/])(?:locales?|i18n|l10n|lang|langs|translations?|messages|intl)[\\/]${LOCALE_CODE}(?:\.json|[\\/][^\\/]+\.json)$`, "i");
+const JSON_PAIR = /"((?:\\.|[^"\\])*)"\s*:\s*"((?:\\.|[^"\\])*)"/g;
+const SECRET_KEY = /password|passwd|secret|api_?key|access_?token|private_?key|token/i;
+
+export function isTranslationFile(filePath: string): boolean {
+  return LOCALE_PATH.test(filePath);
+}
+
+export function isNaturalLabel(value: string): boolean {
+  if (!value || value.length > 200 || !/^[\p{L}\p{M}\p{N}\s.,:;!?¿¡'’()\-…%{}/]+$/u.test(value)) return false;
+  // A digit glued to a letter is a token (`a8f4ñ`, `Passw0rd`); a count stands apart (`8 caracteres`).
+  if (/\p{L}\p{N}|\p{N}\p{L}/u.test(value)) return false;
+  // One word is a label only when short: `Contraseña`, `Password`; not `Correcthorsebatterystaple`.
+  return /\s/.test(value) || (value.length <= 16 && (/[^\x00-\x7F]/.test(value) || /^\p{Lu}\p{Ll}+$/u.test(value)));
+}
+
+export function translationLineHasSecret(line: string): boolean {
+  if (!lineHasSecret(line)) return false;
+  const rest = line.replace(JSON_PAIR, (pair, key: string, value: string) => (SECRET_KEY.test(key) && isNaturalLabel(value) ? '""' : pair));
+  return lineHasSecret(rest);
+}
+
 export async function getModifiedFiles(cwd = process.cwd()): Promise<string[]> {
   // Separate staged and unstaged queries also work before the first commit.
   // NUL delimiters preserve spaces, non-ASCII names, and Git's quoted paths.
@@ -231,7 +262,7 @@ export async function scanFile(filePath: string): Promise<string[]> {
     if (!(await file.exists())) return hits;
     const content = await file.text();
     if (isApiSpecDocument(content)) return hits; // contract examples, not credentials
-    const check = CODE_FILE.test(filePath) ? codeLineHasSecret : lineHasSecret;
+    const check = CODE_FILE.test(filePath) ? codeLineHasSecret : isTranslationFile(filePath) ? translationLineHasSecret : lineHasSecret;
     const lines = content.split("\n");
     for (let i = 0; i < lines.length; i++) {
       if (check(lines[i])) {

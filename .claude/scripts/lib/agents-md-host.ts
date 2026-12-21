@@ -38,6 +38,8 @@ export interface AgentsHost {
   skillCard?: number;
   /** Local addon skills from the machine overlay, through `skills.json` (agy). */
   addonSkills?: boolean;
+  /** The host's own settings file, where `usageIndicators` is set once (agy). */
+  settingsFile?: (userHome: string) => string;
   /** A platform the host does not run on, with the reason; the engine then does nothing. */
   unsupported?: (platform: NodeJS.Platform) => string | null;
 }
@@ -202,6 +204,24 @@ export function hookPlan(host: AgentsHost, file: string, coreRoot: string): Hook
   };
 }
 
+// agy draws the context, the model quota and its reset natively when `usageIndicators` lists them
+// (CHANGELOG 1.5.x; off by default), with no status-line process. Set once when absent: a value the
+// user chose, an empty list included, is theirs and stays.
+export const USAGE_INDICATORS = ["context", "quota", "reset"];
+
+export function settingsPlan(file: string): HookPlan {
+  const exists = fs.existsSync(file);
+  let existing: unknown = {};
+  try {
+    if (exists) existing = JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    throw new Error(`${file} is not plain JSON (comments or trailing commas?); add "usageIndicators": ${JSON.stringify(USAGE_INDICATORS)} by hand.`);
+  }
+  object(existing, `${path.basename(file)} (expected an object)`);
+  if ("usageIndicators" in existing) return { status: "linked", content: "" };
+  return { status: exists ? "stale" : "missing", content: JSON.stringify({ ...existing, usageIndicators: USAGE_INDICATORS }, null, 2) + "\n" };
+}
+
 // Every `command` string in a hook group, however deep.
 const commandsIn = (value: unknown): string[] =>
   Array.isArray(value) ? value.flatMap(commandsIn)
@@ -219,6 +239,7 @@ export const AGY: AgentsHost = {
   commands: "skills",
   reviewAgent: true,
   addonSkills: true,
+  settingsFile: (h) => path.join(h, ".gemini", "antigravity-cli", "settings.json"),
   hookFile: (h) => path.join(h, ".gemini", "config", "hooks.json"),
   mergeHooks: (existing, root) => {
     const handler = (event: string) => ({ type: "command", command: hookCommand("agy", root, event), timeout: 10 });
@@ -281,7 +302,7 @@ export function runAgentsHostSync(host: AgentsHost): void {
       "home-dir": { type: "string" }, help: { type: "boolean" },
     } });
     if (values.help) {
-      console.log(`${script} [--status|--execute] [--backup] [--force] [--home-dir PATH]\nInstall Poneglyph for ${host.label}: the generated AGENTS.md, a link per core skill${host.commands ? ", the shared commands" : ""}${host.reviewAgent ? ", the pr-auditor subagent" : ""}${host.addonSkills ? ", local addon skills through skills.json" : ""} and the native hook entry in ${path.basename(host.hookFile(""))}, keeping every other entry. No model is started.`);
+      console.log(`${script} [--status|--execute] [--backup] [--force] [--home-dir PATH]\nInstall Poneglyph for ${host.label}: the generated AGENTS.md, a link per core skill${host.commands ? ", the shared commands" : ""}${host.reviewAgent ? ", the pr-auditor subagent" : ""}${host.addonSkills ? ", local addon skills through skills.json" : ""} and the native hook entry in ${path.basename(host.hookFile(""))}${host.settingsFile ? `, plus usageIndicators in ${path.basename(host.settingsFile(""))} when absent` : ""}, keeping every other entry. No model is started.`);
       return;
     }
     const why = host.unsupported?.(process.platform);
@@ -298,6 +319,8 @@ export function runAgentsHostSync(host: AgentsHost): void {
     const installation = checkDocBudget(host, links);
     const plan = hookPlan(host, hookFile, root);
     const addons = host.addonSkills ? addonPlan(home, readOverlay(root)) : null;
+    const settingsFile = host.settingsFile?.(home);
+    const settings = settingsFile ? settingsPlan(settingsFile) : null;
     if (values.execute) {
       for (const link of links) {
         if (!fs.existsSync(link.source)) throw new Reported(`Missing source ${link.source}; run sync-claude first.`);
@@ -305,6 +328,7 @@ export function runAgentsHostSync(host: AgentsHost): void {
       }
       if (plan.status === "stale" && !values.backup) throw new Reported(`Changing ${hookFile} requires --backup.`);
       if (addons?.root?.status === "stale" && !values.backup) throw new Reported(`Changing ${addons.root.file} requires --backup.`);
+      if (settings?.status === "stale" && !values.backup) throw new Reported(`Changing ${settingsFile} requires --backup.`);
       for (const link of installation) {
         const folder = ownSkillFolder(link);
         if (folder) {
@@ -318,6 +342,7 @@ export function runAgentsHostSync(host: AgentsHost): void {
       if (plan.status !== "linked") replaceWithBackup(hookFile, plan.content);
       // Our manifest first, so the user's file never inherits a missing one.
       for (const file of [addons?.manifest, addons?.root]) if (file && file.status !== "linked") replaceWithBackup(file.file, file.content);
+      if (settingsFile && settings && settings.status !== "linked") replaceWithBackup(settingsFile, settings.content);
     }
     for (const link of links) console.log(`${(ownSkillFolder(link) ? "stale" : linkStatus(link)).padEnd(8)} ${link.dest}`);
     if (host.commands === "skills" || host.skillCard) for (const file of staleWrappers(host.home(home), links)) console.log(`stale    ${file} (generated wrapper; its command no longer exists)`);
@@ -327,6 +352,7 @@ export function runAgentsHostSync(host: AgentsHost): void {
       for (const file of [now.manifest, now.root]) if (file) console.log(`${file.status.padEnd(8)} ${file.file}`);
       for (const warning of now.warnings) console.log(warning);
     }
+    if (settingsFile) console.log(`${settingsPlan(settingsFile).status.padEnd(8)} ${settingsFile} (usageIndicators)`);
     const near = docCutWarning(host, links);
     if (near) console.log(near);
     console.log(`Verify in a new ${host.label} session that it loads the doctrine, the skills and the hook.`);

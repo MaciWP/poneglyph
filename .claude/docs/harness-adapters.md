@@ -136,7 +136,9 @@ For commands, agy keeps sync-codex's wrappers as `/name` skills. FreeHand gets
 `pr-auditor` subagent (`~/.gemini/config/agents/`) and the skills of the enabled local
 plugins: their directories go into a manifest Poneglyph owns (`~/.gemini/poneglyph/skills.json`),
 and `~/.gemini/config/skills.json` gets one `inherits` entry to it, the user's own entries
-kept. agy fails the sync when the
+kept. `~/.gemini/antigravity-cli/settings.json` gets `usageIndicators: ["context", "quota",
+"reset"]` once, when the key is absent (agy draws them natively, no status-line process); a value
+the user set stays. agy fails the sync when the
 AGENTS.md passes its 24 KB read limit. Both run commands without asking, so their shell gate
 also denies a skipped git hook, `rm -rf` (`removesRecursively`, a guard, not a boundary) and
 remote git without the user's order.

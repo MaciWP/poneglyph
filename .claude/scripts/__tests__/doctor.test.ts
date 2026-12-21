@@ -137,20 +137,20 @@ describe("doctor, memory on this machine", () => {
     expect(machineMemoryRow([clean], 30).status).toBe("🟢");
   });
 
-  it("names each estate with lint errors, an index over its ceiling, a wide topic or no folder", () => {
+  it("names only this repository and the global estate; every other estate is a count", () => {
     const row = machineMemoryRow([
       { ...clean, errors: 2 },
       { ...clean, slug: "-Users-u-x-poneglyph", dir: "/c/projects/-Users-u-x-poneglyph/memory", indexBytes: 3585 },
-      { ...clean, slug: "-Users-u-wide", files: [{ name: "big.md", text: "y".repeat(TOPIC_MAX_BYTES + 1) }] },
+      { ...clean, slug: "C--Users-u-wide", files: [{ name: "big.md", text: "y".repeat(TOPIC_MAX_BYTES + 1) }] },
       { ...clean, slug: "-Users-u-gone", orphan: true },
       { ...clean, slug: "memory-global", dir: null, globalOver: "global index over its ceiling: 21 lines" },
-    ], 1);
+    ], 1, "-Users-u-x-poneglyph");
     expect(row.status).toBe("🟡");
-    expect(row.detail).toContain("repo-a: 2 lint error(s)");
-    expect(row.detail).toContain("index 3585 B over its 3584 B ceiling");
-    expect(row.detail).toContain("1 topic file(s) over 12000 B: big.md");
-    expect(row.detail).toContain("+2 more estate(s)");
+    expect(row.detail).toContain("this repository: index 3585 B over its 3584 B ceiling");
+    expect(row.detail).toContain("global: global index over its ceiling: 21 lines");
+    expect(row.detail).toContain("3 other estate(s) need attention");
     expect(row.detail).toContain("memory-audit.ts --consolidate");
+    for (const leak of ["repo-a", "wide", "gone", "big.md", "poneglyph"]) expect(row.detail).not.toContain(leak);
   });
 
   it("reads the days since consolidation from the marker's mtime", () => {

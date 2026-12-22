@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // bun .claude/scripts/handoff-report.ts [--days 14] [--json]
 //
-// Evaluates handoff effectiveness over a rolling window against the 046-handoff-mod baseline:
+// Evaluates handoff effectiveness over a rolling window against BASELINE below:
 // compaction depth and post-compaction-#2 token spend from Claude Code transcripts, canary/drift
 // signals from Robin logs, and runtime outcomes from ~/.cache/poneglyph/handoff/*.jsonl.
 import { readdirSync, readFileSync, statSync } from "node:fs";

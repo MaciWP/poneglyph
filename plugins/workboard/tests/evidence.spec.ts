@@ -117,7 +117,9 @@ test("coverage exclusions hide the report, never its neighbouring source; missin
 
 test("missing base keeps local evidence and Git pathspec-looking names are literal", async () => {
   const cwd = await repo();
-  await writeFile(join(cwd, ":(glob)*.ts"), "old\n");
+  // Windows allows neither ":" nor "*" in a file name; brackets are a pathspec pattern too.
+  const magic = process.platform === "win32" ? "[o]ther.ts" : ":(glob)*.ts";
+  await writeFile(join(cwd, magic), "old\n");
   await writeFile(join(cwd, "other.ts"), "old\n");
   git(cwd, "add", ".");
   git(
@@ -130,12 +132,12 @@ test("missing base keeps local evidence and Git pathspec-looking names are liter
     "-qm",
     "base",
   );
-  await writeFile(join(cwd, ":(glob)*.ts"), "new\n");
+  await writeFile(join(cwd, magic), "new\n");
   await writeFile(join(cwd, "other.ts"), "old\nsecond\n");
   const s = await gitSnapshot(cwd, "not-fetched");
   expect(s.base).toBeNull();
   expect(s.baseError).toBeTruthy();
-  expect(s.files.find((f: { path: string }) => f.path === ":(glob)*.ts").lines).toEqual([1]);
+  expect(s.files.find((f: { path: string }) => f.path === magic).lines).toEqual([1]);
 });
 
 test("GitHub separates no PR, provider failure and missing approval; it preserves the published head", async () => {

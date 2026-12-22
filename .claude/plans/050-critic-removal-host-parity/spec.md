@@ -13,7 +13,7 @@ E: `security-gate.ts` exempts UI labels in translation JSON, with the adversaria
 item is gone. Declined: a smaller `turn-nudges.ts` tail, because 256 KB lost long turns and 1 MB was
 chosen for that (`rules/paths/hooks.md`, PostToolUse). Open: the live Antigravity evidence of the
 definition of done (a denied write refused, a new session finding the addons, commands and
-`pr-auditor`), and the status of plans 046-049.
+`pr-auditor`), and the status of plan 049 (046-048 met their DoD and were deleted).
 Decision (Oriol, 2026-12-20): Codex keeps all of `~/.claude/projects` in `writable_roots` (`codexMemoryRoots`),
 because its config is global and has no per-repo root; without it Codex cannot save shared memory.
 

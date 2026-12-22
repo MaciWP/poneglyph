@@ -46,6 +46,11 @@ jobs:
       - name: Run the full suite
         run: bun test ./.claude/
 
+      # The plugins' pure logic; their *.test.ts need the CLI's harness (job below).
+      - name: Run the plugin specs
+        shell: bash
+        run: bun test ./plugins/*/tests/*.spec.ts
+
   secrets:
     name: Secrets (history)
     runs-on: ubuntu-latest
@@ -80,7 +85,12 @@ jobs:
           node-version: 22
 
       - name: Install Claude Code CLI
-        run: npm install -g @anthropic-ai/claude-code@2.1.263
+        run: npm install -g @anthropic-ai/claude-code@2.1.355
 
       - name: Validate .claude layer
         run: claude plugin validate .claude
+
+      # The mods' *.test.ts run only inside `claude plugin test`, absent from CLI 2.1.263.
+      - name: Test the plugins
+        shell: bash
+        run: for p in plugins/*/; do claude plugin test "$p"; done

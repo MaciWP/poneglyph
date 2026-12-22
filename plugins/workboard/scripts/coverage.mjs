@@ -66,7 +66,11 @@ export function parseCoverage(raw, format, cwd = "") {
       ? [...raw.matchAll(/<source>([^<]*)<\/source>/g)]
           .map((m) => xmlText(m[1]).trim())
           .map((dir) => (isAbsolute(dir) ? dir : join(cwd, dir)))
-          .filter((dir) => !relative(cwd, dir).startsWith(".."))
+          .filter((dir) => {
+            // On Windows, relative() to another drive is an absolute path, not a "..".
+            const inside = relative(cwd, dir);
+            return !inside.startsWith("..") && !isAbsolute(inside);
+          })
       : [];
     const resolve = (name) => {
       if (isAbsolute(name) || !sources.length) return name;

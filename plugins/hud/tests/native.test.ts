@@ -338,6 +338,30 @@ test("on Agentic OS's local model it reads the last answer's speed a moment afte
   expect(await above.find({ text: /tok\/s/ })).toBeUndefined();
 });
 
+test("two answers close together: the later read sets the speed, even when the earlier one lands last", async ($, on) => {
+  const speed = (genTps: number) => JSON.stringify({ state: "ready", speed: { last: { genTps }, session: null } });
+  let release: (text: string) => void = () => {};
+  let calls = 0;
+  on("http.fetch", async () => {
+    calls++;
+    const text = calls === 1 ? await new Promise<string>((r) => (release = r)) : speed(99);
+    return { value: { status: 200, ok: true, headers: {}, text } };
+  });
+  const w = world(on, { env: { ANTHROPIC_BASE_URL: "http://127.0.0.1:4317/api/machines/win/ai" } });
+  await $.session.start(start);
+  await $.turn.complete(answer);
+  await w.clock.advance(1000); // the first read starts and hangs
+  await $.turn.complete(answer);
+  await w.clock.advance(1000); // the second read answers 99
+  await w.clock.settle();
+  release(speed(10)); // the first read lands after it, inside its own time limit
+  await w.clock.settle();
+  expect(calls).toBe(2);
+  const above = await $.ui.mount(band);
+  expect(await above.find({ text: /99 tok\/s/ })).toBeDefined();
+  expect(await above.find({ text: /\b10 tok\/s/ })).toBeUndefined();
+});
+
 test("a cloud base URL is never asked for a speed", async ($, on) => {
   let calls = 0;
   on("http.fetch", () => {

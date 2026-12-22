@@ -795,7 +795,8 @@ export interface GateDeps {
 const ORDER = String.raw`(?:haz|hacer|hazme|haga|ejecuta|lanza|do|run|vamos\s+a\s+\w+)`;
 const PUSH_WORD = String.raw`(?:push|pus|puch)`;
 const PR = String.raw`(?:prs?|pull requests?)`;
-const ARTICLE = String.raw`(?:la|las|una|unas|el|los|esta|estas|the|this|these|a)`;
+// An article, a count or both: «las 2 PR», «las dos PR», «both PRs».
+const ARTICLE = String.raw`(?:(?:la|las|una|unas|el|los|esta|estas|the|this|these|a)(?:\s+(?:\d+|dos|tres|ambas))?|\d+|dos|tres|ambas|both|two)`;
 const INTENT: Record<RemoteAction, RegExp> = {
   push: new RegExp(
     [
@@ -809,10 +810,12 @@ const INTENT: Record<RemoteAction, RegExp> = {
     ].join("|"),
     "giu",
   ),
-  "push-force": /\b(?:force[- ]push|push\s+(?:--)?force\w*|push\s+forzad[oa]|forza\w*\s+(?:el\s+)?push|fuerza\s+(?:el\s+)?push)\b|--force(?:-with-lease)?\b|\bborra\w*\s+(?:la\s+)?rama\s+remota\b|\bdelete\s+(?:the\s+)?remote\s+branch\b/giu,
+  "push-force": /\b(?:force[- ]push|push\s+(?:--)?force\w*|push\s+forzad[oa]|forza\w*\s+(?:el\s+)?push|fuerza\s+(?:el\s+)?push)\b|--force(?:-with-lease)?\b|(?:^|[.!;:,]\s*|\b(?:y|e|and|luego|then)\s+)(?:borra(?:la|las)?|delete)\s+(?:(?:la|las|esa|esas|the)\s+)?(?:\d+\s+)?(?:ramas?\s+remotas?|remote\s+branch(?:es)?)\b/giu,
   "pr-create": new RegExp(
     [
       String.raw`\b(?:crea|abre|haz|monta|create|open|make)\w*\s+(?:${ARTICLE}\s+)?${PR}\b`,
+      // An infinitive that opens the message is an order only when nothing follows it but the next order.
+      String.raw`^\s*(?:abrir|crear|montar)\w*\s+(?:${ARTICLE}\s+)?${PR}(?=\s*(?:[.!,;]|$|\b(?:y|e|and|luego)\b))`,
       String.raw`(?:,\s*|\b(?:y|e|and|luego)\s+|\bvamos\s+a\s+)(?:abrir|crear|montar)\w*\s+(?:${ARTICLE}\s+)?${PR}\b`,
     ].join("|"),
     "giu",

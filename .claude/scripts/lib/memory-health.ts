@@ -46,13 +46,17 @@ export function daysSinceConsolidation(marker: string = consolidationMarker(), n
   return Math.floor((now - statSync(marker).mtimeMs) / 86_400_000);
 }
 
-/** The doctor row: green, or yellow with the estates and reasons; never red. */
-export function machineMemoryRow(estates: EstateHealthInput[], days: number | null): { status: "🟢" | "🟡"; detail: string } {
+/** The doctor row: green, or yellow with the reasons; never red. It names only this repository
+ * (`current`, its slug) and the global estate: another repository's name stays out of a table that
+ * gets pasted and published, so the rest is a count; `memory-audit.ts --consolidate` lists them. */
+export function machineMemoryRow(estates: EstateHealthInput[], days: number | null, current?: string): { status: "🟢" | "🟡"; detail: string } {
   const flagged = estates.map((e) => ({ slug: e.slug, why: estateHealth(e) })).filter((e) => e.why.length);
+  const named = flagged.filter((e) => e.slug === current || e.slug === "memory-global");
+  const others = flagged.length - named.length;
   const stale = days === null ? "never consolidated" : days > CONSOLIDATION_DAYS ? `${days} days since the last consolidation` : null;
   const parts = [
-    ...flagged.slice(0, 3).map((e) => `${e.slug.replace(/^-Users-[^-]+-/, "")}: ${e.why.join("; ")}`),
-    ...(flagged.length > 3 ? [`+${flagged.length - 3} more estate(s)`] : []),
+    ...named.map((e) => `${e.slug === current ? "this repository" : "global"}: ${e.why.join("; ")}`),
+    ...(others ? [`${others} other estate(s) need attention`] : []),
     ...(stale ? [stale] : []),
   ];
   if (!parts.length) return { status: "🟢", detail: `${estates.length} estates clean; consolidated ${days} day(s) ago` };

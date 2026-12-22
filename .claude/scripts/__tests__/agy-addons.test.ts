@@ -2,7 +2,7 @@ import { describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { addonPlan, addonSkillDirs, managedManifest, rootManifest } from "../lib/agy-addons";
+import { addonPlan, addonSkillDirs, managedManifest, pathKey, rootManifest } from "../lib/agy-addons";
 import { statusFromSyncOutput } from "../doctor";
 
 setDefaultTimeout(60_000);
@@ -189,6 +189,32 @@ describe("skills.json ownership", () => {
     const plan = addonPlan(m.home, { enabledPlugins: {} });
     expect(plan.manifest?.status).toBe("missing");
     expect(plan.manifest?.content).toBe('{\n  "entries": []\n}\n');
+  });
+
+  it("with no addon, a manifest left behind but not inherited leaves the user's skills.json alone", () => {
+    const m = machine();
+    mkdirSync(join(managedManifest(m.home), ".."), { recursive: true });
+    writeFileSync(managedManifest(m.home), '{\n  "entries": []\n}\n');
+    mkdirSync(join(rootManifest(m.home), ".."), { recursive: true });
+    writeFileSync(rootManifest(m.home), JSON.stringify({ entries: [{ path: "~/mine" }] }));
+    const plan = addonPlan(m.home, { enabledPlugins: {} });
+    expect(plan.root).toBeNull();
+    expect(plan.manifest?.status).toBe("linked");
+  });
+
+  it("compares Windows paths whatever their case or slash", () => {
+    expect(pathKey("D:\\Skills\\a", "win32")).toBe(pathKey("d:/skills/a/", "win32"));
+    expect(pathKey("/Users/u/Skills", "darwin")).not.toBe(pathKey("/users/u/skills", "darwin"));
+  });
+
+  it.skipIf(process.platform !== "win32")("on Windows reads a ~\\ inherit as the home, the way agy reads ~/", () => {
+    const m = machine();
+    writeFileSync(join(m.home, "inh.json"), JSON.stringify({ entries: [{ path: m.solo }] }));
+    mkdirSync(join(rootManifest(m.home), ".."), { recursive: true });
+    writeFileSync(rootManifest(m.home), JSON.stringify({ inherits: [{ path: "~\\inh.json" }] }));
+    const plan = addonPlan(m.home, m.overlay);
+    expect(plan.warnings.some((w) => w.includes(m.solo) && w.includes("already registered"))).toBe(true);
+    expect(plan.manifest?.content).not.toContain(JSON.stringify(m.solo));
   });
 
   it("a parseable catalog without a plugins list fails instead of dropping the addons", () => {

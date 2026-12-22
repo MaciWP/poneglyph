@@ -217,6 +217,37 @@ describe("sync-agy and sync-freehand on a temporary home", () => {
     expect(status).not.toMatch(/^(missing|stale|local|conflict)\s/m);
   });
 
+  it("agy: usageIndicators is set once; the user's other settings need --backup and stay, and the user's own value wins", () => {
+    const home = mkdtempSync(join(tmpdir(), "sync-agy-settings-"));
+    const file = join(home, ".gemini", "antigravity-cli", "settings.json");
+    expect(run("agy", home, "--status").stdout.toString()).toMatch(/^missing\s+\S*settings\.json \(usageIndicators\)$/m);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, JSON.stringify({ colorScheme: "dark", statusLine: { enabled: true } }));
+    const refused = run("agy", home, "--execute", "--force");
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr.toString()).toContain(`Changing ${file} requires --backup`);
+    expect(run("agy", home, "--execute", "--force", "--backup").exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ colorScheme: "dark", statusLine: { enabled: true }, usageIndicators: ["context", "quota", "reset"] });
+    writeFileSync(file, JSON.stringify({ usageIndicators: [] }));
+    const again = run("agy", home, "--execute", "--force");
+    expect(again.exitCode).toBe(0);
+    expect(again.stdout.toString()).toMatch(/^linked\s+\S*settings\.json \(usageIndicators\)$/m);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ usageIndicators: [] });
+  });
+
+  it("agy: a settings.json with comments stops the sync with a fix the user can apply, and is left untouched", () => {
+    const home = mkdtempSync(join(tmpdir(), "sync-agy-jsonc-"));
+    const file = join(home, ".gemini", "antigravity-cli", "settings.json");
+    mkdirSync(join(file, ".."), { recursive: true });
+    const jsonc = '{\n  // mine\n  "colorScheme": "dark",\n}\n';
+    writeFileSync(file, jsonc);
+    const failed = run("agy", home, "--execute", "--force", "--backup");
+    expect(failed.exitCode).toBe(1);
+    expect(failed.stderr.toString()).toContain(`${file} is not plain JSON`);
+    expect(failed.stderr.toString()).toContain('"usageIndicators": ["context","quota","reset"]');
+    expect(readFileSync(file, "utf8")).toBe(jsonc);
+  });
+
   it.skipIf(process.platform === "win32")("freehand: installs into a fresh home without a backup", () => {
     const home = mkdtempSync(join(tmpdir(), "sync-freehand-"));
     const done = run("freehand", home, "--execute", "--force");

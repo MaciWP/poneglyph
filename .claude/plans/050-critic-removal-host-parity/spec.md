@@ -3,10 +3,17 @@ mode: full
 status: approved
 ---
 
-Progress (2026-12-20): phase A is done (critic agent, gates, reports and scripts removed). Phases B and D are
-partial: the guard covers `carbon`/`astra`, `delegate.ts` sets `PONEGLYPH_DELEGATE`, and `lib/agy-addons.ts`
-installs local addons; the `pr-auditor` agent is not generated yet. Phases C and E are not verified done (no
-i18n exemption in `security-gate.ts`).
+Progress (2026-12-21): phases A to E are built. A removed the critic. B and D: the guard covers
+`carbon`/`astra`, `delegate.ts` sets `PONEGLYPH_DELEGATE`, `lib/agy-addons.ts` installs local addons,
+sync-agy generates `pr-auditor` and sets `usageIndicators` once with a backup, and agy gets the
+`design-file-hint` note at its next PreInvocation. C: pr-review audits deletions and consumers, runs
+deep on CI and infrastructure, scores a needless diff under Scope, converges in three rounds and names
+the fresh-context worker per host; changes-verify, lessons-learned and pr-comments carry their items.
+E: `security-gate.ts` exempts UI labels in translation JSON, with the adversarial test; the Replay 2
+item is gone. Declined: a smaller `turn-nudges.ts` tail, because 256 KB lost long turns and 1 MB was
+chosen for that (`rules/paths/hooks.md`, PostToolUse). Open: the live Antigravity evidence of the
+definition of done (a denied write refused, a new session finding the addons, commands and
+`pr-auditor`), and the status of plans 046-049.
 Decision (Oriol, 2026-12-20): Codex keeps all of `~/.claude/projects` in `writable_roots` (`codexMemoryRoots`),
 because its config is global and has no per-repo root; without it Codex cannot save shared memory.
 

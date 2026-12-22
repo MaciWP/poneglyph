@@ -321,7 +321,7 @@ function machineMemoryRowNow(): Pick<Check, "status" | "detail" | "keys" | "untr
   try {
     const estates = loadEstates().map((e) => e.health);
     const days = daysSinceConsolidation();
-    return { ...machineMemoryRow(estates, days), keys: machineMemoryKeys(estates, days) };
+    return { ...machineMemoryRow(estates, days, slugOf(REPO)), keys: machineMemoryKeys(estates, days) };
   } catch (e) {
     return { status: "🟡", detail: `memory estates unreadable: ${(e as Error).message}`, untracked: true };
   }

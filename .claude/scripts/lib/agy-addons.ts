@@ -61,7 +61,7 @@ export function addonSkillDirs(overlay: unknown): { dirs: string[]; warnings: st
     const entry = catalogs.get(market)?.find((p) => isObject(p) && p.name === plugin);
     if (!isObject(entry) || typeof entry.source !== "string") continue; // remote or unknown source
     const skills = path.join(path.resolve(marketRoot, entry.source), "skills");
-    if (fs.existsSync(skills) && fs.statSync(skills).isDirectory() && !dirs.includes(skills)) dirs.push(skills);
+    if (fs.existsSync(skills) && fs.statSync(skills).isDirectory() && !dirs.some((d) => pathKey(d) === pathKey(skills))) dirs.push(skills);
   }
   return { dirs: dirs.sort(), warnings };
 }
@@ -69,8 +69,14 @@ export function addonSkillDirs(overlay: unknown): { dirs: string[]; warnings: st
 // agy resolves `~/` against the home and a relative path against the file that declares it
 // (`json_configs.md`, Path Resolution Rules); comparing paths any other way misses the user's.
 function resolveRef(ref: string, home: string, from: string): string {
-  if (ref === "~" || ref.startsWith("~/")) return path.join(home, ref.slice(2));
+  // `~\` is the home only where `\` separates paths; elsewhere agy reads it as a relative name.
+  if (ref === "~" || ref.startsWith("~/") || (process.platform === "win32" && ref.startsWith("~\\"))) return path.join(home, ref.slice(2));
   return path.resolve(path.dirname(from), ref);
+}
+
+/** The form two paths are compared in: on Windows `D:\\x` and `d:/x` are one directory. */
+export function pathKey(p: string, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32" ? path.win32.resolve(p).toLowerCase() : path.posix.resolve(p);
 }
 
 // A config of agy's: an object whose `entries` and `inherits` hold `{path, exclude?, include_only?}`.
@@ -96,12 +102,12 @@ function references(config: unknown, file: string): { entries: Json[]; inherits:
 // manifests it inherits (ours excluded), each manifest read once.
 function userDirs(home: string, file: string, config: unknown, ours: string, seen = new Set<string>()): Set<string> {
   const dirs = new Set<string>();
-  seen.add(file);
+  seen.add(pathKey(file));
   const { entries, inherits } = references(config, file);
-  for (const e of entries) dirs.add(resolveRef(e.path as string, home, file));
+  for (const e of entries) dirs.add(pathKey(resolveRef(e.path as string, home, file)));
   for (const i of inherits) {
     const next = resolveRef(i.path as string, home, file);
-    if (next === ours || seen.has(next) || !fs.existsSync(next)) continue;
+    if (pathKey(next) === pathKey(ours) || seen.has(pathKey(next)) || !fs.existsSync(next)) continue;
     for (const d of userDirs(home, next, readJson(next, "inherited skills manifest"), ours, seen)) dirs.add(d);
   }
   return dirs;
@@ -138,19 +144,22 @@ export function addonPlan(userHome: string, overlay: unknown): AddonPlan {
   assertOwned(manifestFile);
   const existing = fs.existsSync(rootFile) ? readJson(rootFile, "Antigravity skills.json") : {};
   const { inherits } = references(existing, rootFile);
-  const linked = inherits.some((i) => resolveRef(i.path as string, userHome, rootFile) === manifestFile);
+  const linked = inherits.some((i) => pathKey(resolveRef(i.path as string, userHome, rootFile)) === pathKey(manifestFile));
   if (!dirs.length && !fs.existsSync(manifestFile) && !linked) return { manifest: null, root: null, warnings };
   const registered = userDirs(userHome, rootFile, existing, manifestFile);
   const ours = dirs.filter((d) => {
-    if (!registered.has(d)) return true;
+    if (!registered.has(pathKey(d))) return true;
     warnings.push(`🟡 ${d} is already registered in your Antigravity skills configuration; Poneglyph leaves it there`);
     return false;
   });
   const manifest = plan(manifestFile, { entries: ours.map((p) => ({ path: p })) });
-  // Already inherited, filters and all: the user's file stays byte for byte.
+  // Already inherited, filters and all: the user's file stays byte for byte. With no addon and
+  // no inherit yet, an inherit to an empty manifest would change the user's file for nothing.
   const root = linked
     ? { file: rootFile, status: "linked" as const, content: fs.readFileSync(rootFile, "utf8") }
-    : plan(rootFile, { ...(existing as Json), inherits: [...inherits, { path: manifestFile }] });
+    : ours.length
+      ? plan(rootFile, { ...(existing as Json), inherits: [...inherits, { path: manifestFile }] })
+      : null;
   return { manifest, root, warnings };
 }
 

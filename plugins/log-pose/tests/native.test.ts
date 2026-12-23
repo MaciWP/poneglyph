@@ -2,7 +2,7 @@ import { type Engine, expect, mock, test } from "claude-code/testing";
 import type { On } from "claude-code";
 
 const start = { cwd: "/work/project", surface: "terminal" as const, isInteractive: true };
-const OPUS = "claude-opus-5-5";
+const OPUS = "claude-opus-5-6";
 const AGENT = "---\nname: prompt-router\n---\nRouter body.\n\nGlossary (term: heard variants):\n(none)\n\nCatalog (name: description):\n- changes-verify: Checks.\n- dev-workflow: Loop.\n- pr-review: Reviews.\n- prompt-design: Briefs.\n";
 const HARD = JSON.stringify({ fixes: [], process: { "dev-workflow": "build the mod" }, skills: [{ why: "review", name: "pr-review" }], difficulty: "hard", uncertainty: "some-doubt", continuity: "new" });
 const EASY_SAME = JSON.stringify({ fixes: [], process: {}, skills: [], difficulty: "easy", uncertainty: "clear", continuity: "same" });
@@ -112,9 +112,20 @@ test("the user's /effort is a floor, and a max floor stays max", async ($, on) =
   await $.session.start(start);
   await prompt($, "qué hace esta función de aquí exactamente", "t1");
   await step($, {});
-  await step($, { effort: "high", index: 1 });
+  await step($, { effort: "xhigh", index: 1 });
   await step($, { effort: "max", index: 2 });
-  expect(w.efforts).toEqual(["low", "high", "max"]);
+  expect(w.efforts).toEqual(["low", "xhigh", "max"]);
+});
+
+test("Opus 5.6's default high is no floor: an easy prompt drops to low; on Opus 5.5 high still is", async ($, on) => {
+  const w = world(on, [JSON.stringify({ skills: [], difficulty: "easy", uncertainty: "clear", continuity: "new" })], true, { modelSettings: { "claude-opus-5-6": { effortLevel: "high" } } });
+  await $.session.start(start);
+  await prompt($, "qué hace esta función de aquí exactamente", "t1");
+  expect(w.contexts.at(-1)?.at(-1)).toContain("Effort: low for this prompt (easy, clear).");
+  await step($, { effort: "high", model: "claude-opus-5-6" });
+  await step($, { effort: "high", model: "claude-opus-5-5", index: 1 });
+  expect(w.efforts).toEqual(["low", "high"]);
+  expect(w.toasts).toHaveLength(0);
 });
 
 test("a main Fable step runs at the decided level like Opus, and other models stay untouched", async ($, on) => {
@@ -220,9 +231,9 @@ test("the note names the level the steps run at, with the user's floor", async (
   const w = world(on, [easy, easy]);
   await $.session.start(start);
   await prompt($, "qué hace esta función de aquí exactamente", "t1");
-  await step($, { effort: "high" });
+  await step($, { effort: "xhigh" });
   await prompt($, "y qué hace esta otra función de aquí", "t2");
-  expect(w.contexts.at(-1)?.at(-1)).toContain("Effort: high for this prompt");
+  expect(w.contexts.at(-1)?.at(-1)).toContain("Effort: xhigh for this prompt");
 });
 
 test("the router log is appended, never rewritten, so a line written meanwhile survives", async ($, on) => {
@@ -330,6 +341,17 @@ test("a level in the settings is a floor from the first prompt: the note names b
   await prompt($, "y qué hace esta otra función de aquí", "t2");
   expect(w.toasts).toHaveLength(1);
   expect(w.writes.get(LOG)).toContain(" effort=low floor=xhigh ");
+});
+
+test("the first prompt's floor is the session model's own level, not another main model's", async ($, on) => {
+  const easy = JSON.stringify({ skills: [], difficulty: "easy", uncertainty: "clear", continuity: "new" });
+  const levels = { modelSettings: { "claude-opus-5-6": { effortLevel: "high" }, "claude-opus-5-5": { effortLevel: "medium" } } };
+  const w = world(on, [easy], true, levels);
+  on("session.model", () => ({ value: "claude-opus-5-5" }));
+  await $.session.start(start);
+  await prompt($, "qué hace esta función de aquí exactamente", "t1");
+  expect(w.contexts.at(-1)?.at(-1)).toContain("Effort: low for this prompt (easy, clear).");
+  expect(w.toasts).toHaveLength(0);
 });
 
 test("a follow-up's call carries how the last main turn ran and ended; a subagent's steps do not count", async ($, on) => {

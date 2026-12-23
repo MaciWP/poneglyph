@@ -56,6 +56,7 @@ let breaks = 0;
 let last: Step | null = null;
 let rewrote = false;
 let sessionEffort: unknown = null;
+let sessionModel = MAIN_MODELS[0]!;
 let warned = false;
 let seq = 0;
 const unwritten: string[] = [];
@@ -259,8 +260,11 @@ export const register: Register = (on) => {
     // Without the per-message effort beta a rewrite would reset the cache: steer with words instead.
     if (await $.env.get("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS")) mode = "steer";
     worker = !!(await $.env.get("AOS_PARENT_ID"));
-    // The first prompt's floor, before a step names the session's level.
-    sessionEffort = settingsEffort(await $.settings.read().catch(() => ({})), MAIN_MODELS[0]!);
+    // The first prompt's floor, before a step names the session's level: the session model's own,
+    // since the main models' levels differ (Opus 5.6 `high`, the others `medium`).
+    const model = (await $.session.model().catch(() => "")).replace(/\[.*\]$/, "");
+    sessionModel = MAIN_MODELS.includes(model) ? model : MAIN_MODELS[0]!;
+    sessionEffort = settingsEffort(await $.settings.read().catch(() => ({})), sessionModel);
     // A session without built-in tools (`--tools ""`) refuses it; routing still works without the override tool.
     await $.tool.register({ name: "set", description: DESCRIPTION, inputSchema: INPUT_SCHEMA }).catch(() => {});
     // `prompt`: whether the agent file still has the sections the mod's prompt is built from.
@@ -387,7 +391,7 @@ export const register: Register = (on) => {
       }
     }
     pending = kept();
-    const floor = floorOf(sessionEffort);
+    const floor = floorOf(sessionEffort, sessionModel);
     const shown = pending && withFloor(pending, floor);
     if (shown && shown.effort !== pending!.effort && !warned) {
       warned = true;
@@ -418,10 +422,11 @@ export const register: Register = (on) => {
     if (!isMain(e)) return yield* next(e);
     const d = decisions.get(e.turnId);
     sessionEffort = e.effort;
+    sessionModel = e.model;
     // Once the mod has written a level, every main step names one: a per-message level holds
     // until changed. Without a decision, or in steer mode, that is the session's own level.
     const reset = rewrote ? (e.effort as Effort) : undefined;
-    const effort = mode === "rewrite" && d ? withFloor(d, floorOf(e.effort)).effort : reset;
+    const effort = mode === "rewrite" && d ? withFloor(d, floorOf(e.effort, e.model)).effort : reset;
     if (effort && effort !== e.effort) rewrote = true;
     const r = yield* next(effort ? { ...e, effort } : e);
     const u = r.usage;

@@ -86,7 +86,7 @@ Watchpoints where smaller models historically relapse in this setup; each maps t
 **Task → model routing** (the criterion lives here, not in settings):
 
 - Deep review / architecture / security / escalation → **Fable 5.2 or Opus 5.5 + `/effort xhigh`** (no skill pins `effort:` in its frontmatter, because the override lasts for the rest of the turn; Log Pose raises the level per prompt and the model corrects a wrong pick with `mcp__log-pose__set`; without Log Pose the user raises it; `compare-and-decide`'s heavy tier escalates effort per invocation).
-- Standard feature build → Opus 5.5 at its pinned `medium` (log-pose picks the level per prompt), the current Sonnet (check `/model`) when budget matters.
+- Standard feature build → Opus 5.6 at its pinned `high`, the user's choice (log-pose lowers or raises it per prompt), the current Sonnet (check `/model`) when budget matters.
 - Bulk mechanical work (sweeps, renames, formatting, doc batches) → the current Sonnet, or Opus 5.5 at `medium` (its own default).
 - A durable model or effort choice goes in `settings.global.json` / `settings.machine.json`: sync-claude rebuilds `~/.claude/settings.json` and drops what `/model` or `/effort` wrote there.
 - Massive-corpus analysis (multi-repo audits, huge logs, long-lived sessions) → **the current Sonnet** for the 1M window (re-verify its window in §4); prefer it over compacting Opus mid-task.

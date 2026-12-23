@@ -3,8 +3,19 @@
 Native Claude Code mod that replaces Poneglyph's async `prompt-router.ts` hook on Claude. One
 Sonnet call (`low` effort, 8 s timeout) per typed prompt, before the model starts, returns the
 dictation fixes, up to three skill candidates and three labels. The labels pick the reasoning
-effort of the turn's main steps (Opus 5.5 and Fable 5.2, `MAIN_MODELS`) and an advisor gauge.
+effort of the turn's main steps (Opus 5.6, Opus 5.5 and Fable 5.2, `MAIN_MODELS`) and an advisor gauge.
 Codex and Grok keep the hook.
+
+## Who does what on Claude
+
+The note keeps the tag `<prompt-router>` because the doctrine, the hooks and the logs read it.
+
+| Piece | Role |
+|---|---|
+| Log Pose (this mod) | The router: skills, dictation fixes and effort for each typed prompt |
+| `prompt-router.ts` hook | Its stand-in while the mod is off or failing; the only router on Codex and Grok |
+| `prompt-router` agent | Launched by the main model when a new phase starts mid-task |
+| `skill-activation.ts` hook | Suggests no skills: `/flow-lifecycle`, `/model` and `/clear` hints; `/effort` only without this mod |
 
 ## Load
 
@@ -52,11 +63,13 @@ failed (`modFailing`). Disable the mod in the overlay and sync to return to the 
   level after a hard turn that ended, and holds it when the hard part is still open. Continuations (`sigue`, `ok`, `vale`…) and prompts that did not come from
   the composer or a bridge keep the last level without a call. A prompt typed over a running
   turn keeps that turn's level and gets only dictation fixes. A session level other than
-  `medium` is a floor, read from the settings until a step names it; when it overrides the
+  `medium` or the model's default is a floor, read from the settings until a step names it; when it overrides the
   mod's level, the note names both and one toast per session says so. The mod rewrites `effort`
   on every main step of a `MAIN_MODELS` model; subagents and other models are untouched. Each
-  of those models needs `medium` in `settings.global.json` `modelSettings`, or the global level
-  reads as the user's floor.
+  of those models needs its own level in `settings.global.json` `modelSettings`, read for the
+  session's model. It is `high` on Opus 5.6, the default model, and `medium` on Opus 5.5 and
+  Fable 5.2 (`MAIN_DEFAULTS`): turns without a decision run at it, and the mod lowers or raises
+  it. `/effort high` typed on Opus 5.6 equals its default, so it is no floor.
 - **Workers.** In a session Agentic OS launched for another agent (`AOS_PARENT_ID`), the note
   drops `dev-workflow` and `changes-verify` (`WORKER_SKIPS`): the orchestrator's brief fixes method
   and checks. The hook fallback (`modFailing`) does not filter them.

@@ -126,6 +126,14 @@ describe("model/effort routing hint (shape-only, playbook §4)", () => {
     expect(hint("pregunta rapida: que hace este flag de git?").routingHint).toBe(true);
   });
 
+  test("while log-pose sets the effort, no line suggests /effort", () => {
+    const withMod = (prompt: string) => analyzePayload(JSON.stringify({ prompt }), true);
+    const bulk = withMod("barre todos los ficheros del repo y renombra el import en masa");
+    expect(bulk.injection).toContain("/model");
+    expect(bulk.injection).not.toContain("/effort");
+    expect(withMod("pregunta rapida: que hace este flag de git?")).toEqual({ injection: "", flowHint: false, routingHint: false });
+  });
+
   test("normal prompts get zero routing mentions (anti-ceremonia)", () => {
     const r = hint("valida este plan antes de cerrarlo");
     expect(r.routingHint).toBe(false);

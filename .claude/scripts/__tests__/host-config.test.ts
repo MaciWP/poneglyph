@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "smol-toml";
 import { CLAUDE_DESIRED, CONTEXT_POLICY, codexConfigPlan, codexDesired, codexMemoryRoots, grokConfigPlan, grokDesired, grokSkillIgnores, percentOfWindow, tomlPlan } from "../lib/host-config";
+import { MAIN_DEFAULTS } from "../../../plugins/log-pose/hooks/core";
 
 const REPO = join(import.meta.dir, "..", "..", "..");
 
@@ -78,7 +79,11 @@ describe("the repo carries the same policy for every host (single source)", () =
     expect(s.effortLevel).toBe(CLAUDE_DESIRED.effortLevel);
     // Opus 5.5+ ignore the top-level key in user settings; their effort and Haiku's window are per model.
     expect(s.modelSettings).toEqual(CLAUDE_DESIRED.modelSettings);
-    expect(s.modelSettings["claude-opus-5-5"].effortLevel).toBe(CONTEXT_POLICY.claudeMainEffort);
+    // Log Pose reads a level other than its model's default (or `medium`) as the user's floor, so
+    // its copy of each default must match the settings.
+    for (const [m, level] of Object.entries(MAIN_DEFAULTS)) expect(s.modelSettings[m]?.effortLevel).toBe(level);
+    expect(s.modelSettings["claude-opus-5-6"].effortLevel).toBe(CONTEXT_POLICY.claudeDefaultEffort);
+    expect(CONTEXT_POLICY.claudeDefaultEffort).toBe("high");
     expect(s.modelSettings["claude-haiku-5-5"].autoCompactWindow).toBe(CONTEXT_POLICY.claudeHaikuTokens);
     expect(CLAUDE_DESIRED.autoCompactWindow).toBe(CONTEXT_POLICY.defaultTokens);
   });

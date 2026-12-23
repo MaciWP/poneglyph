@@ -62,6 +62,13 @@ describe("turn-nudges: pure parts", () => {
     expect(notice.current?.key).toBe("t1");
   });
 
+  it("the router reminder waits until a call of the turn is on disk", () => {
+    const kinds = (...events: object[]) => dueNudges({ event: "PostToolUse", tail: readTail(jsonl(prompt(PROMPT, "t1"), routerNote(RE), ...events)) }).map((d) => d.kind);
+    expect(kinds()).toEqual([]); // the first message, Router line included, is not written yet
+    expect(kinds(say("Router: dev-workflow sí (bug)."), tool("Read"))).toEqual([]);
+    expect(kinds(say("Miro el fichero."), tool("Read"))).toEqual(["router"]);
+  });
+
   it("a late note for an earlier prompt does not count", () => {
     const tail = readTail(jsonl(prompt(PROMPT, "t1"), prompt("otra petición distinta de seis palabras", "t2"), routerNote(RE)));
     expect(tail.current?.routerNote).toBe(false);
@@ -140,7 +147,7 @@ describe("turn-nudges: hook process", () => {
   }
 
   it("reminds once per turn and logs it", () => {
-    const { dir, transcript } = setup([prompt(PROMPT, "t1"), routerNote(RE), say("Miro el fichero.")]);
+    const { dir, transcript } = setup([prompt(PROMPT, "t1"), routerNote(RE), say("Miro el fichero."), tool("Read")]);
     const payload = { hook_event_name: "PostToolUse", session_id: "s1", transcript_path: transcript, tool_name: "Read", tool_input: {} };
     const out = JSON.parse(run(dir, payload));
     expect(out.hookSpecificOutput.hookEventName).toBe("PostToolUse");
@@ -150,7 +157,7 @@ describe("turn-nudges: hook process", () => {
   });
 
   it("stays silent inside a subagent and leaves the main thread's marker unspent", () => {
-    const { dir, transcript } = setup([prompt(PROMPT, "t1"), routerNote(RE), say("Miro el fichero.")]);
+    const { dir, transcript } = setup([prompt(PROMPT, "t1"), routerNote(RE), say("Miro el fichero."), tool("Read")]);
     const base = { hook_event_name: "PostToolUse", session_id: "s1", transcript_path: transcript, tool_name: "Read", tool_input: {} };
     expect(run(dir, { ...base, agent_id: "a1" })).toBe("");
     expect(JSON.parse(run(dir, base)).hookSpecificOutput.additionalContext).toBe(NUDGE_TEXT.router);

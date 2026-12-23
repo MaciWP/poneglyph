@@ -55,10 +55,13 @@ describe("decide", () => {
     expect(decide({ difficulty: "easy", uncertainty: "clear", continuity: "new" }, "high", null)).toMatchObject({ effort: "low", override: null });
   });
 
-  test("the default medium is not a floor", () => {
-    expect(floorOf("medium")).toBeNull();
-    expect(floorOf("high")).toBe("high");
-    expect(floorOf(3)).toBeNull();
+  test("a model's default and medium are not a floor; any other level is", () => {
+    expect(floorOf("medium", "claude-opus-5-5")).toBeNull();
+    expect(floorOf("high", "claude-opus-5-5")).toBe("high");
+    expect(floorOf("high", "claude-opus-5-6")).toBeNull();
+    expect(floorOf("medium", "claude-opus-5-6")).toBeNull();
+    expect(floorOf("xhigh", "claude-opus-5-6")).toBe("xhigh");
+    expect(floorOf(3, "claude-opus-5-6")).toBeNull();
   });
 
   test("a follow-up's level comes from its own labels, which the classifier gives with the last turn in view", () => {

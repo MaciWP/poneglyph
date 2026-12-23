@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daysSinceConsolidation, machineMemoryRow, TOPIC_MAX_BYTES } from "../lib/memory-health";
 import { complianceRow } from "../compliance";
-import { NATIVE_EVIDENCE_NOTE, budgetKeys, complianceKeys, configKeys, estateKeys, exitCodeFor, findingId, loadLedger, machineMemoryKeys, renderChecks, renderResolved, rowKeys, saveLedger, summarizeConfig, trackLedger, tracksLedger, statusFromSyncOutput, summarizeSessions, summarizeSyncOutput, summarizeTests, summarizeValidate, updateLedger, type Check, type Ledger } from "../doctor";
+import { NATIVE_EVIDENCE_NOTE, budgetKeys, complianceKeys, configKeys, estateKeys, exitCodeFor, findingId, loadLedger, machineMemoryKeys, renderChecks, renderResolved, rowKeys, saveLedger, summarizeConfig, summarizeEffortModels, trackLedger, tracksLedger, statusFromSyncOutput, summarizeSessions, summarizeSyncOutput, summarizeTests, summarizeValidate, updateLedger, type Check, type Ledger } from "../doctor";
 
 describe("doctor, sessions today", () => {
   it("is green for a handful of cheap sessions", () => {
@@ -24,6 +24,16 @@ describe("doctor, sessions today", () => {
     const r = summarizeSessions(day);
     expect(r.status).toBe("🟡");
     expect(r.detail).toContain("82 sessions today (opus-5 44 · fable-5-1 29");
+  });
+});
+
+describe("doctor, Log Pose models", () => {
+  const managed = ["claude-opus-5-6"];
+  it("warns on a main-tier model the mod does not manage, and ignores the cheaper tiers", () => {
+    const r = summarizeEffortModels(["claude-opus-5-7", "claude-opus-5-7", "claude-opus-5-6"], managed);
+    expect(r.status).toBe("🟡");
+    expect(r.detail).toContain("claude-opus-5-7 (2 messages)");
+    expect(summarizeEffortModels(["claude-opus-5-6", "claude-haiku-5-5", "<synthetic>"], managed).status).toBe("🟢");
   });
 });
 

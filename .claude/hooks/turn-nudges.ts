@@ -29,6 +29,8 @@ export interface TurnState {
   prompt: string;
   routerNote: boolean;
   routerAnswered: boolean;
+  /** Tool calls of this turn already on disk. */
+  calls: number;
   lastText: string | null;
   asks: number;
   reads: number; // current run of consecutive read-only calls
@@ -66,7 +68,7 @@ export function readTail(jsonl: string): TailState {
     if (e?.isSidechain) continue;
     const prompt = userPromptOf(e) ?? queuedPromptOf(e);
     if (prompt !== null && !/^\s*<task-notification>/.test(prompt)) {
-      turns.push({ key: String(e.timestamp ?? turns.length), prompt, routerNote: false, routerAnswered: false, lastText: null, asks: 0, reads: 0, explores: 0 });
+      turns.push({ key: String(e.timestamp ?? turns.length), prompt, routerNote: false, routerAnswered: false, calls: 0, lastText: null, asks: 0, reads: 0, explores: 0 });
       continue;
     }
     const turn = turns.at(-1);
@@ -82,6 +84,7 @@ export function readTail(jsonl: string): TailState {
       if (b?.type === "tool_use" && b.name === "AskUserQuestion") turn.asks++;
       if (b?.type === "tool_use" && typeof b.name === "string" && !(b.id && counted.has(b.id))) {
         if (b.id) counted.add(b.id);
+        turn.calls++;
         if (launchesScout(b.name, b.input)) turn.explores++;
         turn.reads = nextReadStreak(turn.reads, b.name, b.input);
       }
@@ -152,7 +155,10 @@ export function dueNudges({ event, tail, toolName, filePath, prompt }: NudgeInpu
   }
   const turn = tail.current;
   if (!turn) return out;
-  if (turn.routerNote && !turn.routerAnswered) out.push({ kind: "router", key: turn.key });
+  // A tool runs while its message still streams, before that message reaches the transcript: with no
+  // call of the turn on disk, a `Router:` line written just ahead of this one would read as missing
+  // (79 of 97 logged reminders). A message's text is written before its calls.
+  if (turn.routerNote && !turn.routerAnswered && turn.calls > 0) out.push({ kind: "router", key: turn.key });
   if (isEnglishNote(turn.lastText)) out.push({ kind: "english", key: turn.key });
   if (["Edit", "Write", "MultiEdit"].includes(toolName ?? "") && isConfigPath(filePath) && ![...tail.skills].some((s) => s.endsWith("harness-config"))) {
     out.push({ kind: "config", key: turn.key });

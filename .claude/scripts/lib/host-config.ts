@@ -8,7 +8,8 @@ import { join } from "node:path";
 // compact at 300k by default, raise to 400k per session when a task needs it, effort `high`
 // with the stronger tier one command away. `high` was the hosts' own default until Opus 5.5,
 // which defaults to `medium` (Claude Code 2.1.280); the policy pins the top-level key to `high`
-// and runs the main models (Opus 5.5, Fable 5.2) on `medium` as a cost experiment (`claudeMainEffort`).
+// and runs the main models (Opus 5.5, Fable 5.2) on `medium` as a cost experiment (`claudeMainEffort`);
+// Opus 5.6, the default model, runs on `high` by the user's choice (`claudeDefaultEffort`).
 // The default was 200k until 2026-10-02: below it Opus 5.5 showed no measurable rise in latency
 // or tool errors, while 137 compactions in 8 days cost ~19 min/day; the Claude Code team places
 // context rot at ~300-400k on the 1M model, so 300k sits at the lower edge of that band.
@@ -46,6 +47,11 @@ export const CONTEXT_POLICY = {
    *  1328 $ API-equivalent in a week that ended at 99 % of the plan. On 2026-10-18 the user kept it
    *  as the default, with Log Pose raising or lowering each prompt from there. */
   claudeMainEffort: "medium",
+  /** Main-session effort of Opus 5.6, the default model (the `opus` alias resolves to it since
+   *  Claude Code 2.1.354). The user chose `high` on 2026-12-23, over the model's own `medium`.
+   *  It holds where Log Pose picks no level; each prompt it reads can go below or above
+   *  (`MAIN_DEFAULTS` in plugins/log-pose). */
+  claudeDefaultEffort: "high",
   /** Haiku bills a prompt above 100k at 5x. A 120k window compacts Haiku sessions and subagents
    *  near 87k (window minus the output reserve and buffer; a 100k window compacted at ~65k), so
    *  the compaction request itself stays under 100k. Oversized Reads are narrowed by
@@ -62,12 +68,15 @@ export const CLAUDE_DESIRED = {
   autoCompactWindow: CONTEXT_POLICY.defaultTokens,
   effortLevel: CONTEXT_POLICY.effort,
   modelSettings: {
+    "claude-opus-5-6": { effortLevel: CONTEXT_POLICY.claudeDefaultEffort },
     "claude-opus-5-5": { effortLevel: CONTEXT_POLICY.claudeMainEffort },
     // Unlike Opus, Fable takes the top-level key: without this entry it ran at `high`, which Log Pose
     // reads as the user's floor (any main-model level other than `medium`).
     "claude-fable-5-2": { effortLevel: CONTEXT_POLICY.claudeMainEffort },
     "claude-haiku-5-5": { autoCompactWindow: CONTEXT_POLICY.claudeHaikuTokens },
     "claude-sonnet-5-5": { autoCompactWindow: CONTEXT_POLICY.claudeSonnetTokens },
+    // The `sonnet` alias, and so the mid-tier subagents, resolve to Sonnet 5.6 since 2.1.354.
+    "claude-sonnet-5-6": { autoCompactWindow: CONTEXT_POLICY.claudeSonnetTokens },
   },
 } as const;
 

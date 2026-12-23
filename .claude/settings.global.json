@@ -254,6 +254,9 @@
   "autoUpdatesChannel": "latest",
   "effortLevel": "high",
   "modelSettings": {
+    "claude-opus-5-6": {
+      "effortLevel": "high"
+    },
     "claude-opus-5-5": {
       "effortLevel": "medium"
     },
@@ -264,6 +267,9 @@
       "autoCompactWindow": 120000
     },
     "claude-sonnet-5-5": {
+      "autoCompactWindow": 200000
+    },
+    "claude-sonnet-5-6": {
       "autoCompactWindow": 200000
     }
   },

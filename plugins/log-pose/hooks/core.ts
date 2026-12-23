@@ -24,9 +24,12 @@ export const MAX_PROMPT_CHARS = 3000;
 const MAX_SKILLS = 3;
 const PREVIOUS_CHARS = 300;
 const ANSWER_CHARS = 300;
-// Main-loop models whose per-step effort the mod sets. Each one needs `medium` as its default in
-// settings.global.json `modelSettings`, or `floorOf` reads its default as the user's floor.
-export const MAIN_MODELS: readonly string[] = ["claude-opus-5-5", "claude-fable-5-2"];
+// Main-loop models whose per-step effort the mod sets, with the default each one has in
+// settings.global.json `modelSettings` (host-config.test.ts keeps them equal). A step at its model's
+// default is the mod's to lower or raise (`floorOf`); turns without a decision run at it. The first
+// model is the fallback when the session's is not known.
+export const MAIN_DEFAULTS: Readonly<Record<string, Effort>> = { "claude-opus-5-6": "high", "claude-opus-5-5": "medium", "claude-fable-5-2": "medium" };
+export const MAIN_MODELS: readonly string[] = Object.keys(MAIN_DEFAULTS);
 const PROCESS_SKILLS = ["dev-workflow", "drillme-clarify", "natural-writing", "changes-verify"];
 // Not suggested to a worker an orchestrator launched (Agentic OS sets AOS_PARENT_ID): its brief
 // fixes method and checks. Week of 2026-11-09: 254 worker calls, 54 % with a process skill,
@@ -128,9 +131,11 @@ export function decide(labels: Labels, override: Effort | null, floor: Effort | 
 // The user's floor over a decision, so the note names the level the steps run at.
 export const withFloor = (d: Decision, floor: Effort | null): Decision => (floor ? { ...d, effort: maxOf(d.effort, floor) } : d);
 
-// The user's `/effort` counts as a floor unless it is the main models' default (`medium`).
-export const floorOf = (effort: unknown): Effort | null =>
-  typeof effort === "string" && effort !== "medium" && (LEVELS as readonly string[]).includes(effort) ? (effort as Effort) : null;
+// The user's `/effort` counts as a floor unless it is the model's default or `medium`, which always
+// hands the level to the mod. ponytail: a default picked on purpose (`/effort high` on Opus 5.6)
+// looks the same as the default, so it is no floor; tell them apart if the host names the source.
+export const floorOf = (effort: unknown, model: string): Effort | null =>
+  typeof effort === "string" && effort !== "medium" && effort !== MAIN_DEFAULTS[model] && (LEVELS as readonly string[]).includes(effort) ? (effort as Effort) : null;
 
 // The session's level before its first step names one: the model's own level in the settings,
 // else the global one. The effort picker writes both into the user's settings.json.

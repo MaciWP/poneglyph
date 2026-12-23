@@ -109,6 +109,9 @@ export const ROUTING_LINES: Record<"bulk" | "quick", string> = {
   quick: "Quick-lookup shape → consider `/effort low` (shape-only suggestion, session state unknown, playbook §4).",
 };
 
+// While the log-pose mod sets each prompt's effort, only the model is left to suggest.
+const MOD_BULK_LINE = "Bulk/mechanical shape → consider a cheaper tier via `/model` (shape-only suggestion, session state unknown, playbook §4).";
+
 // A long session that starts unrelated work drags its whole context along. The hook knows the
 // size, the main model knows whether the prompt is related; only the user can run /clear.
 export const CLEAR_HINT_TOKENS = 100_000;
@@ -184,7 +187,7 @@ export interface HintAnalysis {
 // Full pure pipeline: raw stdin → injection + emitted-hint metadata.
 // `/goal <task>` is processed (its arg is real work); other slash commands are
 // skipped (they self-route). SILENT unless a shape matched.
-export function analyzePayload(raw: string): HintAnalysis {
+export function analyzePayload(raw: string, modSetsEffort = false): HintAnalysis {
   const none: HintAnalysis = { injection: "", flowHint: false, routingHint: false };
   if (!raw.trim()) return none;
   let payload: PromptPayload;
@@ -201,27 +204,28 @@ export function analyzePayload(raw: string): HintAnalysis {
   if (!goalMatch && prompt.trimStart().startsWith("/")) return none;
   const flowHint = detectFeatureShape(prompt);
   const routingShape = detectRoutingShape(prompt);
+  const routingLine = !routingShape ? null : !modSetsEffort ? ROUTING_LINES[routingShape] : routingShape === "bulk" ? MOD_BULK_LINE : null;
   const lines = [
     ...(flowHint ? [FLOW_HINT_LINE] : []),
-    ...(routingShape ? [ROUTING_LINES[routingShape]] : []),
+    ...(routingLine ? [routingLine] : []),
   ];
   return {
     injection: lines.length ? ["<skill-activation-hint>", ...lines, "</skill-activation-hint>"].join("\n") : "",
     flowHint,
-    routingHint: routingShape !== null,
+    routingHint: routingLine !== null,
   };
 }
 
 if (import.meta.main) {
   try {
     const raw = await readHookStdin();
-    const analysis = analyzePayload(raw);
     // Claude only: prompt-router.ts runs as an async hook and its note arrives
     // mid-turn; this line tells the main model to start without waiting for it.
     const router = await import("./prompt-router");
     const payload0 = JSON.parse(raw) as PromptPayload & { session_id?: unknown };
-    const routed = router.routablePrompt(raw) !== null &&
-      !router.modRoutes(projectRoot(payload0.cwd), claudeConfigDir(), typeof payload0.session_id === "string" ? payload0.session_id : "");
+    const modRoutes = router.modRoutes(projectRoot(payload0.cwd), claudeConfigDir(), typeof payload0.session_id === "string" ? payload0.session_id : "");
+    const analysis = analyzePayload(raw, modRoutes);
+    const routed = !modRoutes && router.routablePrompt(raw) !== null;
     const pending = routed ? router.ROUTER_PENDING_LINE : "";
     const clear = clearHintOnce(raw, learnedLog(payload0.cwd, "clear-hint.log"));
     const out = [analysis.injection, pending, clear ?? ""].filter(Boolean).join("\n");

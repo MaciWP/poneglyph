@@ -25,6 +25,8 @@ import { collectTranscripts, contextRow, loadTranscripts, summarizeContext } fro
 import { defaultSkillDirs, knownSkills, loadSkillTurns, skillsRow, summarizeSkills, windowStart } from "./skill-usage";
 import { complianceRow, loadComplianceTurns, summarizeCompliance } from "./compliance";
 import { claudeConfigDir, globalMemoryDir } from "../hooks/lib/paths";
+import { enabledPluginRoots, MOD_ROUTER } from "../hooks/prompt-router";
+import { MAIN_MODELS } from "../../plugins/log-pose/hooks/core";
 import { repoMemoryDir } from "../hooks/lib/memory-note";
 import { loadEstates, readDir, stemsOf } from "./memory-audit";
 import { CONSOLIDATION_DAYS, daysSinceConsolidation, estateHealth, machineMemoryRow, type EstateHealthInput } from "./lib/memory-health";
@@ -120,6 +122,16 @@ export function summarizeSessions(models: string[], warnAt = SESSIONS_PER_DAY_WA
   const detail = `${models.length} sessions today${parts.length ? ` (${parts.join(" · ")})` : ""}`;
   const status: Status = models.length > warnAt || (expensive > 0 && models.length > 5) ? "🟡" : "🟢";
   return { status, detail: status === "🟡" ? `${detail}, headless runs are spawns: explicit cheap tier, permission for the top tier (lessons G13)` : detail };
+}
+
+// Log Pose sets the effort only of its MAIN_MODELS: a new main model runs unmanaged, and the mod's
+// own log shows nothing wrong (Opus 5.6 did for its first days).
+export function summarizeEffortModels(models: string[], managed: readonly string[] = MAIN_MODELS): { status: Status; detail: string } {
+  const counts = new Map<string, number>();
+  for (const m of models) if (/^claude-(?:opus|fable)-/.test(m) && !managed.includes(m)) counts.set(m, (counts.get(m) ?? 0) + 1);
+  if (!counts.size) return { status: "🟢", detail: "every Opus/Fable model used gets its effort from Log Pose" };
+  const list = [...counts].map(([m, n]) => `${m} (${n} messages)`).join(", ");
+  return { status: "🟡", detail: `${list} not in Log Pose's MAIN_MODELS: its effort is not managed; add it there and to CLAUDE_DESIRED and settings.global.json` };
 }
 
 // Not a check row with a hardcoded 🟡: a status that can never change is
@@ -468,7 +480,11 @@ async function main(): Promise<void> {
     // Shape of the spend across every project on this machine: the ceiling is 300k by
     // default (`autoCompactWindow`), so messages above it are the sessions that cost.
     const weekFiles = collectTranscripts(join(claudeConfigDir(), "projects"), 7);
-    checks.push({ name: "Context (7d, this machine)", ...contextRow(summarizeContext(loadTranscripts(weekFiles))) });
+    const weekTranscripts = loadTranscripts(weekFiles);
+    checks.push({ name: "Context (7d, this machine)", ...contextRow(summarizeContext(weekTranscripts)) });
+    if (enabledPluginRoots(REPO).some((p) => p.name === MOD_ROUTER)) {
+      checks.push({ name: "Log Pose models (7d, this machine)", ...summarizeEffortModels(weekTranscripts.flatMap((t) => t.messages.map((m) => m.model))) });
+    }
     // Whether router candidates get followed and which skills the user still has to name (skill-usage.ts).
     checks.push({ name: "Skills (7d, this machine)", ...skillsRow(summarizeSkills(loadSkillTurns(weekFiles, windowStart(7)), knownSkills(defaultSkillDirs()))) });
     // How often the doctrine and the style are followed, by deterministic rule checks (compliance.ts).

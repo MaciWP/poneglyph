@@ -289,6 +289,9 @@ names from the active host at runtime, never from memory:
 
 - **Claude Code**: the `Agent` tool's own model options list the live tiers. Pick
   one explicitly on every spawn; never let a spawn inherit the session model silently.
+  A session started through Agentic OS (`aos create --model`, `aos crew launch --slot`)
+  takes the tier's alias (`opus`, `sonnet`, `haiku`), never a dated model id: the app
+  stores it on the terminal and every resume reapplies it, so a dated id pins an old model.
 - **Codex**: the CLI's configured model is the baseline (run without `-m`). Pass
   `-m` only for a tier the user named, and never name a tier the host does not expose.
 - **Grok Build**: inspect `grok models` / `grok --help` and use an approved model

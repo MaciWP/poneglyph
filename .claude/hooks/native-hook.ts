@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { judgeCommand } from "./headless-model-gate";
 import { FLOW_HINT_LINE, ROUTING_LINES, analyzePayload } from "./skill-activation";
-import { buildStopResponse, getModifiedFiles, scanFile, shouldSkipStopHook } from "./security-gate";
+import { buildStopResponse, getModifiedFiles, inGitRepo, scanFile, shouldSkipStopHook } from "./security-gate";
 import { noteOnce, noteOutput } from "./design-file-hint";
 import { readHookStdin } from "./lib/hook-stdin";
 import { ROUTER_PENDING_LINE, routablePrompt, routerNoteFile, routerTurnFile, takeRouterNote } from "./prompt-router";
@@ -112,6 +112,8 @@ async function checkModifiedFiles(cwd: string): Promise<string[]> {
   const files = await getModifiedFiles(cwd);
   return (await Promise.all(files.map(file => scanFile(resolve(cwd, file))))).flat();
 }
+// A turn in a folder without Git (a scratch one) has nothing to scan; `--check` still says so.
+const checkTurn = async (cwd: string) => ((await inGitRepo(cwd)) ? checkModifiedFiles(cwd) : []);
 
 const REMOVAL_REASON = "A recursive forced removal (`rm -rf`) is never run by an agent (CLAUDE.md §Hard rules, destructive operations). Do not retry it in another form. Tell the user what you would remove and why, and let them run it.";
 const FREEHAND_REMOTE_REASON = "FreeHand gives hooks no user message, so Poneglyph cannot see an order for this: remote git (push, force push, PR create or merge) never runs from FreeHand (CLAUDE.md §Hard rules). Do not retry it in another form. Tell the user the exact command and let them run it.";
@@ -194,7 +196,7 @@ async function handleAgy(event: string, payload: Payload): Promise<HookOutput | 
   const routerPayload = { prompt, session_id: session, cwd: payload.cwd };
   const routable = routablePrompt(JSON.stringify(routerPayload), process.env, process.platform, "agy") !== null;
   startRouter("agy", routerPayload, routable);
-  const secrets = typeof payload.cwd === "string" ? buildStopResponse(await checkModifiedFiles(payload.cwd)) : null;
+  const secrets = typeof payload.cwd === "string" ? buildStopResponse(await checkTurn(payload.cwd)) : null;
   const hint = analyzePayload(JSON.stringify({ prompt })).injection;
   return injected([
     agyMemoryNote(session, payload),
@@ -253,7 +255,7 @@ export async function handleNativeHook(host: NativeHost, event: string, input: u
   if (event === "Stop") {
     if (shouldSkipStopHook(payload)) return null;
     if (typeof payload.cwd !== "string") throw new Error("Stop requires the project cwd.");
-    const response = buildStopResponse(await checkModifiedFiles(payload.cwd));
+    const response = buildStopResponse(await checkTurn(payload.cwd));
     // Stop's systemMessage is a user warning. Do not block to force a model turn,
     // or interpret transcript_path using another vendor's undocumented format.
     return response ? { systemMessage: response.systemMessage } : null;

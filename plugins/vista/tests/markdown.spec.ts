@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cells, hasBlocks, parse, plain } from "../hooks/markdown.ts";
+import { cells, clashing, hasBlocks, parse, plain } from "../hooks/markdown.ts";
 
 test("a reply without tables, callouts or task lists is left alone", () => {
   const md = "Hola.\n\n- uno\n- dos\n\n> una cita\n\n| no es tabla |";
@@ -66,4 +66,10 @@ test("a table inside a list item or indented as a code block stays text", () => 
   for (const md of ["- | a | b |\n  |---|---|\n  | 1 | 2 |", "1. | a | b |\n|---|---|\n| 1 | 2 |", "    | a | b |\n    |---|---|\n    | 1 | 2 |"]) {
     expect(hasBlocks(parse(md))).toBe(false);
   }
+});
+
+test("pieces that repeat a Client key give way to the last one that has it", () => {
+  const piece = (...keys: string[]) => ({ type: "Box", props: {}, children: ["texto", ...keys.map((key) => ({ type: "Client", props: { key } }))] });
+  expect(clashing([piece("path:0:0"), piece("path:0:0", "path:1:0")])).toEqual([0]);
+  expect(clashing([piece("path:0:0"), piece(), piece("robin")])).toEqual([]);
 });

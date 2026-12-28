@@ -52,8 +52,7 @@ each level shows, the evidence floor included, is the output style §2. Judging 
 
 ## Stage 2: PLAN (analyze / price / de-risk)
 
-Produce, then STOP on high blast radius (new module, schema, auth, money,
-migrations, deletion, a new file or exchange format, a new permission or guard).
+Produce, then STOP on high blast radius (its traits: `CLAUDE.md` §How to work).
 Else proceed once the DoD is settled.
 
 - **Goal**: the ask restated in your own words + `Para qué:` one line with who uses

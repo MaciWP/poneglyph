@@ -370,7 +370,8 @@ const SUMMARY_MAX = 900;
 
 /** The writer's `## Title` as one unquoted line, before any length cut. */
 function writerTitle(semantic: Record<string, string>): string {
-  return oneLine(semantic["Title"] ?? "").replace(/^[«"']|[»"']$/g, "");
+  // Only a pair around it all: a title may end in a quoted name («Arreglar «Parser»»).
+  return oneLine(semantic["Title"] ?? "").replace(/^(?:«([^«»]*)»|"([^"]*)"|'([^']*)')$/, "$1$2$3");
 }
 
 /** The title a handoff takes before the length cut: the writer's, else the Goal's first sentence. */

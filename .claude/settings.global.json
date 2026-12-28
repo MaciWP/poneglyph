@@ -291,7 +291,6 @@
       "Optimizando"
     ]
   },
-  "advisorModel": "fable",
   "promptSuggestionEnabled": false,
   "awaySummaryEnabled": false,
   "agentPushNotifEnabled": false,
@@ -335,6 +334,7 @@
     "flow": "name-only",
     "harness-config": "name-only",
     "html-report": "name-only",
+    "ideas": "name-only",
     "lessons-learned": "name-only",
     "natural-writing": "name-only",
     "pr-comments": "name-only",

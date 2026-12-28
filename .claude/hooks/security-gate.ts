@@ -5,9 +5,9 @@
 // it does not gate. Registered WITHOUT `async` so the systemMessage is not discarded.
 
 import { stat } from "node:fs/promises";
-import { readdirSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { appendLog } from "./instructions-loaded";
 import { learnedLog } from "./lib/paths";
 import { enabledPluginRoots } from "./prompt-router";
@@ -76,8 +76,11 @@ export function isApiSpecDocument(content: string): boolean {
 
 // Keys aligned with SECRET_PATTERN + SECRET_PATTERN_CI. Longer tokens first so
 // `access_token` wins over a trailing `token` substring when extracting RHS.
-const SECRET_RHS_EXTRACT =
-  /(?:access_token|accesstoken|private_key|privatekey|api_key|apikey|password|passwd|secret|API_KEY|PRIVATE_KEY|PASSWORD|TOKEN|SECRET)['"]?\s*[=:]\s*(.*)$/i;
+const SECRET_ASSIGNMENT =
+  /(?:access_token|accesstoken|private_key|privatekey|api_key|apikey|password|passwd|secret|API_KEY|PRIVATE_KEY|PASSWORD|TOKEN|SECRET)['"]?\s*[=:]\s*/gi;
+
+/** What follows each secret-shaped key of the line, up to its end. */
+const secretValues = (line: string) => [...line.matchAll(SECRET_ASSIGNMENT)].map((m) => line.slice(m.index + m[0].length));
 
 const TYPE_KEYWORDS = new Set([
   "string",
@@ -100,12 +103,6 @@ const TYPE_KEYWORDS = new Set([
   "false",
   "none",
 ]);
-
-/** RHS after a secret-shaped key, or null when the line has no key match. */
-function extractSecretRhs(line: string): string | null {
-  const m = line.match(SECRET_RHS_EXTRACT);
-  return m ? m[1] : null;
-}
 
 // Type/schema RHS is not a credential value. Measured FP class (a frontend repo's
 // generated types.gen.ts, 2026-08 and earlier turns): `password: string;` / `old_password:
@@ -159,9 +156,9 @@ function isCredentialTypeAnnotation(rhs: string): boolean {
 export function lineHasSecret(line: string): boolean {
   SECRET_PATTERN.lastIndex = 0;
   if (!(SECRET_PATTERN.test(line) || SECRET_PATTERN_CI.test(line))) return false;
-  const rhs = extractSecretRhs(line);
-  if (rhs !== null && isCredentialTypeAnnotation(rhs)) return false;
-  return true;
+  // One harmless value does not clear the ones after it on the line.
+  const values = secretValues(line);
+  return values.length === 0 || !values.every(isCredentialTypeAnnotation);
 }
 
 // In TS/JS a leaked credential can only be a string literal: an unquoted right-hand side
@@ -179,11 +176,13 @@ const KEY_NAME = /^(?=.*(?:key|token|secret|passw))[a-z]+(?:[._-][a-z]+)+$/;
 
 export function codeLineHasSecret(line: string): boolean {
   if (!lineHasSecret(line)) return false;
-  // The literal right after the key, up to its closing quote or the end of the line.
-  const literal = (extractSecretRhs(line) ?? "").trimStart().match(/^(['"`])((?:\\.|(?!\1).)*)/);
-  if (!literal) return false;
-  const value = literal[2].replace(/\$\{[^}]*\}/g, "");
-  return value.length >= 8 && !PLACEHOLDER.test(value) && !KEY_NAME.test(value);
+  return secretValues(line).some((rhs) => {
+    // The literal right after the key, up to its closing quote or the end of the line.
+    const literal = rhs.match(/^(['"`])((?:\\.|(?!\1).)*)/);
+    if (!literal) return false;
+    const value = literal[2].replace(/\$\{[^}]*\}/g, "");
+    return value.length >= 8 && !PLACEHOLDER.test(value) && !KEY_NAME.test(value);
+  });
 }
 
 // A translation file maps a key to the label a person reads: `"password": "Contraseña"` is a UI
@@ -217,21 +216,40 @@ export function translationLineHasSecret(line: string): boolean {
   return lineHasSecret(rest);
 }
 
+// A folder in no repository has no modified files to scan. Any other Git failure still reads as a
+// repository, so the scan reports it instead of passing.
+export async function inGitRepo(cwd = process.cwd()): Promise<boolean> {
+  const proc = Bun.spawn(["git", "rev-parse", "--git-dir"], {
+    cwd, stdout: "ignore", stderr: "pipe", env: { ...process.env, LC_ALL: "C" },
+  });
+  const err = await new Response(proc.stderr).text();
+  if ((await proc.exited) === 0 || !err.includes("not a git repository")) return true;
+  // Git says the same of a broken repository (no `HEAD`): a `.git` here or above tells them apart.
+  for (let dir = resolve(cwd); ; dir = dirname(dir)) {
+    if (existsSync(join(dir, ".git"))) return true;
+    if (dir === dirname(dir)) return false;
+  }
+}
+
 export async function getModifiedFiles(cwd = process.cwd()): Promise<string[]> {
   // Separate staged and unstaged queries also work before the first commit.
+  // Asked from the root, for all of the repository, and named from `cwd`.
+  const top = Bun.spawn(["git", "rev-parse", "--show-cdup"], { cwd, stdout: "pipe", stderr: "ignore" });
+  const up = (await new Response(top.stdout).text()).trim();
   // NUL delimiters preserve spaces, non-ASCII names, and Git's quoted paths.
   const outputs = await Promise.all([
     ["diff", "--cached", "--name-only", "-z"],
     ["diff", "--name-only", "-z"],
     ["ls-files", "--others", "--exclude-standard", "-z"],
   ].map(async args => {
-    const proc = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const proc = Bun.spawn(["git", ...args], { cwd: join(cwd, up), stdout: "pipe", stderr: "pipe" });
     const [out] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
     if (await proc.exited !== 0) throw new Error("Cannot inspect modified files in the selected Git worktree.");
     return out.split("\0");
   }));
   return [...new Set(outputs.flat())]
-    .filter(f => f.length > 0 && hasTextExtension(f) && !isOrchestrationPath(f));
+    .filter(f => f.length > 0 && hasTextExtension(f) && !isOrchestrationPath(f))
+    .map(f => up + f);
 }
 
 // Only files written during this turn: a dirty file the user left alone re-warned on every
@@ -435,7 +453,7 @@ async function main(): Promise<void> {
     }
     const facts = readTurnFacts(text);
 
-    const files = await filesChangedSince(await getModifiedFiles(), facts.startedAt);
+    const files = (await inGitRepo()) ? await filesChangedSince(await getModifiedFiles(), facts.startedAt) : [];
     const hits = files.length > 0 ? (await Promise.all(files.map(scanFile))).flat() : [];
     const secretResponse = buildStopResponse(hits);
 

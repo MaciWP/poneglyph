@@ -1,4 +1,4 @@
-import { describe, expect, it, setDefaultTimeout } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -30,6 +30,15 @@ const HOOK = resolve(import.meta.dir, "../loop-guard.ts");
 const IMPERATIVE = /^(Read|Ask|You must|Do not|Never|Answer|Load|Stop|Run)\b/m;
 
 const freshDir = (prefix = "lg-test-") => mkdtempSync(join(tmpdir(), prefix));
+
+// Calls without a cwd log to the project folder: without this, every run of this file wrote its
+// warnings to the repo's real loop-guard.log and hid the count its removal gate needs.
+const realProjectDir = process.env.CLAUDE_PROJECT_DIR;
+beforeAll(() => { process.env.CLAUDE_PROJECT_DIR = ignoreLearned(freshDir("lg-project-")); });
+afterAll(() => {
+  if (realProjectDir === undefined) delete process.env.CLAUDE_PROJECT_DIR;
+  else process.env.CLAUDE_PROJECT_DIR = realProjectDir;
+});
 
 function runCli(args: string[], stdin: string, envExtra: Record<string, string> = {}) {
   return Bun.spawnSync([process.execPath, HOOK, ...args], {
@@ -383,12 +392,12 @@ describe("loop-guard: CLI contract, privacy and run-log telemetry", () => {
       is_interrupt: false,
     });
 
-    const first = runCli(["--state-dir", stateDir], payload, { PONEGLYPH_RUN_LOG_DIR: runLogDir });
+    const first = runCli(["--state-dir", stateDir], payload, { PONEGLYPH_RUN_LOG_DIR: runLogDir, CLAUDE_PROJECT_DIR: "" });
     expect(first.exitCode).toBe(0);
     expect(first.stdout.toString()).toBe("");
     expect(existsSync(logPath)).toBe(false);
 
-    const second = runCli(["--state-dir", stateDir], payload, { PONEGLYPH_RUN_LOG_DIR: runLogDir });
+    const second = runCli(["--state-dir", stateDir], payload, { PONEGLYPH_RUN_LOG_DIR: runLogDir, CLAUDE_PROJECT_DIR: "" });
     expect(second.exitCode).toBe(0);
     const out = JSON.parse(second.stdout.toString());
     expect(out.hookSpecificOutput.hookEventName).toBe("PostToolUseFailure");

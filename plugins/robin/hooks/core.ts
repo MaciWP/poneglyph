@@ -135,22 +135,30 @@ export function boxOf(c: Check, handoffLoaded = false): { tone: "ok" | "wait" | 
   return { tone: "bad", title: c.verdict === "miss" ? "ROBIN ✗ falta" : "ROBIN ✗ idioma", lines };
 }
 
+// A reply as compared: vista may have turned its paths and URLs into links on the way here, so
+// links count as their text, and code marks and escapes do not count.
+export const bare = (text: string) =>
+  text
+    .replace(/\[((?:\\.|[^\]\\\n])*)\]\((?:file|https?):\/\/[^)\s]*\)/g, "$1")
+    .replace(/<(https?:\/\/[^>\s]+)>/g, "$1")
+    .replace(/[`\\]/g, "");
+
 // Verdicts of recent turns, found again by the answer's text: a reply is drawn piece by piece
 // (vista splits it around tables) and redrawn whole at every turn's end, so position says nothing.
 export const KEEP = 200;
 export type Turn = { answer: string; check: Check };
 
 export function remember(turns: Turn[], answer: string, c: Check): Turn[] {
-  return [...turns, { answer: answer.trimEnd(), check: c }].slice(-KEEP);
+  return [...turns, { answer: bare(answer).trim(), check: c }].slice(-KEEP);
 }
 
 // The turn whose final answer ends with this drawn text: all of it, or its last piece, which
 // starts on a line of its own (vista cuts the reply at block boundaries).
 export function turnOf(turns: Turn[], text: string): Turn | null {
-  const piece = text.trim();
+  const piece = bare(text).trim();
   if (!piece) return null;
   for (let i = turns.length - 1; i >= 0; i--) {
-    const answer = turns[i]!.answer.trimStart();
+    const answer = turns[i]!.answer;
     if (answer === piece || answer.endsWith(`\n${piece}`)) return turns[i]!;
   }
   return null;

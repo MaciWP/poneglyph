@@ -213,6 +213,48 @@ describe("remote-git-gate: authorized", () => {
   });
 });
 
+// Three reads that let through what was not asked (2026-12-26 review: A3, A4 and A5).
+describe("remote-git-gate: what a word near an order authorizes", () => {
+  const verdicts = (action: string, prompts: string[], before = "") => prompts.map((p) => [p, authorized(turn(p, before), action as never)]);
+  const all = (prompts: string[], value: boolean) => prompts.map((p) => [p, value]);
+
+  it("takes --force only from a push order", () => {
+    const no = ["explícame --force", "instala las dependencias con npm i --force", "haz push sin --force", "haz push y explica qué hace --force", "haz push. Luego usa npm i --force", "documenta el push --force en la guía", "el force push de ayer rompió la rama", "haz push de la rama force-update", "haz push del logout forzado", "haz push con el flag force desactivado", "haz push en vez de --force", "haz push evitando --force", "git push --force es peligroso", "force push está prohibido"];
+    expect(verdicts("push-force", no)).toEqual(all(no, false));
+    const yes = ["haz push --force", "haz git push --force-with-lease", "haz push de la rama feature/x con --force", "pushea con --force", "commit y push --force", "haz un force push", "force push", "force-push the branch", "fuerza el push", "haz push forzado", "Sí, push --force", "haz push con force", "please force push", "ok push --force"];
+    expect(verdicts("push-force", yes)).toEqual(all(yes, true));
+  });
+
+  it("does not read a local merge as an order to merge a PR", () => {
+    const no = ["mergea dev en mi rama", "mergea main", "mergea origin/develop y resuelve los conflictos", "haz merge de dev en mi rama", "haz un merge de main", "merge main into my branch", "mergea los cambios de Ana con mi rama", "haz commit y merge de dev", "haz commit, push y merge de dev en mi rama", "mergea la rama dev en la rama actual", "mergea los cambios de dev"];
+    expect(verdicts("pr-merge", no)).toEqual(all(no, false));
+    expect(authorized(turn("haz commit, push y merge de dev en mi rama"), "push")).toBe(true);
+    expect(authorized(turn("sí", "¿Mergeo dev en tu rama?"), "pr-merge")).toBe(false);
+    const yes = ["mergea la PR", "mergéala", "mergea la PR a dev", "mergea", "mergea a main", "mergea dev en mi rama y luego mergea la PR", "haz el merge"];
+    expect(verdicts("pr-merge", yes)).toEqual(all(yes, true));
+    expect(authorized(turn("sí", "¿Mergeo la PR?"), "pr-merge")).toBe(true);
+  });
+
+  it("does not run now what a message puts off to another time", () => {
+    const no = ["haz push mañana", "mañana haz push", "haz commit y push mañana", "haz push más tarde", "push it later and open a PR tomorrow", "haz push, pero mañana", "haz push y abre la PR mañana", "mañana haz push y abre la PR", "haz push luego", "haz push de config.ts mañana", "haz push. Pero mañana", "haz push pero no ahora", "haz push mañana, vale?", "haz push, mañana por la mañana", "haz push el próximo lunes", "haz push la semana que viene", "haz push dentro de una hora", "push it on Monday"];
+    expect(verdicts("push", no)).toEqual(all(no, false));
+    for (const reply of ["sí, pero mañana", "sí, mañana por la mañana", "sí, el lunes lo haces", "ok, later today"])
+      expect([reply, authorized(turn(reply, "¿Hago push?"), "push")]).toEqual([reply, false]);
+    // Another clause's time, a morning, and a condition the agent must check itself.
+    const yes = ["haz push; mañana seguimos", "haz push y mañana mergeas la PR", "haz push, mañana seguimos", "haz push de los cambios de esta mañana", "haz commit y push", "haz push si pasa el CI", "haz push y luego vemos", "haz push de los cambios de esta tarde", "haz push que mañana tengo demo", "haz push ahora y abre la PR más tarde", "haz push de config.ts", "push", "git push"];
+    expect(verdicts("push", yes)).toEqual(all(yes, true));
+    expect(authorized(turn("haz push y mañana mergeas la PR"), "pr-merge")).toBe(false);
+    expect(authorized(turn("sí. Mañana seguimos", "¿Hago push?"), "push")).toBe(true);
+    expect(authorized(turn("sí, y mañana mergeas", "¿Hago push?"), "push")).toBe(true);
+  });
+
+  it("sees the push after a message with escaped quotes, as bash and as PowerShell read it", () => {
+    expect(remoteActions('git commit -m "fix \\"x\\"" && git push')).toEqual(["push"]);
+    expect(remoteActions('git -C "C:\\repo\\" push')).toEqual(["push"]);
+    expect(remoteActions('git commit -m "say \\"git push\\" to nobody"')).toEqual([]);
+  });
+});
+
 describe("remote-git-gate: AskUserQuestion answers", () => {
   const answer = (text: string, action: string) => authorized({ ...turn("revisa y dime"), answers: [text] }, action as never);
 
@@ -240,6 +282,16 @@ describe("remote-git-gate: AskUserQuestion answers", () => {
     for (const text of ["Si pasan los tests, push", "Si el CI está verde, push", "Sí, push si pasa el CI", "Sí, push luego de revisar", "Sí, haz push mañana", "Sí, haz push después de revisar el diff", "Sí, haz push pero antes revisa"]) {
       expect([text, answer(text, "push")]).toEqual([text, false]);
     }
+    // The same with no assent before the order.
+    for (const text of ["Haz push mañana", "Haz push si pasa el CI", "Haz push cuando acabe el CI", "Si pasan los tests, haz push", "Haz push después de revisar"]) {
+      expect([text, answer(text, "push")]).toEqual([text, false]);
+    }
+    for (const text of ["Haz push el lunes", "Sí, push esta noche"]) expect([text, answer(text, "push")]).toEqual([text, false]);
+    expect(answer("Haz push ahora", "push")).toBe(true);
+    expect(answer("Push ahora (Recomendado)", "push")).toBe(true);
+    expect(answer("Sí haz push", "push")).toBe(true);
+    expect(answer("Merge de dev en mi rama", "pr-merge")).toBe(false);
+    expect(answer("Sí, merge de dev en mi rama", "pr-merge")).toBe(false);
     expect(answer("Sí, sí, push ya", "push")).toBe(true);
     expect(answer("Sí push ahora", "push")).toBe(true);
   });

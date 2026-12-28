@@ -246,3 +246,13 @@ test(
     });
   },
 );
+
+test("a ROBIN line whose path vista linked keeps its box and its link", async ($, on) => {
+  world(on);
+  await prompt($);
+  await $.turn.complete(turn(`${ES}\nROBIN: Página corregida en \`a.ts:3\`.`));
+  const chat = await $.ui.mount(message(`${ES}\nROBIN: Página corregida en [a.ts:3](file:///w/a.ts#L3).`));
+  expect(await chat.find({ text: "ROBIN ✓" })).toBeDefined();
+  expect(await chat.find({ type: "Markdown", text: "Página corregida en [a.ts:3](file:///w/a.ts#L3)." })).toBeDefined();
+  expect(await chat.find({ text: "MD:ROBIN" })).toBeUndefined();
+});

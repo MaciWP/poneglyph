@@ -23,7 +23,7 @@
     {
       "name": "log-pose",
       "source": "./plugins/log-pose",
-      "description": "One Sonnet call per typed prompt, before the model starts: dictation fixes, skill candidates, the reasoning effort for the turn and an advisor gauge."
+      "description": "One Sonnet call per typed prompt, before the model starts: dictation fixes, skill candidates and the reasoning effort for the turn."
     },
     {
       "name": "dock",
@@ -49,6 +49,11 @@
       "name": "handoff",
       "source": "./plugins/handoff",
       "description": "Writes a structured handoff document, clears the session and resumes automatically on language drift, lost Robin canary, workboard plan switch, or pre-compaction context fill."
+    },
+    {
+      "name": "peek",
+      "source": "./plugins/peek",
+      "description": "Rest the pointer on a file link in a reply and a small macOS window shows the file: code, Markdown, tables, folders, archives, images, PDF, video and office documents."
     }
   ]
 }

@@ -5,7 +5,8 @@ import { compare } from "./components/compare.ts";
 import { draft } from "./components/draft.ts";
 import { table } from "./components/table.ts";
 import { tasks } from "./components/tasks.ts";
-import { hasBlocks, parse } from "./markdown.ts";
+import { linkify, pathsIn, takesLinks } from "./links.ts";
+import { clashing, hasBlocks, parse } from "./markdown.ts";
 import { draftText, INPUT_SCHEMA, validate, type View } from "./schema.ts";
 import type { Ui } from "./theme.ts";
 import type { Thumb } from "./components/cards.ts";
@@ -73,6 +74,62 @@ function loadThumbs($: EngineInterface, paths: string[], onReady: () => void) {
   }
 }
 
+// Where each path a reply names is, by the path as written; null is one that names no single file.
+// A miss the turn's answer names is forgotten as it ends, since the turn may have written the file.
+// ponytail: keyed without the folder, so a path first seen before a change of worktree keeps its
+// first file; add the folder to the key if sessions start switching checkouts.
+const places = new Map<string, string | null>();
+const looking = new Set<string>();
+let links = false;
+
+// A path as written, from the session's folder or the project's; else the one project file it is
+// the end of (`judge.ts`, `es/deck.ts`), as git lists them. Two matches are no answer.
+async function locate($: EngineInterface, paths: string[]) {
+  const [cwd, root, home] = await Promise.all([$.session.cwd(), $.session.root(), $.env.get("HOME")]);
+  const missing: string[] = [];
+  await Promise.all(
+    paths.map(async (path) => {
+      const tries = path.startsWith("/") ? [path] : path.startsWith("~/") ? (home ? [`${home}${path.slice(1)}`] : []) : [`${cwd}/${path}`, `${root}/${path}`];
+      for (const full of tries) {
+        if (await $.fs.stat(full).then(() => true, () => false)) {
+          places.set(path, full);
+          return;
+        }
+      }
+      places.set(path, null);
+      if (!/^[/~]|(?:^|\/)\.\.?(?:\/|$)|\/$/.test(path)) missing.push(path);
+    }),
+  );
+  if (!missing.length) return;
+  const listed = await $.process.run(["git", "ls-files", "-z", "-co", "--exclude-standard", "--", ...missing.map((p) => `:(glob)**/${p}`)], { cwd: root, timeoutMs: 5000 });
+  if (listed.exitCode !== 0 || listed.isStdoutTruncated) return;
+  const files = [...new Set(listed.stdout.split("\0").filter(Boolean))];
+  for (const path of missing) {
+    const hits = files.filter((f) => f === path || f.endsWith(`/${path}`));
+    if (hits.length === 1) places.set(path, `${root}/${hits[0]}`);
+  }
+}
+
+// The reply with its paths and URLs as links. Paths not looked up yet stay as they are, and the
+// reply is drawn again once they are known.
+function linked($: EngineInterface, text: string): string {
+  const fresh = pathsIn(text).filter((p) => !places.has(p) && !looking.has(p));
+  if (fresh.length) {
+    for (const p of fresh) looking.add(p);
+    void locate($, fresh)
+      // A folder git does not know, or a refused call: those paths stay plain code.
+      .catch(() => {})
+      .finally(() => {
+        for (const p of fresh) {
+          looking.delete(p);
+          if (!places.has(p)) places.set(p, null);
+        }
+        if (fresh.some((p) => places.get(p))) $.ui.invalidate("ui.render");
+      });
+  }
+  return linkify(text, (p) => places.get(p));
+}
+
 // Every valid call seen this session, in order (a restored transcript fills it as it draws),
 // with what the person chose in it.
 const calls = new Map<string, View>();
@@ -85,6 +142,19 @@ let paneCall: string | undefined;
 let working = false;
 let drawn = false;
 const settled = new Set<string>();
+
+// A resume or a /clear moves the process to another session id without a session.start: what the
+// previous conversation showed goes, or /vista opens it in the new one.
+let session = "";
+async function follow($: EngineInterface) {
+  const id = await $.session.id();
+  if (id === session) return;
+  session = id;
+  calls.clear();
+  tabs.clear();
+  copied.clear();
+  paneCall = undefined;
+}
 
 function remember($: EngineInterface, id: string, view: View) {
   if (!calls.has(id)) calls.set(id, view);
@@ -130,7 +200,10 @@ async function activate($: EngineInterface) {
 export const register: Register = (on) => {
   on("session.start", async ($, e, next) => {
     const r = await next(e);
-    if (e.isInteractive && e.surface === "terminal") await activate($);
+    if (e.isInteractive && e.surface === "terminal") {
+      await activate($);
+      links = takesLinks(await $.env.get("FORCE_HYPERLINK"), await $.env.get("TERM_PROGRAM"), await $.env.get("TERM"));
+    }
     return r;
   });
 
@@ -146,6 +219,7 @@ export const register: Register = (on) => {
     const { tool, tool_use_id, ...input } = e as unknown as Record<string, unknown> & { tool: string; tool_use_id: string };
     const checked = validate(input);
     if (!checked.ok) return { result: `Not shown: ${checked.error}. Fix it and call again, or answer in markdown.`, isError: true };
+    await follow($);
     remember($, tool_use_id, checked.view);
     return { result: SHOWN };
   });
@@ -157,6 +231,7 @@ export const register: Register = (on) => {
     if (p.tool !== TOOL || p.isRunning || p.isErrored || p.isInterrupted) return next(e);
     const checked = validate(p.input);
     if (!checked.ok) return next(e);
+    await follow($);
     remember($, p.tool_use_id, checked.view);
     const ui = $.ui.resolve(e);
     return draw($, { ...ui, Raster: "Raster" in ui ? ui.Raster : undefined }, p.tool_use_id, checked.view, e.viewport?.columns ?? 100, false);
@@ -179,11 +254,13 @@ export const register: Register = (on) => {
     const r = await next(e);
     if (!e.agentId) {
       working = false;
+      if (links) for (const p of pathsIn(e.answer)) if (places.get(p) === null) places.delete(p);
       $.ui.invalidate("ui.render");
     }
     return r;
   });
 
+  // Paths and URLs in code spans become links first, so tables and callouts get them too.
   // Tables, callouts and task lists in a reply get vista's components; the text around them
   // goes through next() piece by piece, so Claude Code (and any mod after this one, such as
   // workboard moving ROBIN) still draws it. The first piece keeps the reply's bullet.
@@ -192,18 +269,24 @@ export const register: Register = (on) => {
     if (p.isSummary || !e.viewport) return next(e);
     if (!working) settled.add(e.requestId);
     if (!settled.has(e.requestId)) return next(e);
-    const blocks = parse(p.text);
-    if (!hasBlocks(blocks)) return next(e);
+    const reply = links && e.surface === "terminal" ? linked($, p.text) : p.text;
+    const blocks = parse(reply);
+    if (!hasBlocks(blocks)) return next(reply === p.text ? e : { ...e, props: { ...p, text: reply } });
     const ui = $.ui.resolve(e);
-    const { Box, Text } = ui;
+    const { Box, Markdown, Text } = ui;
     // The terminal draws the reply's ⏺ bullet in a 2-cell gutter; the desktop lays out its own.
     const gutter = e.surface === "terminal";
     const width = e.viewport.columns - (gutter ? 2 : 0);
+    // The bullet's column, for what vista draws itself.
+    const row = (first: boolean, own: RenderElement) =>
+      Box({ children: [Box({ width: 2, flexShrink: 0, children: Text({ children: first && p.isFirstOfReply ? "⏺" : "" }) }), Box({ flexGrow: 1, flexShrink: 1, children: own })] });
     const parts: RenderElement[] = [];
+    const pieces: { at: number; text: string; drawn: RenderElement }[] = [];
     for (const [i, b] of blocks.entries()) {
       const first = i === 0;
       if (b.kind === "text") {
         const drawn = (await next({ ...e, props: { ...p, text: b.text, isFirstOfReply: first && p.isFirstOfReply } })) as RenderElement;
+        pieces.push({ at: i, text: b.text, drawn });
         parts.push(first || !gutter ? drawn : Box({ paddingLeft: 2, children: drawn }));
         continue;
       }
@@ -213,17 +296,20 @@ export const register: Register = (on) => {
           : b.kind === "callout"
             ? callout({ ...ui, Raster: undefined }, b.type, b.text)
             : tasks({ ...ui, Raster: undefined }, b.items);
-      if (!gutter) {
-        parts.push(own);
-        continue;
-      }
       // A reply that opens with a component draws the bullet itself.
-      parts.push(Box({ children: [Box({ width: 2, flexShrink: 0, children: Text({ children: first && p.isFirstOfReply ? "⏺" : "" }) }), Box({ flexGrow: 1, flexShrink: 1, children: own })] }));
+      parts.push(gutter ? row(first, own) : own);
+    }
+    // On a clash the last piece stays as drawn (robin's box is there), the others go plain.
+    for (const n of clashing(pieces.map((piece) => piece.drawn))) {
+      const { at, text } = pieces[n]!;
+      const own = Markdown({ text });
+      parts[at] = gutter ? row(at === 0, own) : own;
     }
     return Box({ flexDirection: "column", rowGap: 1, children: parts });
   });
 
   on("command.run", { command: "vista" }, async ($, e) => {
+    await follow($);
     const ids = [...calls.keys()];
     if (!ids.length) return { text: "Todavía no hay ninguna vista en esta conversación." };
     const n = Number(e.args.trim());

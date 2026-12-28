@@ -63,7 +63,7 @@ function readArm(name: string, run: number): Map<string, Pred> | null {
       const res = r.outcome === "ok" ? parseRouterOutput(r.stdout, textOf.get(r.id) ?? "", catalog, { glossary }) : null;
       out.set(r.id, { skills: new Set(res?.skills.map((s) => s.name) ?? []), fixes: res?.fixes ?? [], labels: null, effortHigh: res ? Boolean(res.effort) : null, parallel: r.parallel, ms: r.ms, outcome: res ? r.outcome : r.outcome === "ok" ? "bad-output" : r.outcome, cost: r.cost, output: r.output });
     } else {
-      const p = PRICES[arm.model]!;
+      const p = PRICES[arm.model.includes("haiku") ? "haiku" : "sonnet"]!;
       const cost = r.output == null ? null : ((r.input - r.read) * p.in + r.read * p.read + r.output * p.out) / 1e6;
       out.set(r.id, { skills: new Set((r.skills ?? []).map((s: { name: string }) => s.name)), fixes: (r.fixes ?? []).filter(sounds), labels: r.labels, effortHigh: null, ms: r.ms, outcome: r.outcome, cost, output: r.output });
     }
@@ -118,15 +118,14 @@ function kappa(pairs: [string, string][], weights?: string[]): number {
 const fold = (s: string) => foldText(s).replace(/[^a-z0-9]+/g, " ").trim();
 const DIFF: Diff[] = ["easy", "normal", "hard"];
 const UNC: Unc[] = ["clear", "some-doubt", "unclear"];
-const effortOf = (l: Labels) => MATRIX[l.difficulty][l.uncertainty].effort;
-const gaugeOf = (l: Labels) => MATRIX[l.difficulty][l.uncertainty].gauge;
+const effortOf = (l: Labels) => MATRIX[l.difficulty][l.uncertainty];
 const high = (e: string) => e === "high" || e === "xhigh";
 
 type Row = {
   id: string; tp: number; fp: number; fn: number; goldEmpty: boolean; anyPick: boolean; hit: boolean | null;
   fixTp: number; fixFp: number; fixFn: number;
   diffOk: boolean | null; swap: boolean | null; uncOk: boolean | null; contOk: boolean | null; effortOk: boolean | null; under: boolean | null;
-  highOk: boolean | null; gaugeHit: boolean | null; changed: boolean; labelled: boolean; jump: boolean | null; pe: string | null;
+  highOk: boolean | null; changed: boolean; labelled: boolean; jump: boolean | null; pe: string | null;
   pd?: Diff; gd: Diff; pu?: Unc; gu: Unc;
 };
 
@@ -155,8 +154,6 @@ function rowOf(id: string, p: Pred | undefined, g: Gold): Row {
     jump: pe ? Math.abs(lv(pe) - lv(ge)) >= 2 : null, pe,
     // The one effort signal the hook gives: high or not.
     highOk: pe ? high(pe) === high(ge) : p?.effortHigh != null ? p.effortHigh === high(ge) : null,
-    // The gauge tops out at 1 since 0.3.15 (no cell asks for the advisor unconditionally): 1 is the highest.
-    gaugeHit: l && g.changedCourse ? gaugeOf(l) >= 1 : null,
     changed: g.changedCourse, labelled: Boolean(l), pd: l?.difficulty, gd: g.difficulty, pu: l?.uncertainty, gu: g.uncertainty,
   };
 }
@@ -188,7 +185,6 @@ const METRICS: Record<string, (rs: Row[]) => number> = {
   "2-level jumps": (rs) => rate(rs, "jump"),
   ...Object.fromEntries(["low", "medium", "high", "xhigh"].map((e) => [`${e} share`, (rs: Row[]) => { const xs = rs.filter((r) => r.pe); return xs.length ? xs.filter((r) => r.pe === e).length / xs.length : NaN; }])),
   "high y/n": (rs) => rate(rs, "highOk"),
-  "gauge≥1 | changed": (rs) => rate(rs, "gaugeHit"),
 };
 // Paired binary outcome per metric for McNemar, where one exists.
 const BINARY: Record<string, keyof Row> = { "hit@3": "hit", difficulty: "diffOk", uncertainty: "uncOk", continuity: "contOk", effort: "effortOk", "high y/n": "highOk" };
@@ -322,7 +318,7 @@ for (const [name, rows] of rowsByArm) {
     const u = user.get(i);
     return rowOf(i, r1.get(i), { difficulty: u.difficulty, uncertainty: u.uncertainty, continuity: u.continuity, changedCourse: u.changedCourse === "yes", skills: judge.get(i)?.skills ?? new Set(), fixes: [] });
   });
-  report.vsUser[name] = Object.fromEntries(["difficulty", "easy↔hard", "uncertainty", "continuity", "effort", "under-effort", "high y/n", "gauge≥1 | changed"].map((k) => [k, { v: METRICS[k]!(ur), n: ur.length }]));
+  report.vsUser[name] = Object.fromEntries(["difficulty", "easy↔hard", "uncertainty", "continuity", "effort", "under-effort", "high y/n"].map((k) => [k, { v: METRICS[k]!(ur), n: ur.length }]));
   void rows;
 }
 

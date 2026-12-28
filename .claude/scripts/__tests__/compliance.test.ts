@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { complianceRow, parseComplianceTurns, RULES, summarizeCompliance, type RuleResult } from "../compliance";
+import { complianceRow, countAnswers, isFreeAnswer, parseComplianceTurns, RULES, summarizeCompliance, type RuleResult } from "../compliance";
 import { READ_STREAK } from "../lib/read-calls";
 
 const human = (content: string, ts = "2026-10-01T10:00:00.000Z") => JSON.stringify({ type: "user", timestamp: ts, message: { role: "user", content } });
@@ -155,5 +155,19 @@ describe("complianceRow", () => {
   it("summarizes rules that do not apply as zero turns", () => {
     const [res] = summarizeCompliance([], [{ id: "X", source: "style", rule: "x", check: () => null }]);
     expect(res).toEqual({ id: "X", source: "style", rule: "x", pass: 0, n: 0 });
+  });
+});
+
+describe("countAnswers", () => {
+  const labels = ["Haz push, abre la PR", "Haz push", "No"];
+  it("tells a label picked, alone or with more, from words of the user's own", () => {
+    for (const a of ["Haz push, abre la PR", "No, Haz push", "Haz push, y avísame"]) expect(isFreeAnswer(a, labels)).toBe(false);
+    for (const a of ["¿qué PR?", "No entiendo la pregunta"]) expect(isFreeAnswer(a, labels)).toBe(true);
+  });
+  it("counts each answered question inside the window", () => {
+    const line = (timestamp: string, answers: object) => JSON.stringify({ type: "user", timestamp, toolUseResult: {
+      questions: ["a", "b", "c"].map((question) => ({ question, options: labels.map((label) => ({ label })) })), answers } });
+    const lines = [line("2026-10-02T10:00:00Z", { a: "No", b: "¿por qué?" }), line("2026-09-01T10:00:00Z", { a: "otra cosa" }), '{"answers"'];
+    expect(countAnswers(lines, Date.parse("2026-10-01"))).toEqual({ free: 1, n: 2 });
   });
 });

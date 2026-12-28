@@ -87,7 +87,7 @@ test("one call before step 0 gives the note, and every main Opus step runs at it
   const note = w.contexts.at(-1)?.at(-1) ?? "";
   expect(note).toContain("- Skill(pr-review): review");
   expect(note).toContain("- Skill(dev-workflow): build the mod");
-  expect(note).toContain("Effort: high for this prompt (hard, some doubt). Advisor gauge 1");
+  expect(note).toContain("Effort: high for this prompt (hard, some doubt). Wrong level?");
   await step($, {});
   await step($, { index: 1 });
   await step($, { agentId: "a1" });

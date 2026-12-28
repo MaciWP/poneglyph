@@ -101,3 +101,11 @@ test("turnOf still finds the turn when log-pose drew the opening Router lines ap
   const turns = remember([], answer, check(answer, fresh));
   expect(turnOf(turns, ok())?.check.verdict).toBe("ok");
 });
+
+test("turnOf still finds the turn when vista linked its paths and URLs", () => {
+  const answer = "Cambiado `src/__a__.ts:3`.\n\nROBIN: Mira `b.ts` y `http://localhost:1/x`.";
+  const turns = remember([], answer, check(answer, fresh));
+  const drawn = "Cambiado [src/\\_\\_a\\_\\_.ts:3](file:///w/src/__a__.ts#L3).\n\nROBIN: Mira [b.ts](file:///w/b.ts) y <http://localhost:1/x>.";
+  expect(turnOf(turns, drawn)?.check.verdict).toBe("ok");
+  expect(turnOf(turns, "Cambiado [otro.ts](file:///w/otro.ts).")).toBeNull();
+});

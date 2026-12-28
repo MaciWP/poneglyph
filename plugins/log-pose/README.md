@@ -3,7 +3,7 @@
 Native Claude Code mod that replaces Poneglyph's async `prompt-router.ts` hook on Claude. One
 Sonnet call (`low` effort, 8 s timeout) per typed prompt, before the model starts, returns the
 dictation fixes, up to three skill candidates and three labels. The labels pick the reasoning
-effort of the turn's main steps (Opus 5.6, Opus 5.5 and Fable 5.2, `MAIN_MODELS`) and an advisor gauge.
+effort of the turn's main steps (Opus 5.6, Opus 5.5 and Fable 5.2, `MAIN_MODELS`).
 Codex and Grok keep the hook.
 
 ## Who does what on Claude
@@ -53,7 +53,7 @@ failed (`modFailing`). Disable the mod in the overlay and sync to return to the 
   Opus declined `analista-decisiones` for a career question 3 of 3 times, judging the name, and
   took it 3 of 3 with it. The hook writes the same line.
 - **Effort.** `MATRIX` maps difficulty × uncertainty to `low`, `medium`, `high` or `xhigh`
-  (never `max`) and an advisor gauge 0-1 (level 1 asks for the advisor only when stuck or before a risky step; there is no unconditional ask: from 10-13 to 11-14 the model skipped 73 % of gauge-2 asks), from each prompt's own labels. No cell gives `xhigh`: hard ×
+  (never `max`), from each prompt's own labels. No cell gives `xhigh`: hard ×
   unclear is `high`, and becomes `xhigh` only on a same-task follow-up whose last typed turn ran
   at `high` or `xhigh`, or by the override. Easy × some-doubt is `low` on a same-task follow-up
   (a check or a commit after a finished turn) and `medium` when new. The target mix is about

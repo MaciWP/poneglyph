@@ -1,6 +1,6 @@
 import { describe, test, expect, afterAll, setDefaultTimeout } from "bun:test";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { unlinkSync } from "node:fs";
 import { getModifiedFiles, isNaturalLabel, isTranslationFile, scanFile, translationLineHasSecret } from "../security-gate";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
@@ -100,6 +100,20 @@ describe("scanFile (exported in-situ)", () => {
 });
 
 describe("getModifiedFiles (exported in-situ)", () => {
+  test("from a subfolder it names every modified file of the repo so that it can be opened", async () => {
+    const root = mkdtempSync(join(tmpdir(), "modified-"));
+    const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "core.hooksPath=/dev/null", ...args], { cwd: root }).exitCode).toBe(0);
+    mkdirSync(join(root, "a"));
+    git("init", "-q");
+    for (const f of ["top.ts", "a/in.ts"]) writeFileSync(join(root, f), "one\n");
+    git("add", ".");
+    writeFileSync(join(root, "a", "in.ts"), "two\n");
+    writeFileSync(join(root, "new.ts"), "new\n");
+    const cwd = join(root, "a");
+    const files = await getModifiedFiles(cwd);
+    expect(files.map((f) => relative(root, join(cwd, f))).sort()).toEqual(["a/in.ts", "new.ts", "top.ts"]);
+  });
+
   test("returns an array of text-extension paths (no crash on real git state)", async () => {
     const files = await getModifiedFiles();
     expect(Array.isArray(files)).toBe(true);

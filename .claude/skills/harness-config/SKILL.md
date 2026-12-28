@@ -1,107 +1,88 @@
 ---
 name: harness-config
 description: >-
-  Configura Claude Code, Codex, Grok, Antigravity y FreeHand. Para cambiar lo que hace una
-  skill o un comando existente, mejorar el arnés tras una sesión o consultar qué admite.
-  Crea, cambia o borra skills, commands, agentes, rules, hooks, MCP, plugins, settings,
-  permisos, CLAUDE.md y output styles. "crea una skill", "añade un hook que…", "haz que este
-  comando también…", "dale permiso a…", "¿esto se puede hacer desde Claude Code?". Para un
-  prompt suelto, prompt-design.
-disable-model-invocation: false
+  Diseña, revisa y arregla la configuración de los arneses de agentes (Claude Code, Codex, Grok,
+  agy, FreeHand, dsh): CLAUDE.md, AGENTS.md, skills, reglas, estilos, hooks, mods, agentes, MCP,
+  plugins, ajustes y permisos. Mira qué piden hoy los modelos y qué opciones son nuevas, hace el
+  cambio mínimo y lo prueba. También pone al día. "crea una skill", "mejora mi CLAUDE.md", "hazme
+  un mod", "¿esto se puede hacer en Codex?", "qué hay de nuevo". No es para redactar un prompt
+  suelto: prompt-design.
 ---
 
-# harness-config: native harness configuration
+# harness-config
 
-Single entry for **any** native-config job on Claude Code, Codex, Grok Build, Antigravity and
-FreeHand. Native creators draft; this skill owns lookup, impact, `check:config` and the layer.
+One pattern to consult, review, create, change, turn off or delete any piece of an agent harness, and to
+catch up with what is new. Harnesses: [Claude Code](references/claude-code.md),
+[Codex](references/codex.md), [Grok Build](references/grok.md), [Antigravity, `agy`](references/agy.md),
+[FreeHand](references/freehand.md), [DeepSeek Harness, `dsh`](references/dsh.md).
+
+| In | Out |
+|---|---|
+| Project memory, rules, skills, commands, output styles, hooks, mods, agents, MCP entries, plugins, settings, permissions, status line | Application code; writing an MCP server |
+| Whether a piece or tool is worth having, and why it fails | Open research → `deep-research` |
+| What a harness supports today, what is new and what to adopt | The text of a loose prompt → `prompt-design` |
 
 ## Definition of Done
 
-- Select the verb and type, then reuse or define the requested result and verification boundary before acting.
-- Consult returns sourced facts and lookup limitations. Mutating verbs require the impact sweep, requested change and applicable source checks.
-- Report source, installation and runtime status separately. Return when the selected verb is satisfied; missing runtime evidence cannot become a verified activation claim.
+- Every answer ends its evidence with one **sources** line: official page opened, installed version, latest
+  version whose changes were read and, for text a model follows, which model's guide. Not read → say so.
+- A review names each failure with its evidence, and says what already works and stays.
+- A change does what was asked, passes the checks and leaves no live mention of what it removed.
+- The report separates three things: source edited, installed by the sync, seen working. What was not
+  seen working is said, not assumed.
 
 ## Quality Bar
 
-- Success means correct native contracts, minimal changes and evidence appropriate to each claim.
-- Extra configuration, catalog-wide rewrites outside the agreed scope and successful file creation without required checks add no value.
+- Success means the smallest change that works, taken from today's official page instead of memory.
+- A better piece changes what the agent does in a real case. Longer or tidier is not better, and
+  copies of the official docs add no value.
 
-## Verbs
+## The pattern
 
-Name the verb **before** acting. Impact is a step, not a sixth verb.
+1. **Look at what exists.** Search the repo for what already does it or nearly does. Extending or
+   removing beats adding. "It does not do that yet" is what extending is for, not a reason to create.
+   Create only if no piece of the right type should load for this request; name the closest one.
+2. **Choose the type.** [pieces.md](references/pieces.md): §Choose, §Review if it already exists, and the
+   block of the type. The user may name the wrong one: say so. For a skill, also
+   [skill.md](references/skill.md).
+3. **Read today's source**, before writing anything, for every type and harness involved:
+   - In the file of that harness: open the official page, check the installed version and run §Latest
+     changes. A new native option that does the job wins. If page and CLI disagree, report it.
+   - Text a model will follow: [models.md](references/models.md), then open the guide of the model that
+     will read it.
+4. **Ask only what changes the result:** which harnesses, and global or project.
+   For a new skill, rule, style, agent or CLAUDE.md line, or a change in what one makes the model do,
+   now follow [prove.md](references/prove.md): cases and today's result before writing, then with and
+   without it. No gain → it does not stay.
+5. **Make the smallest change**, in the source repo. Read [traps.md](references/traps.md) first. If a
+   harness lacks the type ("none"), say so and offer what it does have.
+   Impact, before modify / disable / delete / rename: search every mention.
+6. **Check.** `bun run check:config` and the tests that touch it. Run them before the change too, so old
+   failures are not mistaken for yours. Then the **Prove** line of that type, once, for real.
+7. **Clean and install.** Zero live mentions of what was removed. Simulate the sync, look for changes from
+   other sessions, then run it ([traps.md](references/traps.md) §Sync).
 
-| Verb | Does | Does not |
-|---|---|---|
-| Consult | Fetch live official docs; report unchanged / changed / unreachable | Edit files |
-| Create | Write a valid artefact (portable default) | Skip `bun run check:config` |
-| Modify | Change the asked behaviour; keep the rest | Wipe with the default template |
-| Disable | Turn off where the host supports it | Fake disable with a delete |
-| Delete | Remove source + leftover name registries | Claim runtime is gone without checking |
+To judge a tool or review every skill: [evaluate.md](references/evaluate.md).
 
-**Impact** (before modify / disable / delete / rename): grep consumers, then `references/doctrine-sweep.md`. Close honestly: live refs in these roots vs installed state unverified.
+## Catching up
 
-## How to use
+For "ponme al día" or "qué hay de nuevo", for every source or only the one named:
 
-1. Identify the type (T1–T15) and the verb.
-2. Load **one** pack: `references/tNN-<type>.md` when that file exists. Do not load sibling packs.
-3. Lookup live official docs ([lookup.md](references/lookup.md); indexes below). Local pack text is snapshot + gotchas, not the live law.
-4. A native creator may draft; §Native creators keeps the ownership split.
-5. Write **inline**; `Workflow` is denied.
-6. Packs name the install/sync step. Do not change `sync-claude` / `sync-codex` / `sync-grok` here.
+1. Read §Upstream marks in [lookup.md](references/lookup.md) and the installed versions.
+2. Send one cheap reader per source, in parallel, from its mark to today. Each returns one line per
+   change with version and link, and how far it read. No such line means it was not read.
+3. For each change that touches this setup, open the primary source yourself and find the affected file.
+4. Propose, in a short private page: what changes for the user first, then a table with change, link, file
+   and action: **Adoptar** (missing here), **Podar** (the host now does it), **Corregir** (a fact here is
+   wrong). Count the ignored ones in one line and name the sources that failed.
+5. Ask which ones to apply, several at once. Apply only those, with the pattern above.
+6. Move the mark of each source the user reviewed, and note what was postponed.
 
-Do not invent a host recipe. Markdown-link a pack only when the file exists.
+## Eval scenarios
 
-## Catalog (T1–T15)
-
-| Id | Type | Pack file (when present) |
-|---|---|---|
-| T1 | Skill | [t01-skill.md](references/t01-skill.md) |
-| T2 | Command | [t02-command.md](references/t02-command.md) |
-| T3 | Agent / subagent | [t03-agent.md](references/t03-agent.md) |
-| T4 | Rule | [t04-rule.md](references/t04-rule.md) |
-| T5 | Hook | [t05-hook.md](references/t05-hook.md) |
-| T6 | MCP config entry | [t06-mcp.md](references/t06-mcp.md) |
-| T7 | Plugin | [t07-plugin.md](references/t07-plugin.md) |
-| T8 | Workflow | [t08-workflow.md](references/t08-workflow.md) |
-| T9 | Project memory (`CLAUDE.md` / `AGENTS.md`) | [t09-memory.md](references/t09-memory.md) |
-| T10 | Host settings | [t10-settings.md](references/t10-settings.md) |
-| T11 | Permissions | [t11-permissions.md](references/t11-permissions.md) |
-| T12 | Environment variables | [t12-env.md](references/t12-env.md) |
-| T13 | Output style | [t13-output-style.md](references/t13-output-style.md) |
-| T14 | Statusline | [t14-statusline.md](references/t14-statusline.md) |
-| T15 | Layer gitignore | [t15-gitignore.md](references/t15-gitignore.md) |
-
-Choice tree: always-the-same with no judgement → T5. Short always-do → T9 or T4. Procedure sometimes → T1 or T2. Isolated context → T3. External system → T6. Share across repos → T7. Bounded multi-worker orchestration → T8.
-
-A host that lacks a type is **ausente**. Never clone a Claude recipe into that cell.
-
-## Live docs (lookup)
-
-Fetch the indexes in [lookup.md](references/lookup.md) §Indexes now. Date-stamp the fetch. Unreachable → use the pack snapshot and say so.
-
-## Native creators (draft only)
-
-Full contract: [native-creators.md](references/native-creators.md). Codex `$skill-creator`, Grok `/create-skill`. They draft. Claude Code has none. This skill still owns lookup, impact, `check:config`, and Poneglyph copy.
-
-## When NOT to use
-
-- Application code that is not harness configuration.
-- Implementing an MCP **server** from scratch (only the config entry is T6).
-- Other harnesses (Cursor, Gemini, Copilot).
-- Rewriting the skill catalog without an explicitly agreed migration scope.
-- Publishing a plugin marketplace listing.
-
-## Content map
-
-| Topic | File | Read when |
-|---|---|---|
-| T1 skill pack | [t01-skill.md](references/t01-skill.md) | Creating, changing, disabling, or deleting a skill |
-| Live official docs | [lookup.md](references/lookup.md) | Before treating local pack text as current law |
-| Evidence labels | [evidence.md](references/evidence.md) | Citing a practice as a norm |
-| Host disable matrix + gate | [lifecycle.md](references/lifecycle.md) | Turning a skill off on a host, or checking the create gate |
-| Native creators | [native-creators.md](references/native-creators.md) | After a host tool drafts files |
-| Doctrine sweep | [doctrine-sweep.md](references/doctrine-sweep.md) | Rename, delete, or change a fact other files assert |
-| Rule of use, edit and sync | [poneglyph-layer.md](references/poneglyph-layer.md) | Adding or changing any Poneglyph component |
-| Type packs T2–T15 | catalog links above | That type is in play, load **one** pack |
-
-Related: `bun run check:config` (quality floor).
+1. "añade a agy un hook que bloquee borrados" → opens the agy hooks page, answers with `decision: deny`,
+   not with an exit code.
+2. "crea una skill para X" when one already covers X → says which one and proposes extending it.
+3. "¿está bien mi CLAUDE.md?" → failures with evidence, each with its new home, and what stays.
+4. "hazme un mod que avise de X" → checks first if a hook or an existing mod does it, then validates and tests.
+5. "ponme al día" → proposals with primary links; no mark moves before the user answers.

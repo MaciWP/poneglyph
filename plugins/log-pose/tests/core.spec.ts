@@ -24,13 +24,13 @@ const reply = (o: object) => `Here you go:\n\`\`\`json\n${JSON.stringify(o)}\n\`
 const LABELS = { difficulty: "hard", uncertainty: "some-doubt", continuity: "new" };
 
 describe("decide", () => {
-  test("difficulty sets the effort and uncertainty the gauge", () => {
-    expect(decide({ difficulty: "easy", uncertainty: "clear", continuity: "new" }, null, null)).toMatchObject({ effort: "low", gauge: 0 });
-    expect(decide({ difficulty: "hard", uncertainty: "unclear", continuity: "new" }, null, null)).toMatchObject({ effort: "high", gauge: 1 });
+  test("difficulty and uncertainty set the effort", () => {
+    expect(decide({ difficulty: "easy", uncertainty: "clear", continuity: "new" }, null, null)).toMatchObject({ effort: "low" });
+    expect(decide({ difficulty: "hard", uncertainty: "unclear", continuity: "new" }, null, null)).toMatchObject({ effort: "high" });
   });
 
   test("no cell gives xhigh: only a same-task follow-up of a turn that ran high or xhigh escalates", () => {
-    for (const row of Object.values(MATRIX)) for (const cell of Object.values(row)) expect(cell.effort).not.toBe("xhigh");
+    for (const row of Object.values(MATRIX)) for (const cell of Object.values(row)) expect(cell).not.toBe("xhigh");
     const hard = { difficulty: "hard", uncertainty: "unclear" } as const;
     expect(decide({ ...hard, continuity: "same" }, null, null, "high").effort).toBe("xhigh");
     expect(decide({ ...hard, continuity: "same" }, null, null, "xhigh").effort).toBe("xhigh");
@@ -45,7 +45,7 @@ describe("decide", () => {
   });
 
   test("the mod never goes past xhigh, but a max floor stays max", () => {
-    for (const row of Object.values(MATRIX)) for (const cell of Object.values(row)) expect(cell.effort).not.toBe("max");
+    for (const row of Object.values(MATRIX)) for (const cell of Object.values(row)) expect(cell).not.toBe("max");
     expect(decide({ difficulty: "hard", uncertainty: "unclear", continuity: "new" }, null, "max").effort).toBe("max");
     expect(decide({ difficulty: "easy", uncertainty: "clear", continuity: "new" }, null, "high").effort).toBe("high");
   });
@@ -246,7 +246,7 @@ describe("note", () => {
     expect(note.startsWith('<prompt-router re="diseña el &quot;mod&quot; nuevo con todos sus tests …">')).toBe(true);
     expect(note).toContain("- Skill(dev-workflow): build it");
     expect(note).toContain("go much deeper");
-    expect(note).toContain("Effort: high for this prompt (hard, some doubt). Advisor gauge 1:");
+    expect(note).toContain("Effort: high for this prompt (hard, some doubt). Wrong level?");
     expect(note.endsWith("</prompt-router>")).toBe(true);
   });
 

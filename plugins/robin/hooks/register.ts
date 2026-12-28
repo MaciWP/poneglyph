@@ -1,6 +1,6 @@
 import type { Robin, RobinStatus } from "../types/index.d.ts";
 import type { EngineInterface, Register, RenderElement } from "claude-code";
-import { boxOf, check, contextLine, extractRobin, promptLanguageOf, remember, streakFromLog, turnOf, type Check, type Turn } from "./core.ts";
+import { bare, boxOf, check, contextLine, extractRobin, promptLanguageOf, remember, streakFromLog, turnOf, type Check, type Turn } from "./core.ts";
 
 // Tools whose work outlives the turn: a turn that called one ends before its result, so a missing
 // ROBIN line there is an interim note, not a lost canary (the Stop hook's BACKGROUND_TOOLS plus
@@ -161,12 +161,13 @@ export const register: Register = (on) => {
     const box = turn && boxOf(turn.check, handoffLoaded);
     if (!turn || !box) return next(e);
     const found = extractRobin(p.text);
-    const moved = found && found.text === turn.check.robin;
+    const moved = found && turn.check.robin !== null && bare(found.text) === bare(turn.check.robin);
     const { Box, Text, Markdown } = $.ui.resolve(e);
     const color = TONE[box.tone];
     // The ROBIN line is the model's markdown: drawn as a reply draws it, its links open on a click
-    // and its code spans lose their backticks. The fixed lines are this mod's own plain text.
-    const line = (l: string) => (l === turn.check.robin && Markdown ? Markdown({ text: l }) : Text({ wrap: "wrap", children: l }));
+    // and its code spans lose their backticks. The drawn text wins over the kept one: vista may have
+    // linked its paths. The fixed lines are this mod's own plain text.
+    const line = (l: string) => (l === turn.check.robin && Markdown ? Markdown({ text: moved ? found.text : l }) : Text({ wrap: "wrap", children: l }));
     const frame = Box({
       flexDirection: "column",
       borderStyle: "round",

@@ -10,7 +10,12 @@ setDefaultTimeout(SPAWN_TEST_TIMEOUT_MS);
 
 const HOOKS = join(import.meta.dir, "..");
 const dir = mkdtempSync(join(tmpdir(), "poneglyph-run-log-"));
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+// The hooks' own logs too: without it each run left a folder in the user's ~/.claude/learned.
+const config = mkdtempSync(join(tmpdir(), "poneglyph-run-log-config-"));
+afterAll(() => {
+  rmSync(dir, { recursive: true, force: true });
+  rmSync(config, { recursive: true, force: true });
+});
 
 // Runs a hook as the host does and returns the lines it logged into its own folder.
 function run(script: string[], payload: unknown, env: Record<string, string> = {}) {
@@ -18,7 +23,7 @@ function run(script: string[], payload: unknown, env: Record<string, string> = {
   const result = Bun.spawnSync([process.execPath, ...script], {
     stdin: Buffer.from(JSON.stringify(payload)),
     stdout: "pipe",
-    env: { ...process.env, PONEGLYPH_RUN_LOG_DIR: logs, CLAUDE_PROJECT_DIR: dir, ...env },
+    env: { ...process.env, PONEGLYPH_RUN_LOG_DIR: logs, CLAUDE_PROJECT_DIR: dir, CLAUDE_CONFIG_DIR: config, ...env },
   });
   const lines = readdirSync(logs).flatMap((f) => readFileSync(join(logs, f), "utf8").trim().split("\n").map((l) => JSON.parse(l)));
   return { result, lines };
@@ -78,7 +83,7 @@ describe("a log that cannot be written", () => {
     const payload = { sessionId: "g-2", toolName: "run_terminal_command", toolInput: { command: "claude -p --model opus 'x'" } };
     const args = [join(HOOKS, "native-hook.ts"), "--host", "grok", "--event", "PreToolUse"];
     const spawn = (env: Record<string, string>) =>
-      Bun.spawnSync([process.execPath, ...args], { stdin: Buffer.from(JSON.stringify(payload)), stdout: "pipe", env: { ...process.env, ...env } });
+      Bun.spawnSync([process.execPath, ...args], { stdin: Buffer.from(JSON.stringify(payload)), stdout: "pipe", env: { ...process.env, CLAUDE_CONFIG_DIR: config, ...env } });
     // A file where the folder should be: mkdir fails on exit.
     const blocked = join(dir, "not-a-folder");
     writeFileSync(blocked, "");

@@ -4,7 +4,7 @@ import { join, relative, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 
 // Four defects in the
-// always-loaded catalog and in the harness-config packs. Each assertion below locks the
+// always-loaded catalog and in the harness-config references. Each assertion below locks the
 // corrected behaviour so the next edit cannot reintroduce the defect.
 const root = resolve(import.meta.dir, "..", "..", "..");
 const claude = join(root, ".claude");
@@ -29,8 +29,8 @@ function statusLineAssignments(text: string): string[] {
   return [...text.matchAll(/`([^`\n]*tui\.status_line\s*=[^`\n]*)`/g)].map((m) => m[1].trim());
 }
 
-describe("the T14 pack only shows TOML that a TOML parser accepts", () => {
-  const pack = read(metaHarness, "references", "t14-statusline.md");
+describe("the Codex reference only shows TOML that a TOML parser accepts", () => {
+  const pack = read(metaHarness, "references", "codex.md");
 
   it("shows at least one Codex statusline assignment", () => {
     expect(statusLineAssignments(pack).length).toBeGreaterThan(0);
@@ -50,27 +50,12 @@ describe("the T14 pack only shows TOML that a TOML parser accepts", () => {
   });
 });
 
-describe("the harness-config lifecycle contract has one source", () => {
-  const files = markdownFiles(metaHarness).map((f) => ({ path: f, text: read(f) }));
-  const carrying = (needle: string) =>
-    files.filter((f) => f.text.includes(needle)).map((f) => relative(root, f.path).replace(/\\/g, "/"));
-
-  it("states the five-verb table once", () => {
-    expect(carrying("| Consult |")).toEqual([".claude/skills/harness-config/SKILL.md"]);
-  });
-
-  it("states the impact step once", () => {
-    expect(carrying("before modify / disable / delete / rename")).toEqual([
-      ".claude/skills/harness-config/SKILL.md",
-    ]);
-  });
-
-  // The drift the review caught: lifecycle.md carried the precise wordings while SKILL.md
-  // carried vaguer ones. The surviving table keeps the precise pair.
-  it("keeps the precise wording of the two rows that had drifted", () => {
-    const skill = read(metaHarness, "SKILL.md");
-    expect(skill).toContain("Skip `bun run check:config`");
-    expect(skill).toContain("Remove source + leftover name registries");
+describe("the harness-config impact step has one source", () => {
+  it("states it once, in SKILL.md", () => {
+    const carrying = markdownFiles(metaHarness)
+      .filter((f) => read(f).includes("before modify / disable / delete / rename"))
+      .map((f) => relative(root, f).replace(/\\/g, "/"));
+    expect(carrying).toEqual([".claude/skills/harness-config/SKILL.md"]);
   });
 });
 

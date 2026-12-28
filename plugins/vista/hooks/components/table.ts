@@ -1,4 +1,5 @@
 import type { RenderElement } from "claude-code";
+import { shownText } from "../links.ts";
 import { LINK } from "../markdown.ts";
 import { T, type Ui } from "../theme.ts";
 
@@ -33,14 +34,15 @@ const MAX_WIDTH = 100;
 // name at a fixed width, so every value starts at the same column.
 // A cell with a link (value, label or column name) is drawn with the engine's Markdown, so the link
 // opens on a click. It is measured in its raw markdown, never shorter than what Markdown draws even
-// where the terminal shows each link's text then its URL.
+// where the terminal shows each link's text then its URL. A `file:` link counts as its text alone:
+// vista only writes them where the terminal takes hyperlinks.
 export function table(ui: Ui, head: string[], rows: TableRow[], full: number, corner = ""): RenderElement {
   const width = Math.min(full, MAX_WIDTH);
-  const longest = Math.max(corner.length, ...rows.map((r) => r.label.length));
+  const longest = Math.max(shownText(corner).length, ...rows.map((r) => shownText(r.label).length));
   const labelWidth = Math.max(6, Math.min(longest, Math.floor(width / 3)));
   const cellWidth = Math.max(4, Math.floor((width - labelWidth - GAP * head.length) / Math.max(1, head.length)));
   const shown = (r: TableRow, i: number) => (i === r.best ? `✓ ${r.values[i]}` : (r.values[i] ?? ""));
-  const height = (r: TableRow) => Math.max(lines(r.label, labelWidth), ...r.values.map((_, i) => lines(shown(r, i), cellWidth)));
+  const height = (r: TableRow) => Math.max(lines(shownText(r.label), labelWidth), ...r.values.map((_, i) => lines(shownText(shown(r, i)), cellWidth)));
   const linked = (s: string) => (ui.Markdown && LINK.test(s) ? ui.Markdown({ text: s }) : null);
   // A heading that truncates keeps one row with a link too: Markdown wraps, so a box clips it.
   const oneRow = (s: string) => {
@@ -49,7 +51,7 @@ export function table(ui: Ui, head: string[], rows: TableRow[], full: number, co
   };
   // What the list's accent bar counts: a link's text only, as a terminal with hyperlinks draws it.
   const seen = (s: string) =>
-    ui.Markdown && LINK.test(s) ? s.replace(/\[([^\]]*)\]\([^)\s]+\)/g, "$1").replace(/<(https?:\/\/[^>\s]+)>/g, "$1") : s;
+    ui.Markdown && LINK.test(s) ? shownText(s).replace(/\[([^\]]*)\]\([^)\s]+\)/g, "$1").replace(/<(https?:\/\/[^>\s]+)>/g, "$1") : s;
   const cell = (r: TableRow, i: number) => {
     const link = linked(r.values[i] ?? "");
     // The best cell keeps its green check in front of the link.
@@ -67,7 +69,7 @@ export function table(ui: Ui, head: string[], rows: TableRow[], full: number, co
   if (cellWidth < MIN_CELL || rows.some((r) => height(r) > 1)) {
     const body = width - 2;
     // One value needs no name: the row's label says what it is.
-    const keyWidth = head.length > 1 ? Math.min(Math.max(...head.map((h) => h.length)) + 2, Math.floor(body / 3)) : 0;
+    const keyWidth = head.length > 1 ? Math.min(Math.max(...head.map((h) => shownText(h).length)) + 2, Math.floor(body / 3)) : 0;
     const valueWidth = body - keyWidth;
     return ui.Box({
       flexDirection: "column",

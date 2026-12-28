@@ -26,7 +26,7 @@ The Lead diagnoses failures inline with `troubleshooting` when needed, then retr
 | 2+ diagnoses without a working fix | STOP → AskUserQuestion |
 | Same exact error 2 times | STOP → AskUserQuestion |
 
-**Escalation rung**: before STOP, run `Skill(troubleshooting)` §Stuck for ONE change-of-technique pass that attacks the class with a method not yet tried. Still failing → STOP and ask about (1) missing context, (2) an approach change, (3) a task split. Hook reliability (which events are safe to gate on): `harness-config` references/t05-hook.md.
+**Escalation rung**: before STOP, run `Skill(troubleshooting)` §Stuck for ONE change-of-technique pass that attacks the class with a method not yet tried. Still failing → STOP and ask about (1) missing context, (2) an approach change, (3) a task split. Hook reliability (which events are safe to gate on): `harness-config` references/traps.md §Hooks.
 
 ## SendMessage Recovery (Team / live agents only)
 

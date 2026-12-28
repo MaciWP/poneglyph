@@ -120,7 +120,8 @@ could not use (`unread`) and dropped (`refused`).
 
 The primary writer uses `$.model.fork` (warm cache), cut after `HANDOFF_WRITER_TIMEOUT_S`
 (default `180` s); a late answer is ignored. The fallback uses
-`$.model.complete({ model: "opus", effort: "low" })`. After `/clear`, the mod
+`$.model.complete({ model: "opus", effort: "low" })`; a reply that spends its whole 2500-token cap may be
+cut, so it is refused and the session is not cleared. After `/clear`, the mod
 mechanically restores any open Workboard plan via `$.workboard.restore(...)` (keeping the JSON
 block inside the archive as backup). If `$.command.run({ command: "clear" })` is disabled
 (`HANDOFF_AUTO_CLEAR=0`), rejects, times out (10 s), or leaves the session id unchanged, the mod

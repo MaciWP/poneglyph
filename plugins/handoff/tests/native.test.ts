@@ -88,6 +88,7 @@ type WorldOpts = {
   clearBehavior?: "ok" | "throw" | "noop";
   forkAnswer?: string | null;
   completeAnswer?: string | null;
+  completeOutputTokens?: number;
   submitDrops?: number;
   dropReason?: string;
   draft?: string;
@@ -262,7 +263,7 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
   on("model.complete", (_, e) => {
     completeRequests.push({ model: e.model, effort: e.effort });
     if (opts.completeAnswer === null) return { value: { isAnswered: false as const, reason: "api-error" as const, error: "down" } as never };
-    return { value: { isAnswered: true as const, text: opts.completeAnswer ?? VALID_SEMANTIC, usage: { input_tokens: 10, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never };
+    return { value: { isAnswered: true as const, text: opts.completeAnswer ?? VALID_SEMANTIC, usage: { input_tokens: 10, output_tokens: opts.completeOutputTokens ?? 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never };
   });
   on("command.run", async (_, e) => {
     commands.push(`${e.command} ${e.args}`.trim());
@@ -1306,6 +1307,19 @@ test("both fork and opus fallback failing aborts clear so the session is never l
   await completeTurn($, "t1");
   await w.clock.advance(250);
   await w.clock.settle();
+  expect(w.clearCalls()).toBe(0);
+  expect(w.toasts.some((t) => t.includes("Handoff abortado"))).toBe(true);
+});
+
+test("a fallback handoff that spent its whole output cap may be cut, so it never clears the session", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { forkAnswer: null, completeOutputTokens: 2500 });
+  await $.session.start(START);
+  await w.clock.settle();
+  await setRobin($, { sessionId: "s1", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t1", updatedAt: NOW });
+  await completeTurn($, "t1");
+  await w.clock.advance(250);
+  await w.clock.settle();
+  expect(w.completeRequests).toHaveLength(1);
   expect(w.clearCalls()).toBe(0);
   expect(w.toasts.some((t) => t.includes("Handoff abortado"))).toBe(true);
 });

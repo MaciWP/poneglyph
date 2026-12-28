@@ -30,7 +30,7 @@ import { isHumanOrigin, questionAnswers, queuedPromptOf, readTranscriptTail, tag
 
 export type RemoteAction = "push" | "push-force" | "pr-create" | "pr-merge";
 
-interface Word {
+export interface Word {
   text: string; // quotes removed
   raw: boolean; // at least one unquoted character
 }
@@ -44,7 +44,9 @@ const REMOTE_HINT = /\bpush\b|\bgh(?:\.exe)?\b[\s\S]*\bpr\b/i;
 // apostrophe (`-m "don't" && git push … 'x'`). Returns the statements as word lists,
 // plus text that a shell will execute later: `$(…)` or backticks inside double quotes,
 // backtick spans, and heredoc bodies.
-function tokenize(command: string): { statements: Word[][]; nested: string[] } {
+// `escapes`: read `\"` inside double quotes as bash does. PowerShell closes the string there
+// (`"C:\repo\"`), so a guard that must not miss a command takes both (`readings`).
+export function tokenize(command: string, escapes = false): { statements: Word[][]; nested: string[] } {
   const nested: string[] = [];
   const src = extractHeredocs(command.replace(/\r\n/g, "\n").replace(/\\\n|`\n/g, " "), nested);
   const statements: Word[][] = [];
@@ -68,9 +70,11 @@ function tokenize(command: string): { statements: Word[][]; nested: string[] } {
     if (c === " " || c === "\t") endWord();
     else if (SEPARATORS.has(c)) endStatement();
     else if (c === "'" || c === '"') {
-      const close = src.indexOf(c, i + 1);
+      let close = src.indexOf(c, i + 1);
+      while (escapes && c === '"' && close !== -1 && /(?<!\\)(?:\\\\)*\\$/.test(src.slice(i + 1, close))) close = src.indexOf(c, close + 1);
       const end = close === -1 ? src.length : close;
-      const body = src.slice(i + 1, end);
+      const quoted = src.slice(i + 1, end);
+      const body = escapes && c === '"' ? quoted.replace(/\\"/g, '"') : quoted;
       if (c === '"' && /\$\(|`/.test(body)) nested.push(...substitutions(body));
       text += body;
       inWord = true;
@@ -92,6 +96,15 @@ function tokenize(command: string): { statements: Word[][]; nested: string[] } {
   }
   endStatement();
   return { statements, nested };
+}
+
+// The statements of both readings of `\"`: `git commit -m "fix \"x\"" && git push` hides its push
+// in the one that closes the string there.
+function readings(command: string): ReturnType<typeof tokenize> {
+  const plain = tokenize(command);
+  if (!command.includes('\\"')) return plain;
+  const bash = tokenize(command, true);
+  return { statements: [...plain.statements, ...bash.statements], nested: [...plain.nested, ...bash.nested] };
 }
 
 // A backslash-escaped backtick inside double quotes is a literal, not a substitution.
@@ -228,7 +241,7 @@ const runnable = (word: string) => {
 // `bash -c "…"`, `pwsh -Command "…"`, `cmd /c …`, `eval "…"`, `iex '…'` run their argument. A value
 // assigned in the command that starts with a command (`M="gh pr merge 1"; $M`) may run as `$M`,
 // and an alias definition runs its body later: both are read as the command they hold.
-function nestedOf(words: Word[], nested: string[]): void {
+export function nestedOf(words: Word[], nested: string[]): void {
   for (let i = 0; i < words.length; i++) {
     const name = commandName(words[i].text);
     if (EVALUATORS.has(name)) nested.push(words.slice(i + 1).map((w) => w.text).join(" "));
@@ -252,7 +265,7 @@ function nestedOf(words: Word[], nested: string[]): void {
 // Pure. Which remote actions does this shell command perform?
 export function remoteActions(command: string, depth = 0): RemoteAction[] {
   const found = new Set<RemoteAction>();
-  const { statements, nested } = tokenize(command);
+  const { statements, nested } = readings(command);
   for (const words of statements) {
     statementActions(words, found);
     nestedOf(words, nested);
@@ -272,7 +285,7 @@ export function remoteActions(command: string, depth = 0): RemoteAction[] {
 // A guard against the honest shortcut, not a boundary: a script or `find -delete` passes.
 const RUNNERS = new Set(["sudo", "doas", "command", "exec", "nohup", "env", "xargs", "time", "nice"]);
 export function recursiveRemoval(command: string, depth = 0): boolean {
-  const { statements, nested } = tokenize(command);
+  const { statements, nested } = readings(command);
   const bodies = [...nested];
   for (const words of statements) {
     nestedOf(words, bodies);
@@ -363,7 +376,7 @@ function statementBypass(words: Word[], seen: { env: boolean }, depth: number): 
 // Pure. Does this shell command skip a git hook? Statements are read in order: an off switch
 // exported after the commit reaches nothing.
 export function hookBypasses(command: string, depth = 0, seen = { env: false }): boolean {
-  const { statements, nested } = tokenize(command);
+  const { statements, nested } = readings(command);
   for (const words of statements) {
     if (statementBypass(words, seen, depth)) return true;
     const bodies: string[] = [];
@@ -538,7 +551,7 @@ function ghReading(words: Word[], i: number, items: FactoryItem[]): void {
 // cannot parse is `unknown`, which no grant allows. Only a lone top-level statement can be canonical.
 export function factoryReading(command: string, depth = 0): FactoryItem[] {
   const items: FactoryItem[] = [];
-  const { statements, nested } = tokenize(command);
+  const { statements, nested } = readings(command);
   let sawXargs = false;
   let sawShell = false;
   for (const words of statements) {
@@ -752,7 +765,7 @@ function statementMints(words: Word[]): boolean {
 }
 
 function mints(command: string, depth = 0): boolean {
-  const { statements, nested } = tokenize(command);
+  const { statements, nested } = readings(command);
   // `printf 'export …' >> ~/.zshenv`, `… | tee .claude/settings.local.json`: a grant written to a
   // file a later session loads. Read from what the shell runs, so a heredoc of data stays free.
   const ran = statements.flat().map((w) => w.text);
@@ -797,10 +810,20 @@ const PUSH_WORD = String.raw`(?:push|pus|puch)`;
 const PR = String.raw`(?:prs?|pull requests?)`;
 // An article, a count or both: «las 2 PR», «las dos PR», «both PRs».
 const ARTICLE = String.raw`(?:(?:la|las|una|unas|el|los|esta|estas|the|this|these|a)(?:\s+(?:\d+|dos|tres|ambas))?|\d+|dos|tres|ambas|both|two)`;
+// `--force` counts only as part of a push order: «explícame --force» or «npm i --force» name
+// another thing. No conjunction or negation may sit between the push and it.
+const NEXT_ORDER = String.raw`(?:^\s*|[.!;:,\n]\s*|\b(?:y|e|and|luego|then|commit|please|ok|vale|si|yes)\s+)`;
+const FORCED_GAP = String.raw`(?:(?!(?:y|e|and|luego|then|que|si|if|no|not|sin|nunca|never|without|pero|but|en|evita\w*|quita\w*|salvo|excepto|menos|instead|rather|except|avoid\w*)\b)[^\s,;!]*[^\s,;!.]\s+){0,8}?`;
+// The flag may come after what is pushed («haz push de la rama --force»). The bare word counts only
+// right after the push or after «con»: «haz push de la rama force-update» names a branch.
+const FORCED = String.raw`(?:${FORCED_GAP}(?:(?:con|with)\s+)?--force(?:-with-lease|-if-includes)?|(?:${FORCED_GAP}(?:con|with)\s+)?(?:force(?:-with-lease|-if-includes)?|forzad[oa]|forzando))(?![-\w])`;
+// «git push --force es peligroso» says something about it and orders nothing.
+const NO_REMARK = String.raw`(?!\s+(?:es|esta|son|seria|puede|is|are|was|would|can)\b)`;
 const INTENT: Record<RemoteAction, RegExp> = {
   push: new RegExp(
     [
       String.raw`\b${ORDER}\s+(?:(?:el|un|the|a)\s+)?(?:git\s+)?${PUSH_WORD}\b`,
+      String.raw`^\s*(?:git\s+)?push\s*[.!]*\s*$`,
       String.raw`\bpush(?:ea|eas|eame|ealo|eala|ealos|ealas|ear)\b`,
       String.raw`\bpush\s+(?:it|this|that|now|ya)\b`,
       String.raw`\b(?:y|e|and|then|luego)\s+(?:el\s+)?push\b`,
@@ -810,7 +833,15 @@ const INTENT: Record<RemoteAction, RegExp> = {
     ].join("|"),
     "giu",
   ),
-  "push-force": /\b(?:force[- ]push|push\s+(?:--)?force\w*|push\s+forzad[oa]|forza\w*\s+(?:el\s+)?push|fuerza\s+(?:el\s+)?push)\b|--force(?:-with-lease)?\b|(?:^|[.!;:,]\s*|\b(?:y|e|and|luego|then)\s+)(?:borra(?:la|las)?|delete)\s+(?:(?:la|las|esa|esas|the)\s+)?(?:\d+\s+)?(?:ramas?\s+remotas?|remote\s+branch(?:es)?)\b/giu,
+  "push-force": new RegExp(
+    [
+      String.raw`(?:\b${ORDER}\s+(?:(?:el|un|the|a)\s+)?(?:git\s+)?${PUSH_WORD}|\bpushe(?:a|ame|alo|ala|alos|alas|ar)|${NEXT_ORDER}(?:git\s+)?${PUSH_WORD})\s+${FORCED}${NO_REMARK}`,
+      String.raw`(?:\b${ORDER}\s+(?:(?:el|un|the|a)\s+)?|${NEXT_ORDER})force[- ]push\b${NO_REMARK}`,
+      String.raw`\b(?:forza\w*|fuerza)\s+(?:el\s+)?push\b`,
+      String.raw`${NEXT_ORDER}(?:borra(?:la|las)?|delete)\s+(?:(?:la|las|esa|esas|the)\s+)?(?:\d+\s+)?(?:ramas?\s+remotas?|remote\s+branch(?:es)?)\b`,
+    ].join("|"),
+    "giu",
+  ),
   "pr-create": new RegExp(
     [
       String.raw`\b(?:crea|abre|haz|monta|create|open|make)\w*\s+(?:${ARTICLE}\s+)?${PR}\b`,
@@ -840,6 +871,13 @@ const LIST_ITEM: Record<Exclude<RemoteAction, "push-force">, RegExp> = {
   "pr-create": new RegExp(String.raw`\b${PR}\b`, "iu"),
   "pr-merge": /\bmerge/iu,
 };
+// «mergea dev en mi rama», «haz merge de main»: a local merge publishes nothing, so it leaves the
+// text before any order is looked for. Told by what is merged (a base branch) or by where to (the
+// user's own branch); a phrase that names a PR is never one.
+const LOCAL_MERGE = new RegExp(
+  String.raw`\b(?:merg\w*|fusion\w*)(?:\s+(?:(?:de|con|from|with)\s+)?(?:(?:la|the)\s+)?(?:(?:rama|branch)\s+)?(?:(?:(?:los|the)\s+)?(?:cambios|changes|commits)\s+(?:de|from)\s+)?(?:origin\/)?(?:dev|develop|main|master)\b|(?:(?!\b(?:y|e|and|luego|then|prs?|pull)\b)[^,.;!?\n])*?\s(?:en|a|con|sobre|in|into|to|with)\s+(?:(?:mi|tu|esta|my|your|this)\s+(?:rama|branch)|la\s+rama\s+(?:actual|local)|the\s+(?:current|local)\s+branch|local)\b)`,
+  "giu",
+);
 // What Claude offers in first person, as a question or not: «¿Hago push?», «la subo y abro la PR».
 const OFFER: Record<Exclude<RemoteAction, "push-force">, RegExp> = {
   push: /\b(?:hago|hacemos|lanzo)\s+(?:(?:el|un)\s+)?push\b|\bpush(?:eo|eamos)\b|\bsubo\s+(?:(?:la|las|los|el)\s+)?(?:rama|cambios?|commits?)\b|\bsubo\s+(?:a|al)\s+(?:origin|remoto|github)\b|\b(?:shall|should|can) i push\b/giu,
@@ -854,7 +892,7 @@ const NAMES: Record<Exclude<RemoteAction, "push-force">, RegExp> = {
 };
 // An AskUserQuestion answer made only of action words («Push y PR», «Mergear») names its choice;
 // one that opens with assent is read by ANSWER_ASSENT below.
-const ANSWER_WORD = /^(?:push\w*|pus|sub\w*|abr\w*|cre\w*|prs?|pull|requests?|merg\w*|fusion\w*|haz|hacer|y|e|and|then|luego|la|las|el|los|una|un|the|a|si|yes|ok|rama|cambios?|ya|now)$/u;
+const ANSWER_WORD = /^(?:push\w*|pus|sub\w*|abr\w*|cre\w*|prs?|pull|requests?|merg\w*|fusion\w*|haz|hacer|y|e|and|then|luego|la|las|el|los|una|un|the|a|si|yes|ok|rama|cambios?|ya|ahora|now)$/u;
 const NEGATION_BEFORE = /\b(?:no|sin|nunca|ni|don'?t|do not|never|without|antes\s+de|todavia\s+no|aun\s+no|before|not\s+yet)\b(?:\s+\S+){0,3}\s*$/i;
 const CLAUSE_START = /[\s\S]*(?:[,;.!\n]|\bpero\b|\bbut\b)/i;
 const SENTENCE_START = /[\s\S]*(?:[;.!\n]|\bpero\b|\bbut\b)/i;
@@ -872,13 +910,53 @@ const ASSENT = new RegExp(String.raw`^[\s¡!]*${AFFIRMATIVE}(?:[\s,!]+${AFFIRMAT
 const DEFERS = /\b(?:pero|but)\s+(?:antes|primero|first)\b(?!\s+de\b)/i;
 // An AskUserQuestion answer that opens with assent and names the action chooses it («Sí, push
 // ahora»): no word list to keep up, unlike ANSWER_WORD. The assent is its own clause or sits right
-// before the action, because folded «si pasan los tests, push» (if) reads like «sí». What follows
+// before the action or its verb, because folded «si pasan los tests, push» (if) reads like «sí». What follows
 // it may put the action off or tie it to a condition («Sí, push después de revisar», «Sí, push si
 // pasa el CI»); a final «luego» defers on both paths («push y luego PR» does not).
-const ANSWER_ASSENT = new RegExp(String.raw`^[\s¡!]*${AFFIRMATIVE}(?:[\s,!]+${AFFIRMATIVE})*(?:\s*[,.;:!]|\s+(?=push|sub|prs?\b|pull|merg|fusion))`, "iu");
+const ANSWER_ASSENT = new RegExp(String.raw`^[\s¡!]*${AFFIRMATIVE}(?:[\s,!]+${AFFIRMATIVE})*(?:\s*[,.;:!]|\s+(?=push|sub|prs?\b|pull|merg|fusion|haz\b|abre|crea))`, "iu");
 const ANSWER_LATER = /\b(?:despues|mas\s+tarde|manana|cuando|luego\s+de|tras|en\s+cuanto|hasta|si|if|unless|until|later|tomorrow|when|after|once)\b/i;
 // Inside a parenthesis only: «(sin merge)» narrows the label, «(no ahora)» and «(pero…)» take it back.
 const ASIDE_REFUSES = /\b(?:pero|but|no|not|todavia|aun|yet)\b/i;
+
+// In a prompt only a time puts an order off: «haz push si pasa el CI» is an order whose condition the
+// agent checks. «esta mañana» and «por la mañana» are not tomorrow, and «los cambios de esta tarde»
+// says which changes.
+const DAY = String.raw`(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo)`;
+const WEEKDAY = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)`;
+const OTHER_TIME = new RegExp(
+  [
+    String.raw`(?<!\b(?:esta|la)\s)\bmanana\b`,
+    String.raw`\bmas\s+tarde\b|(?<!\bde\s)\besta\s+(?:tarde|noche)\b`,
+    String.raw`\bel\s+(?:proximo\s+)?${DAY}\b|\b(?:proxim[oa]\s+\w+|(?:semana|mes|${DAY})\s+que\s+viene)\b`,
+    String.raw`\b(?:dentro\s+de|en)\s+(?:\d+|un[oa]?s?|dos|tres|media|un\s+par\s+de)\s*(?:minutos?|min|horas?|h|dias?|semanas?|rato|ratito)\b`,
+    String.raw`\b(?:tomorrow|tonight|later)\b|\b(?:on|next)\s+(?:${WEEKDAY}|week|month)\b|\bin\s+(?:\d+|an?|two|three)\s+(?:minutes?|hours?|days?|weeks?|while)\b`,
+    String.raw`\b(?:pero|but)\s+(?:(?:no|not)\s+(?:ahora|now|yet|todavia|aun)|(?:todavia|aun)\s+no)\b`,
+    String.raw`\bluego\s*[.;!]?\s*$`,
+  ].join("|"),
+  "i",
+);
+// The rest of the same time («mañana por la mañana», «mañana a las 9»): no clause of its own.
+const TIME_TAIL = /^(?:[\s,]*(?:por\s+la\s+\w+|a\s+las?\s+\S+|a\s+(?:primera|ultima)\s+hora|today|morning|mejor|sin\s+falta|porfa|por\s+favor|please|vale|ok|no))*/i;
+
+// Drops what each sentence leaves for another time: the whole sentence («haz push y abre la PR
+// mañana»), or from the time on when it opens a clause of its own («haz push y mañana mergeas»).
+// In a reply (`assent`) a comma opens nothing: «sí, mañana por la mañana» says when.
+function undeferred(text: string, assent = false): string {
+  const opens = assent ? /\b(?:y|e|and|luego|then|que|porque|because)\s*$/i : /(?:,|\b(?:y|e|and|luego|then|que|porque|because))\s*$/i;
+  return text
+    // «haz push. Pero mañana» is one order. The dot of `config.ts` ends no sentence.
+    .replace(/[.;!]\s+(?=(?:pero|but)\b)/gi, " ")
+    .split(/(?<=[;!\n]|\.(?=\s|$))/)
+    .map((sentence) => {
+      const time = OTHER_TIME.exec(sentence);
+      if (!time) return sentence;
+      const before = sentence.slice(0, time.index);
+      if (opens.test(before) && /\w/.test(sentence.slice(time.index + time[0].length).replace(TIME_TAIL, ""))) return before.replace(opens, "");
+      // «haz push ahora y abre la PR más tarde»: what is for now stays.
+      return /^(.*\b(?:ahora|now)\b.*?)(?:,|\b(?:y|e|and|luego|then)\b)/i.exec(before)?.[1] ?? " ";
+    })
+    .join("");
+}
 
 function negated(text: string, index: number): boolean {
   const before = text.slice(Math.max(0, index - 80), index);
@@ -914,9 +992,10 @@ function orders(text: string, action: RemoteAction): boolean {
 const TAG_QUESTION = /[\s,](?:no|vale|ok|verdad)\s*\?$/;
 const TAG_ORDER = new RegExp(String.raw`\b(?:haz|hazme)\s+(?:(?:el|un)\s+)?(?:git\s+)?${PUSH_WORD}\b|\bpushe(?:ame|alo|ala|alos|alas)\b`, "giu");
 const questionOrders = (q: string) =>
-  q.includes("¿") || !TAG_QUESTION.test(q) ? " " : ` ${[...q.matchAll(TAG_ORDER)].filter((m) => !negated(q, m.index)).map((m) => m[0]).join(". ")} `;
+  q.includes("¿") || !TAG_QUESTION.test(q) ? " " : ` ${[...undeferred(q).matchAll(TAG_ORDER)].filter((m) => !negated(q, m.index)).map((m) => m[0]).join(". ")} `;
 
-const ordersIn = (prompt: string) => foldText(prompt).replace(QUOTED, " ").replace(QUESTIONS, questionOrders);
+const ordersIn = (prompt: string) => foldText(prompt).replace(QUOTED, " ").replace(QUESTIONS, questionOrders).replace(LOCAL_MERGE, " ");
+const promptOrders = (turn: Turn) => undeferred(ordersIn(turn.prompt));
 
 export interface Turn {
   prompt: string;
@@ -998,11 +1077,11 @@ function lastQuestion(text: string): string {
 }
 
 function assents(turn: Turn, action: Exclude<RemoteAction, "push-force">): boolean {
-  const prompt = foldText(turn.prompt);
+  const prompt = undeferred(foldText(turn.prompt), true);
   if (!ASSENT.test(prompt) || DEFERS.test(prompt)) return false;
   for (const m of prompt.matchAll(NAMES[action])) if (negated(prompt, m.index)) return false;
   // The offer often sits in quotes («responde "abre la PR"»), so quotes stay here.
-  const offer = foldText(lastQuestion(turn.previousAssistantText));
+  const offer = foldText(lastQuestion(turn.previousAssistantText)).replace(LOCAL_MERGE, " ");
   return orders(offer, action) || matches(offer, OFFER[action]);
 }
 
@@ -1014,20 +1093,21 @@ function answered(answer: string, action: RemoteAction): boolean {
   const text = ordersIn(answer.replace(/\([^)]*\)/g, " "));
   const assent = text.match(ANSWER_ASSENT);
   // Before the order itself: «Sí, haz push mañana» spells the order and still puts it off.
-  if (assent && (DEFERS.test(text) || ANSWER_LATER.test(text.slice(assent[0].length)))) return false;
+  const said = text.slice(assent?.[0].length ?? 0);
+  if (DEFERS.test(text) || ANSWER_LATER.test(said) || OTHER_TIME.test(said)) return false;
   if (orders(text, action)) return true;
   if (action === "push-force") return false;
   if ([...text.matchAll(NAMES[action])].some((m) => negated(text, m.index)) || /\bluego\s*$/.test(text)) return false;
   // The action heads the answer, after the assent when there is one: «Sí, en una PR aparte» and
   // «Sí, revisa la PR» mention a PR and ask for none. With no assent the label is action words only.
-  const words = text.slice(assent?.[0].length ?? 0).split(/[\s,+&/.!]+/).filter(Boolean);
+  const words = said.split(/[\s,+&/.!]+/).filter(Boolean);
   const end = words.findIndex((w) => !ANSWER_WORD.test(w));
   const head = (end === -1 ? words : words.slice(0, end)).join(" ");
   return matches(head, NAMES[action]) && (assent !== null || end === -1);
 }
 
 function asks(turn: Turn, action: RemoteAction): boolean {
-  if (orders(ordersIn(turn.prompt), action)) return true;
+  if (orders(promptOrders(turn), action)) return true;
   if ((turn.answers ?? []).some((a) => answered(a, action))) return true;
   return action !== "push-force" && assents(turn, action);
 }
@@ -1035,7 +1115,7 @@ function asks(turn: Turn, action: RemoteAction): boolean {
 // A merge covers its PR only when the ask has PR shape: «mergea la PR», or merge as an item of
 // «haz commit, push y merge». «mergea dev en mi rama» is a local merge and publishes nothing.
 function mergesItsPr(turn: Turn): boolean {
-  const text = ordersIn(turn.prompt);
+  const text = promptOrders(turn);
   return asks(turn, "pr-merge") && (matches(text, NAMES["pr-create"]) || listed(text, "pr-merge"));
 }
 

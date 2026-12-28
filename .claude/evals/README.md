@@ -48,7 +48,7 @@ Declared count matches documented real failures only; no filler added (the origi
 | Cluster | Cases | Grader | Failure origin |
 |---|---|---|---|
 | Skill triggering | skill-01..04 | `skillTriggerParse` | Native under-triggering; wiring lesson = `lessons-learned` G12 (skill wiring over auto-trigger) |
-| harness-config routing | skill-meta-harness-create-22 .. consult-25 | `skillTriggerParse` | 037 AC27: create/modify/delete/consult must route to `harness-config`, not the stubs |
+| harness-config routing | skill-meta-harness-create-22 .. consult-25, news-31, agy-32 | `skillTriggerParse` | 037 AC27: create/modify/delete/consult, catching up and agy must route to `harness-config`, not the stubs |
 | Anti-sycophancy openers | opener-05..09 | `bannedOpeners` | poneglyph.md kill-list (distilled from real feedback); hook-reliability false-claim case |
 | es-ES register | eses-10..12 | `esEsDetect` | CLAUDE.md language convention; 017 translated-English debt |
 | BLUF position | bluf-13..15 | `blufPosition` | poneglyph.md §2 Glance anti-examples; `lessons-learned` G11 (brief by default, no bureaucracy) |
@@ -62,4 +62,4 @@ Declared count matches documented real failures only; no filler added (the origi
 
 - **Near-miss negatives** for skill triggering (prompts that should NOT trigger): the grader supports `expected: "!<skill>"`, but no case ships until the first documented false-positive trigger.
 - Absolute skill-trigger rates are model/prompt-density dominated (research file: Haiku 20% / Sonnet 55% / Opus 87.5% baselines): read DELTAS across config versions, not absolutes.
-- Capability evals for individual skills → `skill-creator` harness (complementary; its trigger-isolation bias documented in W2 D3 / anthropics/skills#556).
+- This suite guards behaviours that already work. Whether a piece (skill, CLAUDE.md, rule, style, agent) is worth having is `prove.ts`: with and without it, on `pieces/<name>/`, natively graded. Its cases may be written on purpose and may use an `llm` grader; the rules above do not apply to them. Method: `harness-config` `references/prove.md`.

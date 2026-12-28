@@ -93,7 +93,15 @@ describe("a bounded listing keeps its exit code", () => {
     it(`${shell}: a long listing is cut to 200 lines and exits 0, not 141`, () => {
       const r = run("seq 1 100000");
       expect(r.exitCode).toBe(0);
-      expect(r.stdout.toString().trim().split("\n")).toHaveLength(200);
+      const lines = r.stdout.toString().trim().split("\n");
+      expect(lines).toHaveLength(201);
+      expect(lines.at(-1)).toContain("first 200 of 100000 lines");
+    });
+    it(`${shell}: a listing of 200 lines is whole and carries no notice`, () => {
+      expect(run("seq 1 200").stdout.toString()).toBe(Bun.spawnSync(["seq", "1", "200"]).stdout.toString());
+    });
+    it(`${shell}: a name that is not valid UTF-8 does not stop the listing`, () => {
+      expect(run("printf 'a\\377b\\nlast\\n'").stdout.toString()).toContain("last");
     });
   }
 });
@@ -109,7 +117,8 @@ describe("bash-output-shaper: hook output shapes", () => {
   it("emits updatedInput with every other tool_input field preserved", () => {
     const out = JSON.parse(buildOutput({ action: "rewrite", command: "git log --oneline -n 30" }, { command: "git log", description: "d", timeout: 5 })!);
     expect(out.hookSpecificOutput.hookEventName).toBe("PreToolUse");
-    expect(out.hookSpecificOutput.permissionDecision).toBe("allow");
+    // An "allow" here would approve the whole line without asking, `find … -delete` included.
+    expect(out.hookSpecificOutput).not.toHaveProperty("permissionDecision");
     expect(out.hookSpecificOutput.updatedInput).toEqual({ command: "git log --oneline -n 30", description: "d", timeout: 5 });
   });
   it("under Code Mode never rewrites, and still denies", () => {

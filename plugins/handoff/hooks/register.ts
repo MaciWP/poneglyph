@@ -485,6 +485,10 @@ async function readGitMeta($: EngineInterface, root: string) {
 
 type Generated = { text: string; via: "fork" | "opus-fallback"; effort?: string };
 
+/** Thinking counts toward the cap and the engine reports no stop reason, so a fallback reply that
+ *  spent it all may be cut before the user's rules: it is no document. */
+const FALLBACK_MAX_TOKENS = 2500;
+
 /** The fork has a deadline: a hung request or a sleeping machine must never hold the session for hours. */
 async function generateSemanticSections(
   $: EngineInterface,
@@ -511,13 +515,15 @@ async function generateSemanticSections(
     const completed = await $.model.complete({
       model: "opus",
       effort: "low",
-      maxTokens: 2500,
+      maxTokens: FALLBACK_MAX_TOKENS,
       timeoutMs: 30_000,
       system:
         "You write concise, factual session handoff documents in Markdown. Never include secrets, tokens, API keys, passwords, cookies, private keys, or .env values.",
       prompt: tail ? `${prompt}\n\nRecent transcript:\n${tail}` : prompt,
     });
-    if (completed.isAnswered && completed.text.trim()) return { generated: { text: completed.text, via: "opus-fallback" }, forkTimedOut };
+    if (completed.isAnswered && completed.text.trim() && completed.usage.output_tokens < FALLBACK_MAX_TOKENS) {
+      return { generated: { text: completed.text, via: "opus-fallback" }, forkTimedOut };
+    }
   } catch {
     // Both paths failed.
   }

@@ -410,6 +410,7 @@ export const ARMS: Record<string, { model: string; effort: string; prompt?: "fal
   "s-none": { model: "sonnet", effort: "low", prompt: "fallback" }, // the study arm: the agent's body plus the rubric
   "s-v2": { model: "sonnet", effort: "low" }, // the mod's own prompt
   "s-mem": { model: "sonnet", effort: "low", memory: true }, // s-v2 with `<past>` as live had it then
+  "s-5-5": { model: "claude-sonnet-5-5", effort: "low" }, "s-5-6": { model: "claude-sonnet-5-6", effort: "low" }, // s-v2 with the version pinned
   hook: "hook",
 };
 // Live rebuilds the memory every 6 h, so a case sees entries from before its prompt minus that.

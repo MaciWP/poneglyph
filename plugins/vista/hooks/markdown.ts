@@ -2,6 +2,8 @@
 // callouts and task lists) and the text between them, which Claude Code keeps drawing. Code
 // fences are never looked into, and anything incomplete or ambiguous stays text.
 
+import { FENCE, shownText } from "./links.ts";
+
 export type CalloutKind = "note" | "tip" | "important" | "warning" | "caution";
 export type Task = { done: boolean; text: string };
 export type Block =
@@ -10,7 +12,6 @@ export type Block =
   | { kind: "callout"; type: CalloutKind; text: string }
   | { kind: "tasks"; items: Task[] };
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const DELIMITER = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 const LIST_OR_CODE = /^(?: {4,}|\t|\s*(?:[-*+]|\d+[.)])\s)/;
 const CALLOUT = /^ {0,3}>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
@@ -105,7 +106,7 @@ export function parse(md: string): Block[] {
       for (; j < lines.length; j++) {
         const m = TASK.exec(lines[j] ?? "");
         if (!m) break;
-        items.push({ done: m[1] !== " ", text: plain(m[2] ?? "") });
+        items.push({ done: m[1] !== " ", text: plain(shownText(m[2] ?? "")) });
       }
       // A nested line under the list makes it more than a flat checklist: leave it as text.
       if (!/^\s+\S/.test(lines[j] ?? "")) {
@@ -128,3 +129,25 @@ export function parse(md: string): Block[] {
 
 // Whether vista has anything to draw in this reply; false leaves it to Claude Code untouched.
 export const hasBlocks = (blocks: Block[]) => blocks.some((b) => b.kind !== "text");
+
+// The keys of the Clients a mod after this one drew in `node`. A key drawn twice drops the whole
+// drawing, and a mod that numbers from zero in every next() (quick-peek's `path:0:0`) repeats them
+// when a reply goes through it in pieces.
+function clientKeys(node: unknown): string[] {
+  if (Array.isArray(node)) return node.flatMap(clientKeys);
+  if (node === null || typeof node !== "object") return [];
+  const el = node as { type?: unknown; props?: { key?: unknown }; children?: unknown };
+  return [...(el.type === "Client" ? [String(el.props?.key)] : []), ...clientKeys(el.children)];
+}
+
+/** Which of a reply's drawn pieces repeat a Client key that a later piece has. */
+export function clashing(drawn: unknown[]): number[] {
+  const taken = new Set<string>();
+  const out: number[] = [];
+  for (let i = drawn.length - 1; i >= 0; i--) {
+    const keys = clientKeys(drawn[i]);
+    if (keys.some((k) => taken.has(k))) out.push(i);
+    else for (const k of keys) taken.add(k);
+  }
+  return out;
+}

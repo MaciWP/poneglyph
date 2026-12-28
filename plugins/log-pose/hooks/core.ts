@@ -5,7 +5,6 @@
 
 export const LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof LEVELS)[number];
-export type Gauge = 0 | 1;
 
 export type Labels = {
   difficulty: "easy" | "normal" | "hard";
@@ -17,7 +16,7 @@ export type Fix = { heard: string; meant: string };
 export type Pick = { name: string; why: string };
 export type Reply = { fixes: Fix[]; skills: Pick[]; labels: Labels | null };
 // `task`: the task's level before Opus's override and the user's floor; a `same` prompt steps down from it.
-export type Decision = { effort: Effort; task: Effort; gauge: Gauge; labels: Labels | null; override: Effort | null };
+export type Decision = { effort: Effort; task: Effort; labels: Labels | null; override: Effort | null };
 
 export const MIN_WORDS = 6;
 export const MAX_PROMPT_CHARS = 3000;
@@ -92,16 +91,12 @@ export const RUBRIC = `Also add three keys to the same JSON object:
 "uncertainty": "clear" (the goal and the way are obvious), "some-doubt" (one open point, such as an unknown cause or an ambiguous detail) or "unclear" (the goal or the cause is unknown, or a wrong step is costly or hard to undo).
 "continuity": "same" (it continues the task of the <previous> request) or "new" (a different task, or there is no previous request).`;
 
-// Difficulty sets the effort, uncertainty the advisor gauge (plan 044 §Two axes). No cell gives
-// xhigh: Sonnet paired "hard" with "unclear" 11 times in 14 (10-22/23), so that cell put 19 % of
+// Difficulty and uncertainty set the effort (plan 044 §Two axes). No cell gives xhigh: Sonnet paired "hard" with "unclear" 11 times in 14 (10-22/23), so that cell put 19 % of
 // prompts at xhigh; `decide` raises it only when the hard part outlived a turn at high or above.
-// The gauge tops out at 1: from 10-13 to 11-14 the main model skipped a gauge-2 ask in 73 % of turns
-// (336 of 461) and fell short of a gauge-3 one in 93 % (198 of 214); the weekly judge rated the
-// asks excessive in 77 % of the turns it saw (597 of 777).
-export const MATRIX: Record<Labels["difficulty"], Record<Labels["uncertainty"], { effort: Effort; gauge: Gauge }>> = {
-  easy: { clear: { effort: "low", gauge: 0 }, "some-doubt": { effort: "medium", gauge: 1 }, unclear: { effort: "medium", gauge: 1 } },
-  normal: { clear: { effort: "medium", gauge: 1 }, "some-doubt": { effort: "medium", gauge: 1 }, unclear: { effort: "high", gauge: 1 } },
-  hard: { clear: { effort: "high", gauge: 1 }, "some-doubt": { effort: "high", gauge: 1 }, unclear: { effort: "high", gauge: 1 } },
+export const MATRIX: Record<Labels["difficulty"], Record<Labels["uncertainty"], Effort>> = {
+  easy: { clear: "low", "some-doubt": "medium", unclear: "medium" },
+  normal: { clear: "medium", "some-doubt": "medium", unclear: "high" },
+  hard: { clear: "high", "some-doubt": "high", unclear: "high" },
 };
 
 const rank = (e: Effort) => LEVELS.indexOf(e);
@@ -121,11 +116,11 @@ export function decide(labels: Labels, override: Effort | null, floor: Effort | 
   const cell = MATRIX[labels.difficulty][labels.uncertainty];
   const same = labels.continuity === "same";
   const level: Effort = same && labels.difficulty === "hard" && labels.uncertainty === "unclear" && (last === "high" || last === "xhigh" || last === "max") ? "xhigh"
-    : same && labels.difficulty === "easy" && labels.uncertainty === "some-doubt" ? "low" : cell.effort;
+    : same && labels.difficulty === "easy" && labels.uncertainty === "some-doubt" ? "low" : cell;
   const task = rank(level) > rank(CAP) ? CAP : level;
   const kept = labels.continuity === "new" ? null : override;
   const chosen = kept ?? task;
-  return { effort: floor ? maxOf(chosen, floor) : chosen, task, gauge: cell.gauge, labels, override: kept };
+  return { effort: floor ? maxOf(chosen, floor) : chosen, task, labels, override: kept };
 }
 
 // The user's floor over a decision, so the note names the level the steps run at.
@@ -425,10 +420,6 @@ export function parseReply(text: string, prompt: string, known: Set<string>, ter
 
 // --- The note ---
 
-const GAUGE: Record<Gauge, string> = {
-  0: "Better not to call the advisor on this task.",
-  1: "Call the advisor only if you get stuck or are about to take a risky, hard-to-undo step.",
-};
 const DOUBT: Record<Labels["uncertainty"], string> = { clear: "clear", "some-doubt": "some doubt", unclear: "unclear" };
 const escapeAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -437,7 +428,7 @@ export function effortNote(d: Decision, reason?: string, floor: Effort | null = 
   const why = d.override ? `your override${reason ? `: ${reason}` : ""}` : d.labels ? `${d.labels.difficulty}, ${DOUBT[d.labels.uncertainty]}` : "kept from the previous prompt";
   const level = floor && rank(floor) > rank(d.effort) ? `${floor} for this prompt (the session's own level, a floor over Log Pose's ${d.effort}: ${why})` : `${d.effort} for this prompt (${why})`;
   const after = d.override ? " Send auto when the task changes." : "";
-  return `Effort: ${level}. Advisor gauge ${d.gauge}: ${GAUGE[d.gauge]} Wrong level? Call mcp__log-pose__set; it applies from the next step.${after}`;
+  return `Effort: ${level}. Wrong level? Call mcp__log-pose__set; it applies from the next step.${after}`;
 }
 
 const candidateTail = (why: string, purpose = "") => {

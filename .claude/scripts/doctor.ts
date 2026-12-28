@@ -134,6 +134,26 @@ export function summarizeEffortModels(models: string[], managed: readonly string
   return { status: "🟡", detail: `${list} not in Log Pose's MAIN_MODELS: its effort is not managed; add it there and to CLAUDE_DESIRED and settings.global.json` };
 }
 
+// Hosts installed past the version whose changes were last reviewed: the marks of
+// harness-config `references/lookup.md`. `installed` maps a source to its `--version` output.
+export function summarizeUpstream(lookup: string, installed: Record<string, string>): Pick<Check, "status" | "detail" | "keys"> {
+  const version = (text: string) => /\d+\.\d+\.\d+/.exec(text)?.[0];
+  const newer = (a: string, b: string) => {
+    const [x, y] = [a, b].map((v) => v.split(".").map(Number));
+    const i = x!.findIndex((n, k) => n !== y![k]);
+    return i >= 0 && x![i]! > y![i]!;
+  };
+  const marks = new Map([...lookup.matchAll(/^\| `([a-z-]+)` \|[^|]*\|([^|]*)\|/gm)].map((m) => [m[1]!, version(m[2]!)]));
+  const pairs = Object.entries(installed).map(([source, out]) => ({ source, mark: marks.get(source), now: version(out) }));
+  const behind = pairs.filter((p) => p.mark && p.now && newer(p.now, p.mark));
+  const unread = pairs.filter((p) => !p.mark || !p.now).map((p) => p.source);
+  const detail = [
+    behind.length ? `${behind.map((p) => `${p.source} ${p.mark} → ${p.now}`).join(", ")}: changes not reviewed, ask harness-config "ponme al día"` : "",
+    unread.length ? `not compared: ${unread.join(", ")}` : "",
+  ].filter(Boolean).join("; ");
+  return { status: detail ? "🟡" : "🟢", detail: detail || "every installed host was reviewed up to its version", keys: behind.map((p) => p.source) };
+}
+
 // Not a check row with a hardcoded 🟡: a status that can never change is
 // not a check, it just teaches the eye to skip the one colour the other rows warn with. The
 // caveat is true and stays printed, as a note under the table, carrying no semaphore.
@@ -413,6 +433,11 @@ async function main(): Promise<void> {
       const out = await run(["bun", `.claude/scripts/sync-${host}.ts`, "--status"]);
       checks.push({ name, status: statusFromSyncOutput(out.out, out.code), detail: "Doctrine, skills and native hook configuration; no model call." });
     }
+    const sources = { "claude-code": "claude", codex: "codex", grok: "grok", antigravity: "agy", freehand: "freehand" } as const;
+    const present = Object.entries(sources).filter(([, host]) => hosts.get(host)!.installed);
+    const versions = await Promise.all(present.map(async ([source, host]) => [source, (await run([host, "--version"])).out] as const));
+    const lookup = readFileSync(join(REPO, ".claude/skills/harness-config/references/lookup.md"), "utf8");
+    checks.push({ name: "Upstream changes reviewed", ...summarizeUpstream(lookup, Object.fromEntries(versions)) });
   }
 
   if (hosts.get("claude")!.cli) {

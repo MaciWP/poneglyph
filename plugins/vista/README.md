@@ -19,7 +19,7 @@ Vista also redraws three markdown blocks in the model's replies, with the same c
 | `> [!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]` | a framed note in its tone, its body still markdown |
 | flat task list (`- [x]`, `- [ ]`) | a checklist under a progress bar and its count (`1 de 2 hechas`); done items struck through |
 
-A reply with none of them is left untouched. Code fences are never looked into, and an
+A reply with none of them, and no path or URL to link (below), is left untouched. Code fences are never looked into, and an
 incomplete or nested block stays text. The text around a block goes back to Claude Code piece
 by piece (`next()`), so the reply keeps its bullet and a mod after vista, such as
 robin boxing the ROBIN line, still acts on it. A reply is redrawn only once its turn ends, so a
@@ -30,7 +30,27 @@ its markdown and is drawn with the engine's `Markdown`, so the link opens on a c
 keeps only its green `✓` in front: `Markdown` takes no colour or weight. A column name that
 truncates stays on one row in a clipping box. The grid-or-list choice measures the raw markdown,
 never shorter than what `Markdown` draws, even where the terminal shows each link's text then its
-URL; the list's accent bar counts only the link's text, as a terminal with hyperlinks draws it.
+URL (a `file:` link counts as its text alone); the list's accent bar counts only the link's text, as a terminal with hyperlinks draws it.
+
+### Paths and URLs
+
+A code span that names a file, a folder or a URL (`` `hooks/core.ts:46` ``, `` `judge.ts` ``,
+`` `http://localhost:4317` ``) is rewritten as a link before anything is drawn, so it shows in the
+link colour, underlined where the terminal underlines links, instead of the colour of any code. It
+covers the text, tables, callouts and robin's box; a checklist stays plain.
+
+- A path counts when it exists, from the session's folder or the project's, or when it is the end
+  of exactly one file git lists (tracked or not ignored). Anything else (`origin/main`, `/clear`,
+  a `spec.md` the project has twice) stays code.
+- The link is `file://<absolute>#L<line>`. In the fullscreen interface a click opens Claude Code's
+  own file pane at that line; the terminal decides what other clicks do.
+- Fences, indented code and links the reply already has are never touched.
+- Only in a terminal that takes OSC 8 links (`FORCE_HYPERLINK`, which Agentic OS sets, or iTerm,
+  WezTerm, Ghostty, kitty, VS Code and Zed): elsewhere Claude Code would write the address after
+  every path. The desktop keeps the reply as written.
+- A mod that draws paths itself, such as quick-peek, finds them already linked. Where two pieces of
+  a reply would still carry the same Client key, all but the last are drawn as plain markdown.
+- Paths are looked up once, apart from the drawing (one `stat` each and one `git ls-files` a reply).
 
 `show` is only for what markdown cannot do: tabs, thumbnails and Copiar. Running, failed, interrupted or malformed calls keep Claude Code's own row, and the
 result row under a shown component is one dim line.

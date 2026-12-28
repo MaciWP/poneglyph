@@ -12,7 +12,7 @@
 | `pr-review` lenses | Maintainability (SOLID/DRY/complexity) + Performance (N+1/leaks/async) catalogs | false |
 | `prompt-design` | Prompt quality (refinar / generar / review delegation / audit) | false |
 | `changes-explain` | Educational walkthrough de cambios para entender / aprender | false |
-| `harness-config` | Configuración nativa de los tres arneses (consultar, crear, modificar, desactivar, borrar) | false |
+| `harness-config` | Configuración de los seis arneses, de `CLAUDE.md` a los mods: diseñar, revisar, arreglar, quitar y ponerse al día | false |
 | `security-review` (native built-in: NOT our skill; ours is `security-audit`) | Security review del branch pendiente | (native) |
 | `simplify` (plugin) | Review code for reuse/quality/efficiency + fix | (plugin) |
 
@@ -54,7 +54,7 @@ The plan phase is NOT invoked by scope; it waits on the human hard gate 1->2.
 | `drillme-clarify` | Before closing Phase 2 (hard gate 2->3): applies 6 phase questions + canonical 4 Socratic categories | Lead invokes `/drillme-clarify "Phase 2 plan closing for <NNN-slug>"` manually before approving |
 | `compare-and-decide` (heavy tier) | Full mode + 2+ technically reasonable alternatives surfaced: stress-test before committing | Lead invokes `/compare-and-decide "<the choice>"` manually (its classifier lands on the heavy tier); downgrade plan confidence one tier if skipped |
 | `prompt-design` | When reviewing the Execution prompts the plan hands to the build phase (Arch H compliance) | Lead applies 5-criteria rubric inline to the delegation prompts |
-| `harness-config` | When any HU plans to create or touch native harness config (skill/command/hook/rule/MCP/plugin/agent/settings/permissions) | Lead reads `harness-config` and the matching type pack (when present) before the HU is finalized |
+| `harness-config` | When any HU plans to create or touch native harness config (skill/command/hook/rule/MCP/plugin/agent/settings/permissions) | Lead reads `harness-config` and the official page it points to before the HU is finalized |
 | test-plan phase (downstream) | Step 13: run `references/03-test-plan.md` after producing tasks/ to generate tests.md/validations.md | Lead runs the phase manually; the human hard gate 2->3 requires tasks/ AND an oracle (tests.md or validations.md) |
 
 The Step 13 handover is critical: the Lead verifies that tests.md/validations.md exists; re-run the phase if missing.
@@ -75,7 +75,7 @@ Phase 2.5 is the most focused phase: only 2 auxiliaries truly apply. Other auxil
 | `drillme-clarify` | Intra-HU before declaring done (Step 7, 4 `[approach]` questions) | Lead invokes `/drillme-clarify "Phase 3 HU US{N}"` manually before closing the HU |
 | `troubleshooting` | When tests fail in Step 8 verification (reproduce, 5 Whys; retry budgets in agent-routing ref 07) | Lead reads error output manually + applies the retry policy (agent-routing ref 07) |
 | `pr-review` lenses | ⚠️ Optional: during impl if quality concern emerges (SOLID violation suspected, performance bottleneck) | The review phase runs the catalog anyway; intra-impl invocation is opportunistic |
-| `harness-config` | When HU's `files` field includes new `.claude/skills/`, `.claude/hooks/`, `.claude/rules/`, `.claude/plugins/`, `.mcp.json`, or touches `CLAUDE.md` / settings / output styles / permissions / env | Lead reads `harness-config/SKILL.md` (and the matching type pack when present) before designing the change (Commandment IX, meta-system maintainability) |
+| `harness-config` | When HU's `files` field includes new `.claude/skills/`, `.claude/hooks/`, `.claude/rules/`, `.claude/plugins/`, `.mcp.json`, or touches `CLAUDE.md` / settings / output styles / permissions / env | Lead reads `harness-config/SKILL.md` (and the official page it points to) before designing the change (Commandment IX, meta-system maintainability) |
 
 For Phase 3, `drillme-clarify` runs on every HU and `troubleshooting` runs when a verification check fails; the fallback column documents the Lead's manual recovery if auto-fire misses. The `pr-review` lenses are opportunistic (⚠️); `harness-config` is conditional on HU content.
 
@@ -102,6 +102,6 @@ Critical auxiliaries in phase 4 are the `pr-review` lenses (catalog) and `securi
 | verify existence | Before proposing any promotion, verify the target path does not collide with an existing file/skill/rule | Lead Globs/Reads the target path before listing the promotion |
 | `drillme-clarify` | Step 6: the Phase 5 bank over `[approach]`/`[context]`/`[failure]` | Lead invokes `/drillme-clarify "Phase 5 retro of <NNN-slug>"` manually before closing the feature |
 | `changes-explain` | ⚠️ Conditional: a candidate promotion is an educational walkthrough | Lead invokes `Skill(changes-explain)` if the candidate is a learning artefact |
-| `harness-config` | ⚠️ Conditional: a candidate is native harness config (skill/rule/hook/agent/command/MCP/plugin/settings/permissions) | Lead Reads `harness-config/SKILL.md` (and the matching type pack) before sketching the candidate |
+| `harness-config` | ⚠️ Conditional: a candidate is native harness config (skill/rule/hook/agent/command/MCP/plugin/settings/permissions) | Lead Reads `harness-config/SKILL.md` (and the official page it points to) before sketching the candidate |
 
 Phase 5 is synthesis: `drillme-clarify` is the canonical auxiliary; the other two are conditional on what the candidates are.

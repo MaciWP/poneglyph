@@ -48,6 +48,17 @@ describe("native hook contracts", () => {
     expect(await handleNativeHook("codex", "UserPromptSubmit", { prompt: "$flow-lifecycle una nueva funcionalidad" })).toBeNull();
   });
 
+  it("a folder without Git ends its turn clean; a repo Git cannot read is still an error", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "native-nogit-"));
+    expect(await handleNativeHook("codex", "Stop", { cwd: dir })).toBeNull();
+    writeFileSync(join(dir, ".git"), "gitdir: /nonexistent/broken\n");
+    await expect(handleNativeHook("codex", "Stop", { cwd: dir })).rejects.toThrow("Cannot inspect");
+    // Git says "not a git repository" of a repo that lost its HEAD, too.
+    const headless = mkdtempSync(join(tmpdir(), "native-nohead-"));
+    mkdirSync(join(headless, ".git"));
+    await expect(handleNativeHook("codex", "Stop", { cwd: headless })).rejects.toThrow("Cannot inspect");
+  });
+
   it("scans the payload project, including an unborn repo and spaced filenames", async () => {
     const dir = mkdtempSync(join(tmpdir(), "native-scan-"));
     expect(Bun.spawnSync(["git", "init", "--quiet", dir]).exitCode).toBe(0);

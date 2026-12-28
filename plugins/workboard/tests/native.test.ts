@@ -419,6 +419,20 @@ test("a resume moves the board to the resumed session's saved plan", async ($, o
   expect((await $.tool.call({ tool: TOOL, update: { tasks: [{ id: "a", state: "completed" }] } })).isError).toBeUndefined();
 });
 
+test("a plan published right after a /clear is saved in the new session, not over the old one", async ($, on) => {
+  const store = new Map<string, unknown>();
+  const s = publish(initialState("s1", start.cwd), { tasks: [{ id: "a", title: "Old plan", state: "running" }] });
+  const w = world(on, s, data, {}, store);
+  await $.session.start(start);
+  await w.clock.settle();
+  w.resume("s2");
+  // No tick in between: the call itself follows the id.
+  await $.tool.call({ tool: TOOL, update: { tasks: [{ id: "b", title: "New plan", state: "running" }] } });
+  await w.clock.settle();
+  expect(saved(store).tasks.map((t) => t.id)).toEqual(["a"]);
+  expect((store.get("session:s2") as State).tasks.map((t) => t.id)).toEqual(["b"]);
+});
+
 test("an idle session snapshots every 5 minutes; a turn in progress every 15 s", async ($, on) => {
   const w = world(on);
   await $.session.start(start);

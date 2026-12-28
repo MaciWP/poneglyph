@@ -9,6 +9,8 @@ root `CLAUDE.md`; Claude reads this file through `.claude/CLAUDE.md`.
   copies change only through a sync; never edit them by hand. The project `.claude/settings.json` is hand-edited.
 - Global Claude config goes in `.claude/settings.global.json`; the project `.claude/settings.json` stays hook-free.
 - After behavioral config changes, run `bun run doctor`.
+- After touching a plugin, run `bun test ./plugins/<name>/tests/*.spec.ts` and `claude plugin test plugins/<name>`:
+  `bun run test`, `doctor` and the pre-commit hook cover only `.claude/`.
 - Sync status: `bun .claude/commands/sync-poneglyph.ts --status`.
 - Registration is not execution evidence: Codex hooks need native trust, and Grok ignores passive hook
   stdout.

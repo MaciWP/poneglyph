@@ -1,6 +1,6 @@
 {
   "name": "vista",
-  "version": "0.3.7",
-  "description": "Interactive answers in the transcript: a comparison with clickable topics, a ranking with thumbnails and a draft with Copiar.",
+  "version": "0.4.0",
+  "description": "Interactive answers in the transcript: a comparison with clickable topics, a ranking with thumbnails and a draft with Copiar; paths and URLs in replies as links.",
   "author": { "name": "Oriol Macias" }
 }

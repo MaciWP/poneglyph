@@ -599,7 +599,7 @@ describe("stream parsers, provenance wrapper, web telemetry, batch pool & mutati
     const bin = mkdtempSync(join(tmpdir(), "fake-claude-"));
     const cwd = mkdtempSync(join(tmpdir(), "delegate-cwd-"));
     const script = join(import.meta.dir, "..", "delegate.ts");
-    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLAUDECODE: "1" };
+    const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLAUDECODE: "1", CLAUDE_CONFIG_DIR: bin };
     const fake = (stream: string) => {
       writeFileSync(join(bin, "claude"), `#!/bin/sh\ncat <<'EOF'\n${stream}\nEOF\nexit 0\n`);
       chmodSync(join(bin, "claude"), 0o755);
@@ -670,7 +670,7 @@ describe("stream parsers, provenance wrapper, web telemetry, batch pool & mutati
       writeFileSync(join(bin, "agy"), `#!/bin/sh\ncat <<'EOF'\n${stream}\nEOF\nexit 0\n`);
       chmodSync(join(bin, "agy"), 0o755);
       return Bun.spawnSync(["bun", join(import.meta.dir, "..", "delegate.ts"), "--role", "doc-reader", "--harness", "agy", "--provider-approved", "--task", "Summarise README", "--cwd", cwd], {
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, CLAUDE_CONFIG_DIR: bin },
       });
     };
     const cut = run(JSON.stringify({ event: "step_update", step_update: { usage: { input_tokens: 9 } } }));

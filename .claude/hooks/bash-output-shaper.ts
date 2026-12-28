@@ -109,14 +109,15 @@ function quoteGrepGlobs(segment: string): string {
 }
 
 // The first 200 lines, keeping the listing's exit code: a plain `| head` reported 0 for a
-// `find` on a missing dir. `cat` drains the rest, so the listing never takes the SIGPIPE that
-// pipefail alone would report as 141.
+// `find` on a missing dir. `awk` reads to the end, so the listing never takes the SIGPIPE that
+// pipefail alone would report as 141, and says when it cut: a silent cut read as the whole list.
+// `LC_ALL=C`: macOS awk aborts on a file name that is not valid UTF-8.
 export function headed(segment: string): string {
-  return `( set -o pipefail; ${segment} | { head -n 200; cat >/dev/null; } )`;
+  return `( set -o pipefail; ${segment} | LC_ALL=C awk 'NR<=200{print} END{if(NR>200)print "[cut: first 200 of " NR " lines; append # raw to the command for all]"}' )`;
 }
 
 function denial(cmd: string, file: string, size: number): string {
-  return `\`${cmd}\` would dump ${file} (${Math.round(size / 1024)} KB) whole into the context; tool output is already 56 % of it and the same 28 KB file was catted four times in one session. Use Read with offset/limit, or Grep the section you need. Append \`# raw\` to bypass.`;
+  return `\`${cmd}\` would print ${file} (${Math.round(size / 1024)} KB) whole. When you need a part of it, use Read with offset/limit, or Grep. When you need all of it, repeat the command with \`# raw\` at the end.`;
 }
 
 // Pure. One Bash command line (plus the session cwd) in, a verdict out.
@@ -187,7 +188,9 @@ export function buildOutput(shape: Shape, toolInput: Record<string, unknown>, co
   if (shape.action === "deny") {
     return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: shape.reason } });
   }
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", updatedInput: { ...toolInput, command: shape.command } } });
+  // No permissionDecision: "allow" would skip the permission prompt for the whole line, and a rewrite
+  // is no approval (`find … -delete`). The host then applies its own rules to the new command.
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput: { ...toolInput, command: shape.command } } });
 }
 
 if (import.meta.main) {

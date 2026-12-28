@@ -176,13 +176,41 @@ export function loadComplianceTurns(files: string[], since = 0): ComplianceTurn[
   }).filter((t) => t.at === undefined || t.at >= since);
 }
 
+/** Whether an `AskUserQuestion` answer picks none of the labels offered. Several come joined by ", ". */
+export const isFreeAnswer = (answer: string, labels: string[]): boolean => !labels.some((l) => `, ${answer}, `.includes(`, ${l}, `));
+
+// Pure. Questions answered in one transcript's lines, and how many in the user's own words: a high
+// share says the questions or their options are unclear. Not a rule: it judges the question by its answer.
+export function countAnswers(lines: Iterable<string>, since = 0): { free: number; n: number } {
+  let free = 0, n = 0;
+  for (const line of lines) {
+    if (!line.includes('"answers"')) continue;
+    let r: any;
+    try { r = JSON.parse(line); } catch { continue; }
+    if (r?.isSidechain || Date.parse(r?.timestamp) < since) continue;
+    const { questions, answers } = r?.toolUseResult ?? {};
+    if (!Array.isArray(questions) || !answers) continue;
+    for (const q of questions) {
+      const answer = answers[q.question];
+      if (typeof answer !== "string" || !answer.trim()) continue;
+      n++;
+      if (isFreeAnswer(answer, (q.options ?? []).map((o: any) => String(o.label)))) free++;
+    }
+  }
+  return { free, n };
+}
+
 if (import.meta.main) {
   const argv = process.argv.slice(2);
   const i = argv.indexOf("--days");
   const days = i >= 0 ? Number(argv[i + 1]) || 14 : 14;
-  const turns = loadComplianceTurns(collectTranscripts(join(claudeConfigDir(), "projects"), days), windowStart(days));
+  const files = collectTranscripts(join(claudeConfigDir(), "projects"), days);
+  const turns = loadComplianceTurns(files, windowStart(days));
   const results = summarizeCompliance(turns);
   console.log(renderCompliance(results, turns.length, days));
   const row = complianceRow(results, turns.length);
   console.log(`\n${row.status} ${row.detail}`);
+  const asked = files.map((f) => { try { return countAnswers(readFileSync(f, "utf8").split("\n"), windowStart(days)); } catch { return { free: 0, n: 0 }; } });
+  const free = asked.reduce((s, a) => s + a.free, 0), n = asked.reduce((s, a) => s + a.n, 0);
+  if (n) console.log(`Questions answered in the user's own words: ${free}/${n} (${Math.round((100 * free) / n)} %)`);
 }

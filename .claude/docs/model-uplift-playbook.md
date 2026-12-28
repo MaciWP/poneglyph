@@ -83,6 +83,17 @@ Watchpoints where smaller models historically relapse in this setup; each maps t
 | Pricing note | $8/$40 per Mtok, $0.20/Mtok cache reads (2.1.321) | $4/$20 per Mtok | $2/$10 per Mtok, cache reads $0.10/Mtok (2.1.296) |
 | Subagent default | `CLAUDE_CODE_SUBAGENT_MODEL` (cheap tier) applies to a spawn without an explicit model or agent-file model; built-in Explore and Plan ignore it and, like forks, keep the parent model (2.1.232/2.1.251; sub-agents docs); effort: a subagent on another model ignores the session level and runs at that model's own (Haiku 5.5 defaults to `medium`), one on the session's model takes the session level (2.1.317; model-config docs) | same | same |
 
+**What each current guide changes for this setup** (guides read 2026-12-28; the levers table above predates Opus 5.6 and Sonnet 5.6). Consequences only; the text to copy is in each guide, found through `harness-config/references/models.md`:
+
+| Model | Watch for | Do |
+|---|---|---|
+| Opus 5.6 | API default `medium`, and a level does not think as much as on 5.5; can start working before saying the plan; can stop over minor side effects or another agent's warning; can run slow commands for long; writes tersely | Test levels again; ask for a one-line plan first; name what needs approval and what does not; remove style rules that drop grammar for brevity |
+| Sonnet 5.6 | API default `medium` (5.5 was `high`); follows formatting rules to the letter; can ask more, and can make changes nobody asked for | Check old formatting rules still give the wanted format; ask for the smallest change that does the job |
+| Fable 5.2 | Stops early more often at `low` and `medium`; reads "never" as absolute; cautions pile up from memory and notes; hard sentence limits make its prose choppy | Delete cautions whose reason is gone; rewrite absolute rules with scope and reason; drop standing orders to delegate if it delegates too much |
+| GPT-6.3 Astra | Broad instructions on format, code style and frontend may no longer be needed | Remove them one at a time and compare on the same tasks; say how to verify unattended work |
+| GPT-6.2 in Codex | Wants to know what the reviewer will look for | Keep `AGENTS.md` to what it cannot infer; leave routine decisions to it; say when subagents are allowed |
+| Gemini 4 Carbon | Explores and verifies at length | Agree on the intent before a long run; give it a check it can run itself |
+
 **Task → model routing** (the criterion lives here, not in settings):
 
 - Deep review / architecture / security / escalation → **Fable 5.2 or Opus 5.5 + `/effort xhigh`** (no skill pins `effort:` in its frontmatter, because the override lasts for the rest of the turn; Log Pose raises the level per prompt and the model corrects a wrong pick with `mcp__log-pose__set`; without Log Pose the user raises it; `compare-and-decide`'s heavy tier escalates effort per invocation).
@@ -97,4 +108,4 @@ Watchpoints where smaller models historically relapse in this setup; each maps t
 
 - The always-loaded routing core is CLAUDE.md §Agents and skills. This playbook stays on-demand. Verify CLAUDE.md loads: `grep CLAUDE.md` on `instructions-loaded.log` (in the project or `~/.claude` `learned/` folder) in any session (verify the load layer from the log; never assume it loaded).
 - Behavioral validation happens in the first real sessions on a smaller model: judge against §2: is it refuting itself, running before claiming, keeping status bookkeeping? Refine via `flow` (retro phase).
-- Lifecycle: when the model era changes again (`/whats-new` surfaces it), update §4 first (it decays fastest), re-verify §2 still reads as deltas, and prune what the new model does natively.
+- Lifecycle: when the model era changes again (the catch-up mode of `harness-config` surfaces it), update §4 first (it decays fastest), re-verify §2 still reads as deltas, and prune what the new model does natively.

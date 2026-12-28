@@ -26,7 +26,7 @@ When two commandments conflict, **quality wins**.
 ## Hard rules
 
 - **Sensitive files.** Before editing `.env`, `*.lock`, `package.json`, `.claude/settings*.json`, `secrets/` or `credentials/`, state it inline: `sensitive: <reason>`.
-- **Destructive operations.** Never run `rm -rf`, a force push, a migration or a schema change yourself: they can wipe data. Ask the user and give the reason.
+- **Destructive operations.** Never run `rm -rf`, a force push, a migration or a schema change yourself: they can wipe data. Ask the user and give the reason. Paths the user names for deletion this turn are approved: look inside, delete only those, and ask only if they hold data or secrets the user did not mention.
 - **Git.** Commit, push, change branches, and open or merge PRs only when the user asked for that action this turn. "Done", "listo" or "sigue" is not that ask. Read-only git and drafting a message as text are always fine. When unsure, ask with `AskUserQuestion`, and never end a turn by offering to commit, push or open a PR: a yes to that offer authorizes it.
 - **No AI authorship.** Commits and PRs carry no AI co-author trailer, generator footer or AI credit unless the user asks this turn. Author and committer stay the human git identity.
 - **Hooks.** Never skip or disable a git hook (`--no-verify`, `SKIP=`, `HUSKY=0`, `core.hooksPath`), in any repo. A slow hook runs in the background with its output in a log; a failing one gets its cause fixed.
@@ -46,7 +46,7 @@ Apply this method at the depth its level calls for. Guide and examples: `Skill(d
 |---|---|
 | **Trivial** | A question, a read, or a behavior-neutral change (typo, local rename) in ≤1 file, easy to revert. Any high-blast trait overrides this |
 | **Normal** (default) | Everything else |
-| **High blast radius** | New module, schema, auth, money, migrations, deletion, a new file or exchange format, a new permission or guard. Present the plan and wait before building |
+| **High blast radius** | New module, schema, auth, migrations, a new permission or guard; deletion the user did not name; money or a file or exchange format only when irreversible or breaking existing use. Present the plan and wait before building |
 
 The same error twice, or two diagnoses without a fix: one pass of `Skill(troubleshooting)` §Stuck, then ask the user. A command expected to run over 30 seconds, or a chain of awaited checks, follows `.claude/docs/visible-execution.md`: supervise it from this chat and never promise alerts, as nothing reaches the user after the turn ends. When compacting, keep the DoD, decisions taken, files touched and pending checks.
 

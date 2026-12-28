@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { daysSinceConsolidation, machineMemoryRow, TOPIC_MAX_BYTES } from "../lib/memory-health";
 import { complianceRow } from "../compliance";
-import { NATIVE_EVIDENCE_NOTE, budgetKeys, complianceKeys, configKeys, estateKeys, exitCodeFor, findingId, loadLedger, machineMemoryKeys, renderChecks, renderResolved, rowKeys, saveLedger, summarizeConfig, summarizeEffortModels, trackLedger, tracksLedger, statusFromSyncOutput, summarizeSessions, summarizeSyncOutput, summarizeTests, summarizeValidate, updateLedger, type Check, type Ledger } from "../doctor";
+import { NATIVE_EVIDENCE_NOTE, budgetKeys, complianceKeys, configKeys, estateKeys, exitCodeFor, findingId, loadLedger, machineMemoryKeys, renderChecks, renderResolved, rowKeys, saveLedger, summarizeConfig, summarizeEffortModels, summarizeUpstream, trackLedger, tracksLedger, statusFromSyncOutput, summarizeSessions, summarizeSyncOutput, summarizeTests, summarizeValidate, updateLedger, type Check, type Ledger } from "../doctor";
 
 describe("doctor, sessions today", () => {
   it("is green for a handful of cheap sessions", () => {
@@ -34,6 +34,25 @@ describe("doctor, Log Pose models", () => {
     expect(r.status).toBe("🟡");
     expect(r.detail).toContain("claude-opus-5-7 (2 messages)");
     expect(summarizeEffortModels(["claude-opus-5-6", "claude-haiku-5-5", "<synthetic>"], managed).status).toBe("🟢");
+  });
+});
+
+describe("doctor, upstream marks", () => {
+  const table = ["## Upstream marks", "| Source | Location | Reviewed up to | Evidence |", "|---|---|---|---|", "| `claude-code` | x | 2.1.348 | seen 9.9.9 |", "| `codex` | x | 0.177.4 | |", "| `grok` | x | 1.0.112 | |", "| `freehand` | x | 0.1.10 | |"].join("\n");
+  it("names each host installed past its mark", () => {
+    const r = summarizeUpstream(table, { "claude-code": "2.1.358 (Claude Code)", codex: "codex-cli 0.180.0", grok: "grok 1.0.112 (87734434fd21) [stable]" });
+    expect(r).toMatchObject({ status: "🟡", keys: ["claude-code", "codex"] });
+    expect(r.detail).toContain("claude-code 2.1.348 → 2.1.358");
+    expect(r.detail).not.toContain("grok");
+  });
+  it("compares numbers, not text, and an older install is not behind", () => {
+    expect(summarizeUpstream(table, { freehand: "freehand 0.1.9" }).status).toBe("🟢");
+    expect(summarizeUpstream(table, { freehand: "freehand 0.1.11" }).status).toBe("🟡");
+  });
+  it("says which host it could not compare instead of calling it reviewed", () => {
+    const r = summarizeUpstream(table, { codex: "not runnable", agy: "1.6.4" });
+    expect(r.status).toBe("🟡");
+    expect(r.detail).toContain("not compared: codex, agy");
   });
 });
 

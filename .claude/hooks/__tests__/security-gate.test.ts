@@ -199,6 +199,28 @@ describe("secrets in TS/JS code", () => {
       expect([line, codeLineHasSecret(line)]).toEqual([line, true]);
   });
 
+  test("a harmless value does not clear the next one on a line of .env or YAML", () => {
+    const value = `hunter2-${"Zx9".repeat(4)}`;
+    expect(lineHasSecret(`export PASSWORD=$(pass show db); export API_KEY=${value}`)).toBe(true);
+    expect(lineHasSecret("  password: string;")).toBe(false);
+  });
+
+  test("every sensitive field of a line is read, not only the first", () => {
+    const value = `hunter2-${"Zx9".repeat(4)}`;
+    for (const line of [
+      `login({ token: session.token, password: "${value}" });`,
+      `const cfg = { apiKey: getKey(), secret: '${value}' };`,
+      `connect({ password: "example-password", token: "${value}" });`,
+    ])
+      expect([line, codeLineHasSecret(line)]).toEqual([line, true]);
+    for (const line of [
+      "function login(token: string, password: string) {}",
+      "const cfg = { apiKey: getKey(), secret: await getSecret('vault') };",
+      'const cfg = { apiKey: t.api_key, secret: "fake-secret-value" };',
+    ])
+      expect([line, codeLineHasSecret(line)]).toEqual([line, false]);
+  });
+
   test("outside code the line rule is unchanged: an unquoted value is the value", () => {
     expect(lineHasSecret("ANTHROPIC_API_KEY=parent-conflict")).toBe(true);
   });

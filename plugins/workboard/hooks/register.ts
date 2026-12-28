@@ -168,10 +168,12 @@ const helper = async ($: EngineInterface, command: string, extra: string[] = [])
 };
 // This session's saved board, or a fresh one.
 const adopt = async ($: EngineInterface, sessionId: string, cwd: string) => {
+  const stored = await $.store.get(`session:${sessionId}`);
+  // The tick and a tool call may both be here: the second would undo what the first published.
+  if (state.sessionId === sessionId) return;
   state = initialState(sessionId, cwd);
   planSwitchSeq = 0;
   planCompletedSeq = 0;
-  const stored = await $.store.get(`session:${sessionId}`);
   if (
     stored &&
     typeof stored === "object" &&
@@ -195,6 +197,12 @@ const adopt = async ($: EngineInterface, sessionId: string, cwd: string) => {
     };
   }
 };
+// A resume or a /clear moves the process to another session id without a session.start: follow
+// it, or the board shows and saves over the old conversation, and Agentic OS refuses its id.
+const follow = async ($: EngineInterface) => {
+  const id = await $.session.id();
+  if (id !== state.sessionId) await adopt($, id, state.cwd);
+};
 // True once the snapshot is in, false when it failed, undefined when another refresh runs.
 // `reuse`: take another session's fresh shared snapshot instead of spawning (ticks only).
 const refresh = async ($: EngineInterface, reuse = false): Promise<boolean | undefined> => {
@@ -202,10 +210,8 @@ const refresh = async ($: EngineInterface, reuse = false): Promise<boolean | und
   refreshing = true;
   try {
     refreshedAt = await $.clock.now();
-    // A resume or a /clear moves the process to another session id without a session.start:
-    // follow it, or the board shows the old conversation and Agentic OS refuses its id.
-    const id = await $.session.id();
-    if (id !== state.sessionId) await adopt($, id, state.cwd);
+    await follow($);
+    const asked = state.sessionId;
     const path = await sharePath($);
     // A missing, unreadable or malformed file is a miss.
     const shared: unknown = reuse
@@ -226,6 +232,8 @@ const refresh = async ($: EngineInterface, reuse = false): Promise<boolean | und
           ])
     ) as Snapshot;
     if (!isSnapshot(next)) throw Error("Invalid workboard snapshot");
+    // A /clear while it was read: its ticket is the old conversation's.
+    if (state.sessionId !== asked) throw Error("The session changed");
     snapshot = next;
     if (!state.ticket && next.ticket) state.ticket = next.ticket;
     state.agents = reconcileAgents(state.agents, await $.agent.list());
@@ -432,6 +440,8 @@ export const register: Register = (on) => {
   });
   on("tool.call", { tool: TOOL }, async ($, e) => {
     try {
+      // Before the next tick sees the new id, its plan would land in the previous session.
+      await follow($);
       const previous = state.tasks;
       const call = e as unknown as { update: unknown; tool_use_id?: string };
       const replace = Boolean((call.update as { replace?: unknown } | null)?.replace === true);

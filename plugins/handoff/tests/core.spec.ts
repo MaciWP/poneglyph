@@ -315,6 +315,9 @@ test("the heading keeps a concrete title and summary and replaces a generic or m
     title: "Parser de facturas",
     summary: "Se arregla el parser de facturas y faltan sus tests.",
   });
+  // A quote that closes a name inside the title is not the title's own.
+  for (const title of ["Arreglar el «Parser de facturas»", "«Parser» y «Export»", 'Renombrar "Parser"'])
+    expect(handoffHeading({ Title: title, Goal: goal }).title).toBe(title);
   for (const generic of ["Session Handoff", "Handoff", "Resumen de cambios realizados", "Sesión de trabajo", ""]) {
     expect(handoffHeading({ Title: generic, Goal: goal, "Where work stopped": stopped })).toEqual({
       title: "Arreglar el parser de facturas de `src/billing.ts`.",

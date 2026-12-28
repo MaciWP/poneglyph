@@ -54,9 +54,15 @@ function bmp() {
   return new Uint8Array(v.buffer).toBase64();
 }
 
-function world(on: On) {
+// `env` turns the session into a project: its git lists one `judge.ts` and two `spec.md`, and only
+// `src/a.ts` exists as written.
+function world(on: On, env?: Record<string, string>) {
   const clock = mock.clock(on, { now: Date.parse("2026-10-11T10:00:00Z") });
-  mock.env(on, { TMPDIR: "/tmp/t" });
+  mock.env(on, { TMPDIR: "/tmp/t", HOME: "/home/me", ...env });
+  let session = "s1";
+  on("session.id", () => ({ value: session }));
+  on("session.cwd", () => ({ value: "/work/project" }));
+  on("session.root", () => ({ value: "/work/project" }));
   const copies: string[] = [];
   const opens: unknown[] = [];
   const runs: string[][] = [];
@@ -81,11 +87,14 @@ function world(on: On) {
     toasts.push(e.text);
     return { value: undefined };
   });
-  on("fs.stat", () => ({ value: { kind: "file", size: 1000, mtimeMs: 0, isLink: false } }));
+  on("fs.stat", (_, e) => {
+    if (env && e.path !== "/work/project/src/a.ts") throw new Error("ENOENT");
+    return { value: { kind: "file", size: 1000, mtimeMs: 0, isLink: false } };
+  });
   on("fs.read", () => ({ value: { base64: bmp() } }));
   on("process.run", (_, e) => {
     runs.push([...e.argv]);
-    const stdout = e.argv.includes("-g") ? "  pixelWidth: 200\n  pixelHeight: 100\n" : "";
+    const stdout = e.argv.includes("-g") ? "  pixelWidth: 200\n  pixelHeight: 100\n" : e.argv[0] === "git" ? "deep/judge.ts\0x/spec.md\0y/spec.md\0" : "";
     return { value: { exitCode: 0, stdout, stderr: "", isStdoutTruncated: false, isStderrTruncated: false } };
   });
   on("turn.start", (_, e) => ({ turnId: e.turnId }));
@@ -98,7 +107,11 @@ function world(on: On) {
     const text = e.props.text.replace(/\n?ROBIN:.*$/, "");
     return Text({ children: `${e.props.isFirstOfReply ? "⏺ " : ""}MD:${text}` });
   });
-  return { clock, copies, opens, runs, toasts, tools };
+  // A resume or a /clear: the process goes on under another id, with no session.start.
+  const resume = (id: string) => {
+    session = id;
+  };
+  return { clock, copies, opens, runs, toasts, tools, resume };
 }
 
 test("show registers deferred, with a fixed context line naming how to load it, on every prompt", async ($, on) => {
@@ -295,6 +308,19 @@ test("/vista opens the last call, or the nth, in a pane with hotkeys", async ($,
   expect(await p.find({ text: "dominio público" })).toBeDefined();
 });
 
+test("after a /clear, /vista has nothing of the conversation before", async ($, on) => {
+  const w = world(on);
+  const run = () => $.command.run({ command: "vista", args: "", origin: { kind: "composer" }, presentation: { isFullscreen: true, columns: 160 } } as never);
+  await $.session.start(start);
+  await $.tool.call({ tool: TOOL, tool_use_id: "t1", ...compare } as never);
+  w.resume("s2");
+  expect(await run()).toEqual({ text: "Todavía no hay ninguna vista en esta conversación." });
+  // A view of the new session opens as its first.
+  await $.tool.call({ tool: TOOL, tool_use_id: "t2", ...draft } as never);
+  await run();
+  expect(w.opens).toHaveLength(1);
+});
+
 function reply(id: string, text: string, extra: object = {}) {
   return {
     plugin: "vista",
@@ -424,4 +450,40 @@ test("callouts and checklists are drawn; summaries and replies opening with a bl
   const summary = await $.ui.mount(reply("m4", withTable, { isSummary: true }));
   // find matches a substring: the only node is the whole original block.
   expect((await summary.find({ type: "Text", text: "⏺ MD:Antes:" }))?.text).toBe("⏺ MD:Antes:\n\n| Base | Precio |\n|---|---|\n| SQLite | gratis |\n\nDespués.");
+});
+
+const judge = "[judge.ts:7](file:///work/project/deep/judge.ts#L7)";
+
+test("paths a reply names become links once found; missing and ambiguous ones stay code", async ($, on) => {
+  const w = world(on, { FORCE_HYPERLINK: "1" });
+  await $.session.start(start);
+  const m = await $.ui.mount(reply("k1", "Mira `src/a.ts:46`, `judge.ts:7`, `spec.md` y `origin/main`."));
+  await w.clock.settle();
+  await m.redraw();
+  expect((await m.find({ type: "Text", text: "MD:Mira" }))?.text).toBe(`⏺ MD:Mira [src/a.ts:46](file:///work/project/src/a.ts#L46), ${judge}, \`spec.md\` y \`origin/main\`.`);
+  expect(w.runs).toHaveLength(1);
+  expect(w.runs[0]).toContain(":(glob)**/judge.ts");
+  // Known answers are not asked again.
+  await m.redraw();
+  expect(w.runs).toHaveLength(1);
+});
+
+test("a table with a linked path stays a grid: its long address is not measured", async ($, on) => {
+  const w = world(on, { FORCE_HYPERLINK: "1" });
+  await $.session.start(start);
+  const m = await $.ui.mount(reply("k2", "| Fichero | Estado |\n|---|---|\n| `judge.ts:7` | bien |"));
+  await w.clock.settle();
+  await m.redraw();
+  expect(await m.find({ type: "Markdown", text: judge })).toBeDefined();
+  expect(await m.find({ type: "Text", text: /^▌/ })).toBeUndefined();
+});
+
+test("a terminal without hyperlinks keeps the reply as written and looks nothing up", async ($, on) => {
+  const w = world(on, { TERM_PROGRAM: "Apple_Terminal", TERM: "xterm-256color" });
+  await $.session.start(start);
+  const m = await $.ui.mount(reply("k3", "Mira `judge.ts:7`."));
+  await w.clock.settle();
+  await m.redraw();
+  expect((await m.find({ type: "Text", text: "MD:Mira" }))?.text).toBe("⏺ MD:Mira `judge.ts:7`.");
+  expect(w.runs).toHaveLength(0);
 });

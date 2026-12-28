@@ -5,8 +5,8 @@ import {
   isContinuation, learnedPath, markOf, unmarked, logLine, MAIN_MODELS, WORKER_SKIPS, mergeGlossaries, parseAgentFile, parseMemory, parseReply, pastFor, PHASE_SKILLS, phaseHint, purposeOf, routable, settingsEffort, typedText, skillFrontmatter, skillsInHistory, withFloor,
 } from "./core.ts";
 
-// One Sonnet call per typed prompt, before step 0: dictation fixes, skill candidates, effort and
-// advisor gauge, in one note. Main-loop steps of a MAIN_MODELS model then run at that effort.
+// One Sonnet call per typed prompt, before step 0: dictation fixes, skill candidates and
+// effort, in one note. Main-loop steps of a MAIN_MODELS model then run at that effort.
 // Sonnet at low effort, not Haiku: on the held-out router eval (2026-10-15) Haiku without
 // thinking trailed the hook by ~7 hits of 64; Haiku at medium matched it at p95 5.3 s; Sonnet
 // beat it by 3-6 with the same false positives at p95 2.9 s, about 0.0035 $ a prompt.
@@ -66,7 +66,7 @@ let writing: Promise<void> = Promise.resolve();
 // continuation, another origin, a failed call) keeps the task, so it keeps the override too.
 function current(): Decision | null {
   if (!override) return decision;
-  return { effort: override.effort, task: decision?.task ?? override.effort, gauge: decision?.gauge ?? 1, labels: decision?.labels ?? null, override: override.effort };
+  return { effort: override.effort, task: decision?.task ?? override.effort, labels: decision?.labels ?? null, override: override.effort };
 }
 
 // A prompt's row is written at once and steps every FLUSH_STEPS, so a long turn, or a session closed
@@ -360,7 +360,7 @@ export const register: Register = (on) => {
     if (mark) {
       // The turn alone: the next unmarked prompt is classified again from the kept decision. A Haiku
       // turn gets no decision, so its steps keep the session's level whatever the mods' order.
-      pending = mark === "+" ? { effort: "max", task: "max", gauge: current()?.gauge ?? 1, labels: null, override: "max" } : null;
+      pending = mark === "+" ? { effort: "max", task: "max", labels: null, override: "max" } : null;
       await record($, { ev: "submit", origin, call: false, skip: mark === "+" ? "max" : "haiku", effort: pending?.effort ?? null, mid });
       if (mark === "_") return next(e);
       const stripped = unmarked(e.text);
@@ -400,7 +400,7 @@ export const register: Register = (on) => {
     const steer = mode === "steer" && shown ? (shown.effort === "low" ? " Answer directly without deliberating." : shown.effort === "medium" ? "" : " Please think hard before responding.") : "";
     const skills = mid ? [] : (r.reply?.skills ?? []).filter((s) => !(worker && WORKER_SKIPS.includes(s.name)));
     const note = buildNote({ fixes: r.reply?.fixes ?? [], skills, labels: null }, text, pending && !mid ? effortNote(pending, override?.reason, floor) + steer : "", purposes);
-    await record($, { ev: "submit", origin, call: true, outcome: r.outcome, ms: r.ms, labels: r.reply?.labels ?? null, skills: skills.map((s) => s.name), fixes: r.reply?.fixes ?? [], effort: decision?.effort ?? null, floor, gauge: decision?.gauge ?? null, override: override?.effort ?? null, mode, mid, read: r.read ?? null, write: r.write ?? null, why: r.why ?? null });
+    await record($, { ev: "submit", origin, call: true, outcome: r.outcome, ms: r.ms, labels: r.reply?.labels ?? null, skills: skills.map((s) => s.name), fixes: r.reply?.fixes ?? [], effort: decision?.effort ?? null, floor, override: override?.effort ?? null, mode, mid, read: r.read ?? null, write: r.write ?? null, why: r.why ?? null });
     await routerLog($, { session, outcome: r.outcome, ms: r.ms, skills: skills.map((s) => s.name), fixes: r.reply?.fixes.length ?? 0, effort: decision?.effort ?? "-", floor: floor ?? "-", past: r.past, input: r.input, output: r.output, read: r.read, write: r.write });
     return next(note ? { ...e, context: [...(e.context ?? []), note] } : e);
   });
@@ -445,7 +445,7 @@ export const register: Register = (on) => {
     if (typedTurn) ran = { steps: ran.steps + 1, tools: ran.tools + r.toolUses.length, level: effort ?? (typeof e.effort === "string" ? e.effort : ran.level) };
     await record($, {
       ev: "step", turnId: e.turnId, index: e.index, effortIn: e.effort, effortOut: effort ?? null, stop: r.stopReason, tools: r.toolUses.length,
-      advisor: (r.serverToolUses ?? []).filter((s) => s.name === "advisor").length, usage: u && { input: u.input_tokens, read: u.cache_read_input_tokens, write: u.cache_creation_input_tokens, output: u.output_tokens },
+      usage: u && { input: u.input_tokens, read: u.cache_read_input_tokens, write: u.cache_creation_input_tokens, output: u.output_tokens },
     });
     return r;
   });

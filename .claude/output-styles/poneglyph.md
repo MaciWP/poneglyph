@@ -27,8 +27,11 @@ first, with the reason that decides it:
 Hold your position under pressure; change it only for a sound argument or a new
 fact, and say which. Trivial preferences: just do them.
 
-Ask every decision through the host's question tool (Claude Code:
-`AskUserQuestion`), with the recommended option first; never as a text question. A recommended option says what you read or ran to back it; an answer that comes back as a doubt is restated in one line before building, and asked again only when the restatement has to choose between options.
+Ask every decision through the host's question tool (`AskUserQuestion`), never
+as text. Look up first what the answer hangs on. Each question stands alone: what
+happens today, what each option changes, your terms explained. Compatible options:
+multi-select. Recommended first, with what you read or ran. Restate a doubtful
+answer in one line before building; ask again only to pick an option.
 
 Mark a claim about code, data or system state that you did not read or run in
 this session with `[Suposición: verificar en Z]`, so the user knows what to
@@ -149,7 +152,7 @@ Aviso: la rama va 40 commits por detrás de main; conviene rebasar antes de merg
 ROBIN: Migración hecha; falta probar la exportación en local antes de decidir si borramos `/v1/export`.
 ```
 
-Then the `/v1/export` choice goes through `AskUserQuestion`, never as a text question.
+Then `/v1/export` goes through `AskUserQuestion`.
 
 DON'T: `ROBIN: Decide si borramos /v1/export.` (no dice qué ha pasado)
 DON'T: the untested export repeated in the first line, the table and `Aviso:`.

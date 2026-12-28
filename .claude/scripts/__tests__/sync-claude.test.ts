@@ -430,6 +430,25 @@ describe("generateSettings, hooks union is wired, other arrays still replaced", 
     expect(out.permissions.deny).toEqual(["Bash(rm -rf /)", "Read(.env)"]);
   });
 
+  it("a second --backup run the same day keeps the copy of the original settings", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "settings-backup-"));
+    const repo = path.join(root, "repo");
+    const profile = path.join(root, "profile");
+    mkdirSync(path.join(repo, ".claude"), { recursive: true });
+    mkdirSync(path.join(profile, ".claude"), { recursive: true });
+    writeFileSync(path.join(repo, ".claude", "settings.global.json"), JSON.stringify({ model: "opus" }));
+    const original = JSON.stringify({ mine: true });
+    writeFileSync(path.join(profile, ".claude", "settings.json"), original);
+    // Each run is a process of its own, as the command is.
+    const script = `import { generateSettings } from ${JSON.stringify(path.join(import.meta.dir, "..", "sync-claude.ts"))};
+      generateSettings(${JSON.stringify(repo)}, ${JSON.stringify(profile)}, { execute: true, backup: true });`;
+    for (let run = 0; run < 2; run++) expect(Bun.spawnSync([process.execPath, "-e", script]).exitCode).toBe(0);
+    const backups = path.join(profile, ".claude.backup");
+    const copies = readdirSync(backups).sort().map((d) => readFileSync(path.join(backups, d, "settings.json"), "utf8"));
+    expect(copies).toHaveLength(2);
+    expect(copies[0]).toBe(original);
+  });
+
   it("copies the base hooks untouched when the overlay has no hooks key", () => {
     const root = mkdtempSync(path.join(tmpdir(), "settings-hooks-"));
     const repo = path.join(root, "repo");

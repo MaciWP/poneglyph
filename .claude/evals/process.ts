@@ -1,7 +1,7 @@
 /** Own only the child we spawn. Bound waiting, including inherited output pipes. */
-export async function runEvalProcess(cmd: string[], cwd?: string, timeoutMs = 120_000): Promise<{ stdout: string; error?: string }> {
+export async function runEvalProcess(cmd: string[], cwd?: string, timeoutMs = 120_000, env?: Record<string, string>): Promise<{ stdout: string; error?: string }> {
   try {
-    const proc = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
+    const proc = Bun.spawn(cmd, { cwd, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe", stdin: "ignore" });
     let timer: ReturnType<typeof setTimeout>;
     const stdoutReader = proc.stdout.getReader();
     const stderrReader = proc.stderr.getReader();

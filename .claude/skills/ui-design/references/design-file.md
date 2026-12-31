@@ -1,14 +1,15 @@
 # Design file
 
-The repo's recorded design: one file the agent reads before touching UI, so it stops re-deriving the design from sibling components on every task. Load this when `SKILL.md` step 0 points here.
+The repo's recorded design: one file the agent reads before touching UI, so it stops re-deriving the design from sibling components on every task. Load this when `SKILL.md` points here.
 
 ## Lookup order
 
 Take the first that exists:
 
 1. `docs/DESIGN_SYSTEM.md` (canonical)
-2. `DESIGN_SYSTEM.md` at the repo root
-3. `DESIGN.md` at the repo root
+2. `docs/DESIGN.md`
+3. `DESIGN_SYSTEM.md` at the repo root
+4. `DESIGN.md` at the repo root
 
 Several exist: read the first in this order and mention the others in the report.
 
@@ -19,8 +20,8 @@ Several exist: read the first in this order and mention the others in the report
 
 ## When none exists
 
-- Do the task with the sibling-component method (Mode 1 steps 1-2).
-- Ask through the host's question tool (Claude Code: `AskUserQuestion`), recommended option first, for example: "No hay fichero de diseño. ¿Extraigo docs/DESIGN_SYSTEM.md de styles.css?" with the options "Extraerlo (Recommended)" and "Ahora no". The missing file is a fact the user needs, so the question is required even when the task is small and when the turn already carries other decisions.
+- Do the task by copying how sibling components do it.
+- If the task creates or changes a screen of the app, ask through the host's question tool (Claude Code: `AskUserQuestion`), recommended option first, for example: "No hay fichero de diseño. ¿Extraigo docs/DESIGN_SYSTEM.md de styles.css?" with the options "Extraerlo (Recommended)" and "Ahora no". For any other task (a question, a review, a loose page) say nothing about it.
 - Write nothing until the user says yes: no design file, no directory, no stub.
 - On no, do not offer again in the same task. On yes, write `docs/DESIGN_SYSTEM.md` in the format below.
 

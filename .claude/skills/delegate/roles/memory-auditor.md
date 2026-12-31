@@ -7,22 +7,17 @@ harness: claude
 model: claude-haiku-5-5
 effort: low
 readOnly: true
-loadSettings: false
 tools:
   - Read
   - Grep
   - Glob
-permissionMode: dontAsk
 workspace: cwd
 maxBudgetUsd: 0.4
 timeoutSec: 300
-transport: headless
 outputSchema: memory-auditor.schema.json
 hostOverrides:
   agy: "gemini-4-hydrogen:low"
   codex: "gpt-6-luna:low"
-  grok: "grok-4.6:low"
-  freehand: "default:low"
 ---
 
 You audit agent memory notes. A bundle file holds notes, each under `===== FILE: <name> =====`.

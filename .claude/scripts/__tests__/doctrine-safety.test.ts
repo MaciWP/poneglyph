@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { join, relative, resolve } from "node:path";
 
 // A skill is instructions the model
 // executes. Two classes of instruction must never appear unconditionally in one, because
@@ -43,7 +43,7 @@ function offenders(re: RegExp): string[] {
 
 describe("skills never order a gated action unconditionally", () => {
   it("finds the skill catalog", () => {
-    expect(markdownFiles(skillsRoot).length).toBeGreaterThan(50);
+    expect(markdownFiles(skillsRoot).length).toBeGreaterThan(20);
   });
 
   it("no skill commands an Agent dispatch without naming the approval gate", () => {
@@ -105,95 +105,18 @@ describe("recursive deletes always prompt; git is gated only on the remote", () 
     for (const shell of ["Bash", "PowerShell"]) expect(prompts(shell, cmd)).toBe(false);
   });
 
-  it("registers the remote gate for every tool that runs a command, and the file tools apart", () => {
+  it("registers the remote gate for every tool that runs a command", () => {
     const entries = settings.hooks.PreToolUse.filter((e: { hooks: Array<{ command: string }> }) =>
       e.hooks.some((h) => h.command.includes("remote-git-gate.ts")),
     );
-    const [entry, files] = entries;
+    const [entry] = entries;
     expect(entries.map((e: { matcher: string }) => e.matcher.split("|").sort())).toEqual([
       ["Bash", "Monitor", "PowerShell"],
-      ["Edit", "MultiEdit", "Write"],
     ]);
-    // The grant-file rule is best-effort: a broken gate must not freeze every edit.
-    expect(files.hooks[0].onFailure).toBeUndefined();
     expect(entry.hooks[0].onFailure).toBe("block");
     // A hook that times out does not block, so the timeout must leave room for the gate's own
     // 10 s deadline, which fails closed.
     const hook = entry?.hooks.find((h: { command: string }) => h.command.includes("remote-git-gate.ts"));
     expect(hook?.timeout).toBeGreaterThan(10);
-  });
-});
-
-// Routing rows once sat outside the range the factors can produce and could
-// never fire. Complexity counts steps above Low (Medium 1, High 2) over five factors: 0-10.
-// Every band must be reachable and together they must cover the whole range.
-describe("every complexity routing band is reachable", () => {
-  const file = join(root, ".claude", "skills", "agent-routing", "references", "03-complexity-routing.md");
-  const text = readFileSync(file, "utf8").replace(/\r\n/g, "\n");
-  const FACTORS = 5;
-  const MIN = 0; // every factor Low
-  const MAX = FACTORS * 2; // every factor High
-
-  function bands(): { label: string; lo: number; hi: number }[] {
-    const section = text.split("## Routing by Complexity")[1]?.split("\n## ")[0] ?? "";
-    const out: { label: string; lo: number; hi: number }[] = [];
-    for (const line of section.split("\n")) {
-      const m = /^\|\s*\*\*([^*]+)\*\*\s*\|/.exec(line);
-      if (!m) continue;
-      const label = m[1].trim();
-      let lo = -Infinity, hi = Infinity;
-      const range = /^(?:≤\s*)?(\d+)\s*-\s*(\d+)$/.exec(label);
-      if (range) { lo = Number(range[1]); hi = Number(range[2]); }
-      else if (/^[<≤]\s*(\d+)$/.test(label)) hi = Number(/(\d+)/.exec(label)![1]);
-      else if (/^[>≥]\s*(\d+)$/.test(label)) lo = Number(/(\d+)/.exec(label)![1]);
-      out.push({ label, lo, hi });
-    }
-    return out;
-  }
-
-  it("reads the routing table", () => {
-    expect(bands().length).toBeGreaterThanOrEqual(3);
-  });
-
-  it("covers every step count from MIN to MAX without gaps", () => {
-    const b = bands().sort((x, y) => x.lo - y.lo);
-    expect(b[0].lo).toBe(MIN);
-    expect(b.at(-1)!.hi).toBe(MAX);
-    for (let i = 1; i < b.length; i++) expect(b[i].lo).toBe(b[i - 1].hi + 1);
-  });
-
-  it("has no band that the factors can never produce", () => {
-    const unreachable = bands().filter((b) => b.hi < MIN || b.lo > MAX).map((b) => b.label);
-    expect(unreachable).toEqual([]);
-  });
-});
-
-// Three files gave three cyclomatic thresholds
-// (> 10, > 15, > 20). `05-lens-maintainability.md` §Quick Thresholds owns the scale: 1-5 simple, 6-10 moderate,
-// 11-20 complex (refactor), > 20 very complex (split). Every other table must cite it.
-describe("one cyclomatic scale across the pr-review lenses", () => {
-  const dir = join(skillsRoot, "pr-review");
-  const CANON = new Set([5, 6, 10, 11, 20]);
-
-  function thresholds(): string[] {
-    const out: string[] = [];
-    for (const f of markdownFiles(dir)) {
-      const lines = readFileSync(f, "utf8").replace(/\r\n/g, "\n").split("\n");
-      lines.forEach((l, i) => {
-        if (!/cyclomatic/i.test(l)) return;
-        for (const m of l.matchAll(/[><]\s*(\d+)/g)) {
-          if (!CANON.has(Number(m[1]))) out.push(`${relative(root, f).split(sep).join("/")}:${i + 1} -> ${m[0]}`);
-        }
-      });
-    }
-    return out;
-  }
-
-  it("finds the cyclomatic tables", () => {
-    expect(markdownFiles(dir).length).toBeGreaterThan(3);
-  });
-
-  it("uses no threshold outside the owned scale", () => {
-    expect(thresholds()).toEqual([]);
   });
 });

@@ -5,8 +5,6 @@
  *   bun .claude/scripts/memory-audit.ts --consolidate  prepare warned estates for delegate --batch
  *   bun .claude/scripts/memory-audit.ts --dups     + near-duplicate notes across all estates
  *   bun .claude/scripts/memory-audit.ts --json     the full inventory, for agents and verifiers
- *   bun .claude/scripts/memory-audit.ts --bundle <dir> [--max <bytes>]
- *                                                  one file per chunk, each note under a header
  *
  * Read-only on the estates. Only the index loads at session start; bodies load on recall, so the
  * index columns are the startup cost and the body column is the recall cost.
@@ -119,24 +117,14 @@ if (import.meta.main) {
   const args = process.argv.slice(2);
   const estates = loadEstates();
   const flag = (f: string) => args.includes(f);
-  const value = (f: string) => (args.includes(f) ? args[args.indexOf(f) + 1] : undefined);
 
   const docs = estates.flatMap((e) => e.files.map((f) => ({ id: `${short(e.row.slug)}/${f.name}`, text: f.text })));
-  const dups = flag("--dups") || flag("--json") ? nearDuplicates(docs, Number(value("--threshold") ?? 0.3)) : [];
+  const dups = flag("--dups") || flag("--json") ? nearDuplicates(docs) : [];
 
   if (flag("--consolidate")) {
     await consolidate(estates);
   } else if (flag("--json")) {
     console.log(JSON.stringify({ estates: estates.map((e) => e.row), dups }, null, 2));
-  } else if (value("--bundle")) {
-    const dir = value("--bundle")!;
-    mkdirSync(dir, { recursive: true });
-    const max = Number(value("--max") ?? 60_000);
-    for (const e of estates) {
-      const parts = bundle([{ name: "MEMORY.md", text: e.index }, ...e.files], max);
-      parts.forEach((p, i) => writeFileSync(join(dir, `${short(e.row.slug)}-${i + 1}.md`), `# Estate ${e.row.slug} (part ${i + 1}/${parts.length})${p}\n`));
-      console.log(`${short(e.row.slug)}: ${parts.length} part(s)`);
-    }
   } else {
     const rows = estates.map(({ row: r }) =>
       `| ${short(r.slug)}${r.orphan ? " ⚠ huérfano" : r.cwdStatus === "unknown" ? " (cwd desconocido)" : ""} | ${kb(r.indexBytes)} | ~${r.indexTokens} | ${r.indexLines} | ${r.longLines} | ${r.files} | ${kb(r.bodyBytes)} | ${r.errors}/${r.warns} |`,
@@ -145,7 +133,7 @@ if (import.meta.main) {
     console.log(["| Estado | Índice | Tokens | Líneas | Largas | Ficheros | Cuerpos | Err/Avisos |", "|---|---|---|---|---|---|---|---|", ...rows].join("\n"));
     console.log(`\n${estates.length} estados, índices ${kb(tot)} en total; huérfanos: ${estates.filter((e) => e.row.orphan).length}; cwd desconocido: ${estates.filter((e) => e.row.cwdStatus === "unknown").length}`);
     if (dups.length) {
-      console.log(`\nCasi-duplicados (≥${value("--threshold") ?? 0.3}):`);
+      console.log(`\nCasi-duplicados :`);
       for (const d of dups.slice(0, 80)) console.log(`  ${d.score}  ${d.a}  ~  ${d.b}  [${d.shared.join(", ")}]`);
     }
   }

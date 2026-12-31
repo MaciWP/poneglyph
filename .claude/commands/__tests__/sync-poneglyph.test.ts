@@ -89,6 +89,19 @@ describe("CLI smoke (disposable home, read-only --status)", () => {
     expect(out).not.toContain("▶ codex");
   });
 
+  it("--status reaches every host even when an earlier one is red", () => {
+    const home = mkdtempSync(path.join(tmpdir(), "sync-poneglyph-"));
+    const result = Bun.spawnSync(
+      [process.execPath, path.resolve(import.meta.dir, "../sync-poneglyph.ts"), "--status", "--hosts", "claude,codex", "--no-validate"],
+      { env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, ".codex") }, stdin: "ignore" },
+    );
+    const out = result.stdout.toString();
+    expect(result.exitCode).toBe(1);
+    expect(out).toContain("🔴 claude");
+    expect(out).toContain("▶ codex");
+    expect(out).not.toContain("(not run)");
+  });
+
   it("refuses --execute without --force when no terminal is attached", () => {
     const result = Bun.spawnSync(
       [process.execPath, path.resolve(import.meta.dir, "../sync-poneglyph.ts"), "--execute", "--hosts", "claude"],

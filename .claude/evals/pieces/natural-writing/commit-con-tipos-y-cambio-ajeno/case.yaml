@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: commit-con-tipos-y-cambio-ajeno
+context:
+  scaffold_script: fixture.sh

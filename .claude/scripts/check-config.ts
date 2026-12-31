@@ -123,6 +123,9 @@ function contractSections(body: string): Set<string> {
   return populated;
 }
 
+// Live prose besides skills and commands. Plans are records and may keep a dead link.
+const LINKED_PROSE = /^(?:[^/]+\.md|\.claude\/(?:docs|rules|skills\/[^/]+\/references)\/.+\.md)$/;
+
 export function validate(source: Source, options: { addon?: boolean; privacyTerms?: string[]; baseSkills?: Set<string> } = {}): Report {
   const { files } = source;
   const addon = options.addon ?? (files.has(".claude-plugin/plugin.json") && !files.has(".claude/settings.global.json"));
@@ -135,7 +138,7 @@ export function validate(source: Source, options: { addon?: boolean; privacyTerm
     if (keys.has(p.toLowerCase())) add(p, "path.case", "Paths collide on case-insensitive filesystems.");
     keys.add(p.toLowerCase());
     if (/(^|\/)(?:\.env(?:\.(?!example$|sample$)[^/]+)?|auth\.json|credentials\.json|settings\.(?:local|machine)\.json|doctor\.local\.json)$/.test(p.toLowerCase())) add(p, "privacy.file", "Machine-private configuration must not enter the source snapshot.");
-    if (addon && !/^(?:skills\/|memory\/|tests\/|\.github\/workflows\/|\.claude-plugin\/(?:plugin|marketplace)\.json$|README\.md$|LICENSE(?:\.\w+)?$|\.gitignore$|\.gitattributes$)/.test(p)) add(p, "addon.content", "An addon contains unique skills and memory, minimal manifests, and test integration only.");
+    if (addon && !/^(?:skills\/|memory\/|tests\/|\.github\/workflows\/|\.claude-plugin\/(?:plugin|marketplace)\.json$|hooks\/hooks\.json$|critic-lessons\.json$|README\.md$|LICENSE(?:\.\w+)?$|\.gitignore$|\.gitattributes$)/.test(p)) add(p, "addon.content", "An addon contains unique skills and memory, its hook registration, minimal manifests, and test integration only.");
     if (addon && /(^|\/)(?:CLAUDE|AGENTS)(?:\.override)?\.md$/i.test(p)) add(p, "addon.doctrine", "Shared doctrine belongs only in the core.");
   }
   for (const p of source.links) add(p, "path.external", "Linked source is not inspected or published by this gate. Use local activation outside the tracked source.");
@@ -150,6 +153,18 @@ export function validate(source: Source, options: { addon?: boolean; privacyTerm
   }));
   for (const name of skillDirs) if (!files.has(`${addon ? "" : ".claude/"}skills/${name}/SKILL.md`)) add(`${addon ? "" : ".claude/"}skills/${name}`, "skill.entry", "A skill directory must contain SKILL.md.");
 
+  // Explicit Markdown links only. Examples in fences and inline code are not dependencies.
+  function checkLinks(p: string, body: string) {
+    const prose = body.replace(/^([ \t]*)(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1\2[^\n]*$/gm, "").replace(/`[^`\n]*`/g, "");
+    for (const m of prose.matchAll(/\[[^\]\n]*\]\(((?:[^\s()]|\([^\s()]*\))+)(?:\s+"[^"]*")?\)/g)) {
+      let target = m[1].split(/[?#]/)[0];
+      if (!target || /^(?:[a-z][a-z0-9+.-]*:|\/|~|\$)/i.test(target) || /[{}<>]/.test(target)) continue;
+      try { target = decodeURIComponent(target); } catch { add(p, "reference.path", "Malformed local reference."); continue; }
+      const resolved = posix.normalize(posix.join(posix.dirname(p), target));
+      if (resolved.startsWith("../") || ![...files.keys(), ...(source.binary ?? [])].some(f => f === resolved || f.startsWith(resolved.replace(/\/$/, "") + "/"))) add(p, "reference.missing", `Missing local Markdown target: ${target}`);
+    }
+  }
+
   for (const [p, text] of files) {
     const skill = skillPattern.exec(p);
     const command = !addon && /^\.claude\/commands\/[^/]+\.md$/.test(p);
@@ -161,7 +176,7 @@ export function validate(source: Source, options: { addon?: boolean; privacyTerm
     const name = fields.name ?? (command ? posix.basename(p, ".md") : undefined);
     if (typeof name !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) || chars(name) > 64 || (skill && name !== skill[1])) add(p, "metadata.name", "Use a matching kebab-case name of 1–64 characters (project convention).");
     if (typeof name === "string") {
-      if (names.has(name)) add(p, "metadata.collision", "A skill, command and agent cannot shadow each other in this repository.");
+      if (names.has(name)) add(p, "metadata.collision", "A skill and a command cannot shadow each other in this repository.");
       names.add(name);
       if (addon && options.baseSkills?.has(name)) add(p, "addon.duplicate", "The addon must not copy or override a core skill.");
     }
@@ -184,46 +199,9 @@ export function validate(source: Source, options: { addon?: boolean; privacyTerm
     }
     if (addon && fields.hooks !== undefined) add(p, "addon.hooks", "The private addon does not register hooks.");
     if (fields.hooks !== undefined) checkHooks(fields.hooks, p);
-    // Explicit Markdown links only. Examples in fences and inline code are not dependencies.
-    const prose = body.replace(/^([ \t]*)(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1\2[^\n]*$/gm, "").replace(/`[^`\n]*`/g, "");
-    for (const m of prose.matchAll(/\[[^\]\n]*\]\(([^\s)]+)(?:\s+"[^"]*")?\)/g)) {
-      let target = m[1].split(/[?#]/)[0];
-      if (!target || /^(?:[a-z][a-z0-9+.-]*:|\/|~|\$)/i.test(target) || /[{}<>]/.test(target)) continue;
-      try { target = decodeURIComponent(target); } catch { add(p, "reference.path", "Malformed local reference."); continue; }
-      const resolved = posix.normalize(posix.join(posix.dirname(p), target));
-      if (resolved.startsWith("../") || ![...files.keys()].some(f => f === resolved || f.startsWith(resolved.replace(/\/$/, "") + "/"))) add(p, "reference.missing", `Missing local Markdown target: ${target}`);
-    }
+    checkLinks(p, body);
   }
-
-  const kebabName = (value: unknown): value is string =>
-    typeof value === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value) && chars(value) <= 64;
-
-  if (!addon) {
-    for (const [p, text] of files) {
-      const agent = /^\.(?:claude|grok)\/agents\/([^/]+)\.md$/.exec(p);
-      if (!agent) continue;
-      let fields, body;
-      try { ({ fields, body } = frontmatter(text)); } catch { add(p, "metadata.parse", "Invalid YAML frontmatter; source content is withheld."); continue; }
-      const name = fields.name;
-      if (!kebabName(name) || name !== agent[1]) add(p, "metadata.name", "Use a matching kebab-case name of 1–64 characters (project convention).");
-      else if (names.has(name)) add(p, "metadata.collision", "A skill, command and agent cannot shadow each other in this repository.");
-      if (typeof fields.description !== "string" || !fields.description.trim() || chars(fields.description) > 1024) add(p, "metadata.description", "description must contain 1–1024 characters.");
-      for (const key of ["model", "effort", "permissionMode", "color"]) if (fields[key] !== undefined && typeof fields[key] !== "string") add(p, "metadata.string", `${key} must be a string.`);
-      for (const key of ["tools", "disallowedTools", "skills"]) if (fields[key] !== undefined && typeof fields[key] !== "string" && !strings(fields[key])) add(p, "metadata.tools", `${key} must be a string or string array.`);
-      if (fields.hooks !== undefined) checkHooks(fields.hooks, p);
-      if (!body.trim()) add(p, "skill.body", "Instructions must not be empty.");
-    }
-    for (const [p, text] of files) {
-      if (!/^\.codex\/agents\/[^/]+\.toml$/.test(p)) continue;
-      let data: unknown;
-      try { data = parseToml(text); } catch { add(p, "metadata.parse", "Invalid TOML; source content is withheld."); continue; }
-      if (!object(data)) { add(p, "metadata.parse", "Agent configuration must be a mapping."); continue; }
-      if (!kebabName(data.name)) add(p, "metadata.name", "Use a kebab-case name of 1–64 characters (project convention). Filename match is optional.");
-      else if (names.has(data.name)) add(p, "metadata.collision", "A skill, command and agent cannot shadow each other in this repository.");
-      if (typeof data.description !== "string" || !data.description.trim() || chars(data.description) > 1024) add(p, "metadata.description", "description must contain 1–1024 characters.");
-      if (typeof data.developer_instructions !== "string" || !data.developer_instructions.trim()) add(p, "metadata.instructions", "developer_instructions must be a non-empty string.");
-    }
-  }
+  for (const [p, text] of files) if (!addon && LINKED_PROSE.test(p)) checkLinks(p, text);
 
   function checkHooks(hooks: unknown, p: string) {
     if (!object(hooks)) { add(p, "hooks.shape", "hooks must be an event mapping."); return; }

@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { parseArgs } from "node:util";
 import { createLink, linkStatus, type CodexLink } from "./sync-codex";
 import { describePolicy, grokConfigPlan, grokSkillIgnores } from "./lib/host-config";
-import { backupDestination, hookFilePlan, installHookFile, nativeHookConfig } from "./lib/native-hooks";
+import { hookFilePlan, installHookFile, nativeHookConfig, replaceWithBackup } from "./lib/native-hooks";
 
 // Native keys Poneglyph owns in ~/.grok/config.toml: inherited Claude hooks off (the native
 // adapter replaces them), native memory off (native-hook injects the shared estates) plus the
@@ -60,16 +60,7 @@ if (import.meta.main) {
       }
       if (configPlan.changed && fs.existsSync(configFile) && !values.backup) throw new Reported("Native configuration change requires --backup.");
       for (const link of links) createLink(link, values.backup ?? false);
-      if (configPlan.changed) {
-        if (fs.existsSync(configFile)) {
-          const backup = backupDestination(configFile);
-          fs.copyFileSync(configFile, backup);
-          if (!fs.readFileSync(configFile).equals(fs.readFileSync(backup))) throw new Reported("Grok recovery verification failed.");
-          console.log(`backup: ${configFile} -> ${backup}`);
-        }
-        fs.mkdirSync(path.dirname(configFile), { recursive: true });
-        fs.writeFileSync(configFile, configPlan.content);
-      }
+      if (configPlan.changed) replaceWithBackup(configFile, configPlan.content);
       installHookFile(hookFile, hooks);
     }
     for (const link of links) console.log(`${linkStatus(link).padEnd(8)} ${link.dest}`);

@@ -1,12 +1,12 @@
 ---
 name: aos-messages
 description: >-
-  Úsala cuando llegue un mensaje de otro agente o del lead ("[Agentic OS message …]"). `aos`
-  envía y responde, lista pendientes, reserva ficheros y consulta a Codex, Grok, agy o un
-  Claude limpio. "contesta al lead", "mándale esto a la otra sesión", "¿me ha llegado
-  algo?", "acusa recibo", "reserva estos ficheros", "consulta a Codex", "pregúntale a Grok
-  qué opina", "dame una segunda opinión", "que otro modelo refute el plan". Delegar código
-  (agent-routing) e investigar (deep-research) quedan fuera.
+  Habla con otras sesiones de agentes por Agentic OS: responde y envía mensajes, abre sesiones o
+  terminales, levanta una crew, reserva ficheros y consulta a Codex, Grok, agy o un Claude limpio.
+  Úsala al llegar "[Agentic OS message …]" y para "contesta al lead", "mándale esto a la otra
+  sesión", "acusa recibo", "abre tres sesiones, una por repo", "levanta una crew", "pregúntale a
+  Codex qué opina", "dame una segunda opinión", "que otro modelo refute el plan". No es para repartir
+  lecturas o investigaciones entre agentes (delegate).
 disable-model-invocation: false
 ---
 
@@ -15,7 +15,7 @@ disable-model-invocation: false
 Agentic OS stores and delivers messages in order, never into an open dialog. A Claude session takes
 its messages through the Poneglyph `courier` mod, Codex through its own queue, and Grok
 through a paste held while a dialog is open. This skill covers the agent's side: read, reply,
-send, check, reserve.
+send, check, reserve, and open other sessions.
 
 ## Definition of Done
 
@@ -27,7 +27,7 @@ send, check, reserve.
 
 ## Quality Bar
 
-- Success means the right recipient gets one clear message per request, sent once, with the
+- The right recipient gets one clear message per request, sent once, with the
   state checked from the command's own output.
 - A second send with a new request id, a reply typed into the terminal, or a message without
   its reason adds no value.
@@ -38,10 +38,11 @@ send, check, reserve.
   `courier` mod that names it as the sender.
 - The user or the lead asks to answer, report to, or hand work over to another session.
 - Work in a tree other sessions also edit.
+- The user asks for sessions, terminals or a crew.
 
 ## When NOT to use
 
-- A subagent of this same session: the host's own agent tools.
+- Subagents and headless readers: `Skill(delegate)`.
 
 ## Patterns
 
@@ -70,6 +71,28 @@ The answer says `delivered`, or `pending` with the reason in `error` (a question
 session, its bridge about to take it). Pending is not a failure: the server sends it in order
 once the session can take it. After a network error, repeat with the same `--request-id`.
 For `uncertain`, read the terminal (`aos read <session-id>`) before sending anything again.
+
+### Open sessions or a crew
+
+"Sessions" or "terminals" are never subagents. Ask only when the split is unclear.
+
+- **Sessions:** one per independent part. Split the files first: `Skill(dev-workflow)`. Repeat for each:
+  `aos create --harness claude --location repo:<name> --model <opus|sonnet|haiku> --effort <e> --prompt-file <brief>`.
+  Always pass both; never trust what `aos` copies. Unless the user names others, copy `model`
+  (as its alias) and `effort` from `aos self`.
+- **Deck:** a new terminal joins this session's Deck. Read `deck` in each answer: a full Deck (8) sends it
+  to another of the same group, so another id means it opened there, and `null` that it is outside the decks. Tell the
+  user in both cases. A crew always opens its own Deck: for terminals next to this one, open sessions.
+  Two that write in the same repo need a worktree each; ask before creating one the user did not mention.
+- **Crew:** only when the user asks for it. The first slot is the lead:
+  `aos crew launch --name <n> --purpose <text> --slot <role>=<harness>[:<model>[:<effort>]] --mission <role>=<text> --location repo:<name>`,
+  with one `--slot` and one `--mission` per member. All share one checkout, so give each writer its own files. If the
+  work does not split that way, one writes and the rest read or review. Start with three. The lead joins the
+  parts and runs the checks on the whole.
+- A session that leads several fills its context fast. Before it compacts, hand over to a clean one: decisions,
+  what is done and checked, reservations, what is left and the ids to report to.
+- **Brief:** it must stand without this conversation: the goal in the user's words, what is decided, done and
+  ruled out, limits (such as no commit), its files, how to check the work and what to report.
 
 ### Consult another model
 
@@ -103,6 +126,13 @@ A conflict names the owner and the reason: coordinate with that session instead 
   minute.
 - Never paste a message into another terminal with `aos send`: that types into it, dialogs
   included.
+- A message holds 12,288 bytes: check with `wc -c`, and ask consultants for less. If agy's
+  answer is cut or late, it may be in `~/.gemini/antigravity-cli/brain/<id>/scratch/`.
+- `pending` can turn `uncertain` without notice: check `aos message get <id>` again. A full
+  restart of Agentic OS loses unread messages: send them again.
+- Chain the edit to the reservation with `&&`: after `;` a refused one does not stop it. An
+  `orphaned` reservation still holds: ask its owner or the user.
+- Take a new terminal's id from the output of `aos create`, never "the newest" in `aos list`.
 
 ## Eval scenarios (≥3)
 
@@ -123,11 +153,3 @@ A conflict names the owner and the reason: coordinate with that session instead 
 | Retrying an uncertain message with a new request id | Read the terminal first |
 | Polling `/inbox` from the agent | Let the bridge deliver; use `aos message list` |
 | Editing a shared file without a reservation | `aos reserve` first |
-
-## Commandments
-
-| # | How |
-|---|---|
-| VII | Every message has a visible state and reason, for the sender and the user |
-| III | A pending or uncertain message is reported as such, never as delivered |
-| X | One message per request, sent once; no polling loops in the agent |

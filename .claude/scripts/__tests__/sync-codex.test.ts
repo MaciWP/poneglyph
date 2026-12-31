@@ -70,11 +70,11 @@ describe("Codex adapter topology", () => {
 
   it("uses generated command entrypoints that refer to the shared source", () => {
     const commands = links.filter(link => link.content !== undefined);
-    expect(commands).toHaveLength(3);
+    expect(commands).toHaveLength(1);
     for (const link of commands) {
       expect(link.content).toContain(link.source.replaceAll("\\", "/"));
       expect(link.content).toContain("$ARGUMENTS");
-      expect(link.content).not.toContain("# /flow-lifecycle — feature lifecycle orchestrator");
+      expect(link.content).not.toContain("# Sync Poneglyph");
     }
   });
 
@@ -86,7 +86,7 @@ describe("Codex adapter topology", () => {
     const foreignHooks = { hooks: { SessionStart: [{ hooks: [{ type: "command", command: "existing-integration" }] }] } };
     writeFileSync(path.join(profile, "hooks.json"), JSON.stringify(foreignHooks));
     const script = path.resolve(import.meta.dir, "../sync-codex.ts");
-    const env = { ...process.env, CODEX_HOME: profile };
+    const env = { ...process.env, CODEX_HOME: profile, LOCALAPPDATA: path.join(profile, "backups") };
     const installed = Bun.spawnSync([process.execPath, script, "--execute", "--backup", "--force"], { env });
     expect(installed.exitCode).toBe(0);
     const written = parseToml(readFileSync(config, "utf8")) as Record<string, unknown>;
@@ -110,7 +110,7 @@ describe("Codex adapter topology", () => {
 
   it("preflights a collision before creating doctrine or replacing unrelated skills", () => {
     const profile = mkdtempSync(path.join(tmpdir(), "codex-collision-"));
-    const custom = path.join(profile, "skills", "flow");
+    const custom = path.join(profile, "skills", "ideas");
     mkdirSync(custom, { recursive: true });
     writeFileSync(path.join(custom, "SKILL.md"), "custom content");
     const result = Bun.spawnSync([process.execPath, path.resolve(import.meta.dir, "../sync-codex.ts"), "--execute", "--force"], { env: { ...process.env, CODEX_HOME: profile } });

@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { collectTranscripts, percentile } from "../scripts/usage-profile";
 import { loadSkillTurns, windowStart } from "../scripts/skill-usage";
-import { foldText } from "../hooks/skill-activation";
+import { foldText } from "../hooks/lib/language";
 import { buildSystemPrompt, glossaryFiles, loadCatalog, loadGlossary, loadRouterAgent, parseRouterOutput, ROUTER_AGENT_FILE, runRouter } from "../hooks/prompt-router";
 import { caseFromTurn, formatPast, MEMORY_DAYS, MEMORY_MAX_AGE_MS, memoryFromTurns, type RouterCase, similarPast } from "../hooks/router/memory";
 import { MID_TIER } from "../hooks/lib/headless-models";

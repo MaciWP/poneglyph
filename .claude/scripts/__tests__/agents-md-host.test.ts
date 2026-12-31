@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { AGY, checkDocBudget, docCutWarning, FREEHAND, hookPlan, hostLinks, shortDescription } from "../lib/agents-md-host";
 import { buildCodexLinks, createLink, generatedContent, linkStatus } from "../sync-codex";
-import { hookCommand, loopGuardCommand } from "../lib/native-hooks";
+import { bunCommand, hookCommand } from "../lib/native-hooks";
 
 setDefaultTimeout(60_000);
 
@@ -16,9 +16,9 @@ describe("agy hook group", () => {
     const merged = AGY.mergeHooks(ORCA, ROOT);
     expect(merged["orca-status"]).toEqual(ORCA["orca-status"]);
     expect(merged.poneglyph).toEqual({
-      PreToolUse: [{ matcher: "run_command|write_file|edit_file", hooks: [{ type: "command", command: hookCommand("agy", ROOT, "PreToolUse"), timeout: 10 }] }],
-      PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: loopGuardCommand("agy", ROOT, "PostToolUse"), timeout: 5 }] }],
-      PreInvocation: [{ type: "command", command: hookCommand("agy", ROOT, "PreInvocation"), timeout: 10 }],
+      PreToolUse: [{ matcher: "run_command|read_file|write_file|edit_file|invoke_subagent", hooks: [{ type: "command", command: hookCommand("agy", ROOT, "PreToolUse"), timeout: 15 }] }],
+      PreInvocation: [{ type: "command", command: hookCommand("agy", ROOT, "PreInvocation"), timeout: 15 }],
+      Stop: [{ type: "command", command: hookCommand("agy", ROOT, "Stop"), timeout: 15 }],
     });
   });
 
@@ -72,7 +72,7 @@ describe("FreeHand pre_bash entry", () => {
 describe("links", () => {
   const home = resolve("/home/u");
 
-  it("agy gets the doctrine, the skills, each shared command as a /name skill and pr-auditor", () => {
+  it("agy gets the doctrine, the skills and each shared command as a /name skill", () => {
     const config = join(home, ".gemini", "config");
     const links = hostLinks(AGY, ROOT, home);
     expect(links.some((l) => l.dest === join(config, "AGENTS.md") && l.concatSources?.length)).toBe(true);
@@ -86,23 +86,14 @@ describe("links", () => {
       expect(w.content).toContain(`after /${name} as the command arguments`);
       expect(w.content).not.toContain(`$${name}`);
     }
-    const auditor = links.find((l) => l.dest === join(config, "agents", "pr-auditor.md"));
-    expect(auditor?.content).toStartWith("---\nname: pr-auditor\ndescription: \"");
-    expect(auditor?.content).toContain("\nsubagent: true\nmainAgent: false\n");
-    expect(auditor?.content).toContain("tools: [read_file]");
-    expect(auditor?.content).toContain('commandExecutionPolicy: "off"');
-    expect(auditor?.source).toBe(join(ROOT, ".claude", "skills", "pr-review", "references", "07-depth-and-verification.md"));
-    // The sections it names exist in its source, so a rename there fails here.
-    const source = readFileSync(auditor!.source, "utf8");
-    for (const section of ["Deletions and consumers", "Depth", "Verification pass"]) expect(source).toContain(`## ${section}`);
   });
 
-  it("Codex keeps its $name wrappers; FreeHand gets no command wrappers or pr-auditor", () => {
+  it("Codex keeps its $name wrappers; FreeHand gets no command wrappers", () => {
     const codex = buildCodexLinks(ROOT, home).filter((l) => l.content !== undefined);
     expect(codex.length).toBeGreaterThan(0);
     for (const w of codex) expect(w.content).toContain(`after $${basename(dirname(w.dest))} as the command arguments`);
     const freehand = hostLinks(FREEHAND, ROOT, home);
-    expect(freehand.some((l) => l.content?.includes("as the command arguments") || l.dest.includes("pr-auditor"))).toBe(false);
+    expect(freehand.some((l) => l.content?.includes("as the command arguments"))).toBe(false);
   });
 
   it("FreeHand gets each core skill as a card: a description of 250 characters at most and a pointer to the source", () => {
@@ -209,30 +200,38 @@ describe("sync-agy and sync-freehand on a temporary home", () => {
     const [backup] = readdirSync(join(home, "backups", "Poneglyph", "installation-backups"));
     expect(JSON.parse(readFileSync(join(home, "backups", "Poneglyph", "installation-backups", backup, "hooks.json"), "utf8"))).toEqual(ORCA);
     expect(lstatSync(join(config, "skills", "dev-workflow")).isSymbolicLink()).toBe(true);
-    expect(readFileSync(join(config, "skills", "flow-lifecycle", "SKILL.md"), "utf8")).toContain("after /flow-lifecycle");
-    expect(existsSync(join(config, "agents", "pr-auditor.md"))).toBe(true);
+    expect(readFileSync(join(config, "skills", "sync-poneglyph", "SKILL.md"), "utf8")).toContain("after /sync-poneglyph");
     // No overlay, no addon skills: skills.json is never created.
     expect(existsSync(join(config, "skills.json"))).toBe(false);
     const status = run("agy", home, "--status").stdout.toString();
     expect(status).not.toMatch(/^(missing|stale|local|conflict)\s/m);
   });
 
-  it("agy: usageIndicators is set once; the user's other settings need --backup and stay, and the user's own value wins", () => {
+  it("agy: usageIndicators and the status line are set when absent; the user's other settings need --backup and stay, and the user's own value wins", () => {
     const home = mkdtempSync(join(tmpdir(), "sync-agy-settings-"));
     const file = join(home, ".gemini", "antigravity-cli", "settings.json");
-    expect(run("agy", home, "--status").stdout.toString()).toMatch(/^missing\s+\S*settings\.json \(usageIndicators\)$/m);
+    expect(run("agy", home, "--status").stdout.toString()).toMatch(/^missing\s+\S*settings\.json \(usageIndicators, statusLine\)$/m);
     mkdirSync(join(file, ".."), { recursive: true });
     writeFileSync(file, JSON.stringify({ colorScheme: "dark", statusLine: { enabled: true } }));
     const refused = run("agy", home, "--execute", "--force");
     expect(refused.exitCode).toBe(1);
     expect(refused.stderr.toString()).toContain(`Changing ${file} requires --backup`);
     expect(run("agy", home, "--execute", "--force", "--backup").exitCode).toBe(0);
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ colorScheme: "dark", statusLine: { enabled: true }, usageIndicators: ["context", "quota", "reset"] });
-    writeFileSync(file, JSON.stringify({ usageIndicators: [] }));
+    const statusLine = { type: "command", command: bunCommand(ROOT, ".claude/scripts/agy-statusline.ts"), enabled: true, stack_with_default: true };
+    // `/statusline` leaves an entry with no command: nothing of his to keep.
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ colorScheme: "dark", statusLine, usageIndicators: ["context", "quota", "reset"] });
+    expect(run("agy", home, "--status").stdout.toString()).toMatch(/^linked\s+\S*settings\.json/m);
+    // Turned off, or with a command of his own, it stays as he left it.
+    for (const his of [{ enabled: false }, { command: "~/mine.sh" }]) {
+      writeFileSync(file, JSON.stringify({ usageIndicators: [], statusLine: his }));
+      expect(run("agy", home, "--execute", "--force").exitCode).toBe(0);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ usageIndicators: [], statusLine: his });
+    }
+    writeFileSync(file, JSON.stringify({ usageIndicators: [], statusLine: { enabled: false } }));
     const again = run("agy", home, "--execute", "--force");
     expect(again.exitCode).toBe(0);
-    expect(again.stdout.toString()).toMatch(/^linked\s+\S*settings\.json \(usageIndicators\)$/m);
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ usageIndicators: [] });
+    expect(again.stdout.toString()).toMatch(/^linked\s+\S*settings\.json \(usageIndicators, statusLine\)$/m);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ usageIndicators: [], statusLine: { enabled: false } });
   });
 
   it("agy: a settings.json with comments stops the sync with a fix the user can apply, and is left untouched", () => {
@@ -277,34 +276,48 @@ describe("sync-agy and sync-freehand on a temporary home", () => {
     // A card whose skill left the source is removed on the next run.
     mkdirSync(join(skills, "gone"));
     writeFileSync(join(skills, "gone", "SKILL.md"), "<!-- generated by sync-codex for FreeHand; edit the skill source -->\n");
+    // So is a command whose source is gone, but never one the user wrote.
+    const commands = join(home, ".freehand", "commands");
+    writeFileSync(join(commands, "gone.md"), "<!-- generated by sync-codex for FreeHand; edit the shared command source -->\n");
+    writeFileSync(join(commands, "mine.md"), "my own command\n");
+    expect(run("freehand", home, "--status").stdout.toString()).toMatch(/^stale\s+\S*commands[\\/]gone\.md \(generated wrapper/m);
     expect(run("freehand", home, "--execute", "--force").exitCode).toBe(0);
     expect(existsSync(join(skills, "gone"))).toBe(false);
+    expect(readdirSync(commands).sort()).toEqual(["mine.md", "sync-poneglyph.md"]);
   });
 
-  it("agy: an older pr-auditor is regenerated, a hand-made one needs --backup, a stale wrapper is reported", () => {
+  it.skipIf(process.platform === "win32")("agy: --status reports the link of a skill removed from the source", () => {
+    const home = mkdtempSync(join(tmpdir(), "agy-stale-link-"));
+    const skills = join(home, ".gemini", "config", "skills");
+    mkdirSync(skills, { recursive: true });
+    symlinkSync(join(ROOT, ".claude", "skills", "gone"), join(skills, "gone"));
+    expect(run("agy", home, "--status").stdout.toString()).toMatch(/^stale\s+\S*skills[\\/]gone \(skill removed from the source\)$/m);
+  });
+
+  it("agy: an older wrapper is regenerated, a hand-made one needs --backup, a stale one is reported", () => {
     const home = mkdtempSync(join(tmpdir(), "sync-agy-upgrade-"));
     expect(run("agy", home, "--execute", "--force").exitCode).toBe(0);
     const config = join(home, ".gemini", "config");
-    const auditor = hostLinks(AGY, ROOT, home).find((l) => l.dest.endsWith("pr-auditor.md"))!;
-    writeFileSync(auditor.dest, auditor.content!.replace("Never edit a file.", "Never edit."));
-    expect(linkStatus(auditor)).toBe("stale");
-    writeFileSync(auditor.dest, "---\nname: pr-auditor\n---\nmine\n");
-    expect(linkStatus(auditor)).toBe("local");
+    const wrapper = hostLinks(AGY, ROOT, home).find((l) => l.dest.endsWith(join("sync-poneglyph", "SKILL.md")))!;
+    writeFileSync(wrapper.dest, `${wrapper.content!}older line\n`);
+    expect(linkStatus(wrapper)).toBe("stale");
+    writeFileSync(wrapper.dest, "---\nname: sync-poneglyph\n---\nmine\n");
+    expect(linkStatus(wrapper)).toBe("local");
     // A wrapper whose command no longer exists.
     mkdirSync(join(config, "skills", "gone"), { recursive: true });
     writeFileSync(join(config, "skills", "gone", "SKILL.md"), "<!-- generated by sync-codex; edit the shared command source -->\n");
     const status = run("agy", home, "--status");
     expect(status.exitCode).toBe(0);
     expect(status.stdout.toString()).toMatch(/^stale\s+\S*gone[\\/]SKILL\.md \(generated wrapper/m);
-    expect(status.stdout.toString()).toMatch(/^local\s+\S*pr-auditor\.md$/m);
+    expect(status.stdout.toString()).toMatch(/^local\s+\S*sync-poneglyph[\\/]SKILL\.md$/m);
   });
 
   it.skipIf(process.platform === "win32")("agy: never writes a wrapper through a linked skill folder", () => {
     const home = mkdtempSync(join(tmpdir(), "sync-agy-link-"));
     const outside = mkdtempSync(join(tmpdir(), "outside-"));
     mkdirSync(join(home, ".gemini", "config", "skills"), { recursive: true });
-    symlinkSync(outside, join(home, ".gemini", "config", "skills", "flow-lifecycle"));
-    expect(run("agy", home, "--status").stdout.toString()).toMatch(/^conflict\s+\S*flow-lifecycle[\\/]SKILL\.md$/m);
+    symlinkSync(outside, join(home, ".gemini", "config", "skills", "sync-poneglyph"));
+    expect(run("agy", home, "--status").stdout.toString()).toMatch(/^conflict\s+\S*sync-poneglyph[\\/]SKILL\.md$/m);
     const proc = run("agy", home, "--execute", "--force", "--backup");
     expect(proc.exitCode).toBe(1);
     expect(proc.stderr.toString()).toContain("is a link to another folder");

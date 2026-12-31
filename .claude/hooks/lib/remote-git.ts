@@ -15,22 +15,20 @@
 //
 // Known holes: git and gh aliases defined before the session (`git p`), commands built in an
 // earlier call or run from a script file or another language, a command handed as quoted text to
-// a shell, a wrapper or a git setting (`echo … | sh`, `env -S`, `-c core.pager=`; the common shapes
-// are denied under a factory grant), git options that run a command (`git grep -O`, `--upload-pack`),
+// a shell, a wrapper or a git setting (`echo … | sh`, `env -S`, `-c core.pager=`), git options that run a command (`git grep -O`, `--upload-pack`),
 // `GIT_*` command variables, names built at run time (`${IFS}`, `$(printf …)`), `gh api` writes other than a merge,
 // `gh pr close/comment`, `gh release`, `npm publish`, sessions with hooks disabled (`--bare`), and
 // any agent that types into a Claude terminal: its prompt is recorded as human.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { factoryGrant, type Grant } from "./factory-grant";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { foldText } from "./language";
-import { learnedLog } from "./paths";
+import { reviewRefusal, stampDir } from "./review-stamp";
 import { isHumanOrigin, questionAnswers, queuedPromptOf, readTranscriptTail, tag, userPromptOf } from "./transcript";
 
 export type RemoteAction = "push" | "push-force" | "pr-create" | "pr-merge";
 
-interface Word {
+export interface Word {
   text: string; // quotes removed
   raw: boolean; // at least one unquoted character
 }
@@ -44,7 +42,9 @@ const REMOTE_HINT = /\bpush\b|\bgh(?:\.exe)?\b[\s\S]*\bpr\b/i;
 // apostrophe (`-m "don't" && git push … 'x'`). Returns the statements as word lists,
 // plus text that a shell will execute later: `$(…)` or backticks inside double quotes,
 // backtick spans, and heredoc bodies.
-function tokenize(command: string): { statements: Word[][]; nested: string[] } {
+// `escapes`: read `\"` inside double quotes as bash does. PowerShell closes the string there
+// (`"C:\repo\"`), so a guard that must not miss a command takes both (`readings`).
+export function tokenize(command: string, escapes = false): { statements: Word[][]; nested: string[] } {
   const nested: string[] = [];
   const src = extractHeredocs(command.replace(/\r\n/g, "\n").replace(/\\\n|`\n/g, " "), nested);
   const statements: Word[][] = [];
@@ -68,9 +68,11 @@ function tokenize(command: string): { statements: Word[][]; nested: string[] } {
     if (c === " " || c === "\t") endWord();
     else if (SEPARATORS.has(c)) endStatement();
     else if (c === "'" || c === '"') {
-      const close = src.indexOf(c, i + 1);
+      let close = src.indexOf(c, i + 1);
+      while (escapes && c === '"' && close !== -1 && /(?<!\\)(?:\\\\)*\\$/.test(src.slice(i + 1, close))) close = src.indexOf(c, close + 1);
       const end = close === -1 ? src.length : close;
-      const body = src.slice(i + 1, end);
+      const quoted = src.slice(i + 1, end);
+      const body = escapes && c === '"' ? quoted.replace(/\\"/g, '"') : quoted;
       if (c === '"' && /\$\(|`/.test(body)) nested.push(...substitutions(body));
       text += body;
       inWord = true;
@@ -92,6 +94,15 @@ function tokenize(command: string): { statements: Word[][]; nested: string[] } {
   }
   endStatement();
   return { statements, nested };
+}
+
+// The statements of both readings of `\"`: `git commit -m "fix \"x\"" && git push` hides its push
+// in the one that closes the string there.
+function readings(command: string): ReturnType<typeof tokenize> {
+  const plain = tokenize(command);
+  if (!command.includes('\\"')) return plain;
+  const bash = tokenize(command, true);
+  return { statements: [...plain.statements, ...bash.statements], nested: [...plain.nested, ...bash.nested] };
 }
 
 // A backslash-escaped backtick inside double quotes is a literal, not a substitution.
@@ -228,7 +239,7 @@ const runnable = (word: string) => {
 // `bash -c "…"`, `pwsh -Command "…"`, `cmd /c …`, `eval "…"`, `iex '…'` run their argument. A value
 // assigned in the command that starts with a command (`M="gh pr merge 1"; $M`) may run as `$M`,
 // and an alias definition runs its body later: both are read as the command they hold.
-function nestedOf(words: Word[], nested: string[]): void {
+export function nestedOf(words: Word[], nested: string[]): void {
   for (let i = 0; i < words.length; i++) {
     const name = commandName(words[i].text);
     if (EVALUATORS.has(name)) nested.push(words.slice(i + 1).map((w) => w.text).join(" "));
@@ -252,7 +263,7 @@ function nestedOf(words: Word[], nested: string[]): void {
 // Pure. Which remote actions does this shell command perform?
 export function remoteActions(command: string, depth = 0): RemoteAction[] {
   const found = new Set<RemoteAction>();
-  const { statements, nested } = tokenize(command);
+  const { statements, nested } = readings(command);
   for (const words of statements) {
     statementActions(words, found);
     nestedOf(words, nested);
@@ -271,8 +282,8 @@ export function remoteActions(command: string, depth = 0): RemoteAction[] {
 // front (`sudo -u me rm`, `xargs rm`). For agents that run commands unasked (native-hook.ts).
 // A guard against the honest shortcut, not a boundary: a script or `find -delete` passes.
 const RUNNERS = new Set(["sudo", "doas", "command", "exec", "nohup", "env", "xargs", "time", "nice"]);
-export function recursiveRemoval(command: string, depth = 0): boolean {
-  const { statements, nested } = tokenize(command);
+export function recursiveRemoval(command: string, forced = true, depth = 0): boolean {
+  const { statements, nested } = readings(command);
   const bodies = [...nested];
   for (const words of statements) {
     nestedOf(words, bodies);
@@ -291,9 +302,33 @@ export function recursiveRemoval(command: string, depth = 0): boolean {
         force ||= word.includes("f");
       }
     }
-    if (recursive && force) return true;
+    if (recursive && (force || !forced)) return true;
   }
-  return depth < 3 && bodies.some((body) => recursiveRemoval(body, depth + 1));
+  return depth < 3 && bodies.some((body) => recursiveRemoval(body, forced, depth + 1));
+}
+
+// The files that commands which print a file (`cat`, `head`, `grep`) name in this command, read with
+// the same nesting. For a host whose file rules do not reach its shell (native-hook.ts, agy). A
+// search pattern is not a file: `grep secret src` reads `src`. A guard, not a boundary: a script,
+// `git show HEAD:.env`, a wildcard, or a recursive search over a folder passes.
+const PRINTERS = new Set(["cat", "bat", "less", "more", "head", "tail", "nl", "tac", "strings", "xxd", "od", "hexdump", "base64"]);
+const SEARCHERS = new Set(["grep", "egrep", "fgrep", "rg", "sed", "awk", "jq"]);
+const PATTERN_OPTION = /^(?:-[a-zA-Z]*[ef]|--regexp(?:=.*)?|--file(?:=.*)?|--expression(?:=.*)?)$/;
+export function printedFiles(command: string, depth = 0): string[] {
+  const { statements, nested } = readings(command);
+  const bodies = [...nested];
+  const files: string[] = [];
+  for (const words of statements) {
+    nestedOf(words, bodies);
+    const texts = words.slice(commandIndex(words)).map((w) => w.text);
+    const at = RUNNERS.has(commandName(texts[0] ?? "")) ? texts.findIndex((w) => PRINTERS.has(commandName(w)) || SEARCHERS.has(commandName(w))) : 0;
+    const name = commandName(texts[at] ?? "");
+    if (!PRINTERS.has(name) && !SEARCHERS.has(name)) continue;
+    const rest = texts.slice(at + 1);
+    const named = rest.filter((w) => !w.startsWith("-")).map((w) => w.replace(/^\d*[<>]+/, "")).filter(Boolean);
+    files.push(...(SEARCHERS.has(name) && !rest.some((w) => PATTERN_OPTION.test(w)) ? named.slice(1) : named));
+  }
+  return depth < 3 ? [...files, ...bodies.flatMap((body) => printedFiles(body, depth + 1))] : files;
 }
 
 // A git hook is never skipped, asked or not (CLAUDE.md §Hard rules). The shapes read here:
@@ -316,6 +351,9 @@ const HOOK_REMOVERS = new Set(["rm", "mv", "unlink", "rmdir", "del", "erase", "r
 const dropsExec = (mode: string) => /^0?[0246]{3}$/.test(mode) || mode.split(",").some((clause) => /^[ugoa]*(?:-[a-zA-Z]*x|=[rwst]*)$/.test(clause));
 // Git takes a unique prefix of a long option.
 const abbreviates = (word: string, flag: string, least: number) => word.length >= least && flag.startsWith(word);
+
+// Commands that never run their arguments.
+const DATA_COMMANDS = new Set(["rg", "grep", "egrep", "fgrep", "git", "echo", "printf", "jq", "cat", "wc", "which", "head", "tail", "ls"]);
 
 // `seen.env`: an earlier statement exported an off switch, so it reaches this one.
 function statementBypass(words: Word[], seen: { env: boolean }, depth: number): boolean {
@@ -363,7 +401,7 @@ function statementBypass(words: Word[], seen: { env: boolean }, depth: number): 
 // Pure. Does this shell command skip a git hook? Statements are read in order: an off switch
 // exported after the commit reaches nothing.
 export function hookBypasses(command: string, depth = 0, seen = { env: false }): boolean {
-  const { statements, nested } = tokenize(command);
+  const { statements, nested } = readings(command);
   for (const words of statements) {
     if (statementBypass(words, seen, depth)) return true;
     const bodies: string[] = [];
@@ -371,420 +409,6 @@ export function hookBypasses(command: string, depth = 0, seen = { env: false }):
     if (depth < 3 && bodies.some((body) => hookBypasses(body, depth + 1, seen))) return true;
   }
   return depth < 3 && nested.some((body) => hookBypasses(body, depth + 1, seen));
-}
-
-// Plan 045, the factory grant (spec D6). Under a grant only two exact shapes publish, each as the
-// whole command: `git push [-u] origin <grant branch>` and a draft PR from that branch to the grant
-// repo. Any other push or PR form, any merge, ready or API write, and any git or gh run this
-// reader cannot vouch for (an alias, a non-read gh command, a command word built at run time) is
-// denied. This is a guard against honest mistakes and the shapes the tests name, not a boundary:
-// shell, git and PowerShell can build a command line in more ways than a reader can follow (spec
-// D7). The boundary is GitHub: a repo-scoped token and the base branch's required review.
-export type FactoryItem =
-  | { kind: "push"; canonical: boolean; force: boolean; remote?: string; refspecs: string[] }
-  | { kind: "pr-create"; canonical: boolean; draft: boolean; head?: string; repo?: string }
-  | { kind: "other"; what: string }
-  | { kind: "pr-ready" | "pr-merge" | "api-write" | "unknown" };
-
-// `--all`, `--branches`, `--tags`, `--follow-tags` push more than one ref: `*` matches no grant.
-const PUSH_WIDE = /^--(?:all|branches|tags|follow-tags)$/;
-const PUSH_VALUE_OPTIONS = new Set(["-o", "--push-option", "--receive-pack", "--exec", "--repo"]);
-const FACTORY_HINT = /\bpush\b|\bgh(?:\.exe)?\b/i;
-const REMOTE_WORD = /^(?:push|pr|api|merge)$/i;
-// Git ignores an alias named like a builtin (git-config, ALIASES), so a builtin is never an alias.
-// Builtins that publish (send-pack, http-push, send-email, svn, p4) are left out on purpose.
-const GIT_BUILTINS = new Set(
-  ("add am annotate apply archive bisect blame branch bundle cat-file check-attr check-ignore check-mailmap check-ref-format " +
-    "checkout checkout-index cherry cherry-pick clean clone column commit commit-graph commit-tree config count-objects " +
-    "describe diff diff-files diff-index diff-tree difftool fetch for-each-ref format-patch fsck gc grep hash-object help " +
-    "init interpret-trailers log ls-files ls-remote ls-tree maintenance merge merge-base merge-file merge-tree mergetool " +
-    "mktag mktree mv name-rev notes prune pull push range-diff read-tree rebase reflog remote repack replace rerere reset " +
-    "restore rev-list rev-parse revert rm shortlog show show-branch show-ref sparse-checkout stash status stripspace " +
-    "submodule switch symbolic-ref tag update-index update-ref var verify-commit verify-tag version whatchanged worktree write-tree").split(" "),
-);
-// gh commands that only read; `null` allows every subcommand. Anything else, an alias included,
-// is outside a grant.
-const GH_READ = new Map<string, readonly string[] | null>([
-  ["pr", ["view", "list", "status", "checks", "diff"]],
-  ["issue", ["view", "list", "status"]],
-  ["repo", ["view"]],
-  ["run", ["view", "list", "watch"]],
-  ["workflow", ["view", "list"]],
-  ["release", ["view", "list"]],
-  ["auth", ["status"]],
-  ["search", null],
-  ["status", null],
-]);
-const PR_FLAGS = new Set(["--draft", "-d", "--fill", "--fill-first", "--fill-verbose"]);
-const PR_VALUE_FLAGS = ["--title", "-t", "--body", "-b", "--body-file", "-F", "--base", "-B", "--head", "-H", "--repo", "-R", "--label", "-l", "--assignee", "-a", "--reviewer", "-r", "--milestone", "-m"];
-const WRAPPERS = new Set(["xargs", "sudo", "doas", "env", "time", "timeout", "nohup", "nice", "command", "exec", "watch"]);
-// Commands that never run their arguments: a quoted `"gh pr merge 1"` or a bare `gh` given to them
-// is data. git runs text only through settings and aliases, which gitReading and gitNested read.
-const DATA_COMMANDS = new Set(["rg", "grep", "egrep", "fgrep", "git", "echo", "printf", "jq", "cat", "wc", "which", "head", "tail", "ls"]);
-// Quoted text that holds a gh or git push command line.
-const QUOTED_REMOTE = /\bgh(?:\.exe)?\s+\w|\bgit(?:\.exe)?\b[\s\S]*\bpush\b/i;
-const holdsRemote = (text: string) => /\s/.test(text) && QUOTED_REMOTE.test(text.replace(/\\/g, ""));
-
-// A refspec's destination: `src:dst` lands on dst, a bare ref on its own name.
-const destinationOf = (refspec: string) => refspec.slice(refspec.indexOf(":") + 1).replace(/^refs\/heads\//, "");
-
-const isRunPrefix = (w: Word) => WRAPPERS.has(commandName(w.text)) || w.text.startsWith("-") || /^\d/.test(w.text) || (w.raw && ASSIGNMENT.test(w.text));
-
-// The word the statement finally runs, past its `VAR=value` prefix and wrappers such as timeout.
-function runIndex(words: Word[]): number {
-  let i = commandIndex(words);
-  while (i < words.length && isRunPrefix(words[i])) i++;
-  return i;
-}
-
-const runName = (words: Word[]) => commandName(words[runIndex(words)]?.text ?? "");
-
-// Does the statement run words[i], directly or through a wrapper such as xargs or timeout?
-function runsAt(words: Word[], i: number): boolean {
-  const c = commandIndex(words);
-  return i >= c && words.slice(c, i).every(isRunPrefix);
-}
-
-// git or gh named by a command the reader does not know (`find -exec`, `stdbuf`) may run.
-function hiddenRun(words: Word[], tool: string, items: FactoryItem[]): void {
-  if (!DATA_COMMANDS.has(runName(words))) items.push({ kind: "other", what: `${tool} run by ${runName(words) || "a command"}, which the gate does not read` });
-}
-
-function pushItem(rest: string[], force: boolean, shaped: boolean): FactoryItem {
-  const positional: string[] = [];
-  let remote: string | undefined;
-  let wide = false;
-  for (let k = 0; k < rest.length; k++) {
-    const w = rest[k];
-    if (FORCE_WORD.test(w) || FORCE_CONFIG.test(w)) force = true;
-    if (w === "-u" || w === "--set-upstream") continue;
-    if (!w.startsWith("-")) {
-      positional.push(w);
-      continue;
-    }
-    shaped = false;
-    if (PUSH_WIDE.test(w)) wide = true;
-    const [repo, consumed] = optionValue(rest, k, ["--repo"]);
-    if (repo !== undefined) remote = repo;
-    if (PUSH_VALUE_OPTIONS.has(w)) k += consumed || 1;
-  }
-  remote ??= positional.shift();
-  const refspecs = wide ? [...positional, "*"] : positional;
-  return { kind: "push", canonical: shaped && !force && remote !== undefined && refspecs.length === 1, force, refspecs, ...(remote !== undefined && { remote }) };
-}
-
-function gitReading(words: Word[], i: number, items: FactoryItem[]): void {
-  let force = false;
-  let j = i + 1;
-  for (; j < words.length && words[j].text.startsWith("-"); j++) {
-    if (!GIT_VALUE_OPTIONS.has(words[j].text)) continue;
-    const value = words[j + 1]?.text ?? "";
-    if (words[j].text === "-c" && FORCE_CONFIG.test(value)) force = true;
-    // `-c core.pager='gh pr merge 1'`: a setting git runs (aliases are read by gitNested).
-    if (words[j].text === "-c" && !/^alias\./i.test(value) && holdsRemote(value)) items.push({ kind: "unknown" });
-    j++;
-  }
-  const sub = words[j]?.text;
-  // Global options (`-C`, `-c`, `--git-dir=`) move where a push lands, so a push with any is not canonical.
-  if (sub === "push") return void items.push(pushItem(words.slice(j + 1).map((w) => w.text), force, i === 0 && j === i + 1));
-  if (sub === "subtree" && words.slice(j + 1).some((w) => w.text === "push")) return void items.push({ kind: "unknown" });
-  // `git config credential.helper '!gh pr merge 1'`: stored now, run by a later git call.
-  const rest = words.slice(j + 1).map((w) => w.text);
-  if (sub === "config" && !rest.some((w) => /^alias\./i.test(w)) && rest.some(holdsRemote)) items.push({ kind: "unknown" });
-  if (!runsAt(words, i)) return hiddenRun(words, "git", items);
-  if (sub === undefined ? words.slice(0, i).some((w) => commandName(w.text) === "xargs") : !GIT_BUILTINS.has(sub)) {
-    items.push({ kind: "other", what: `git ${sub ?? "fed by xargs"}, which is not a git builtin` });
-  }
-}
-
-function prItem(rest: string[], shaped: boolean): FactoryItem {
-  let draft = false;
-  let head: string | undefined;
-  let repo: string | undefined;
-  for (let k = shaped ? 2 : 0; k < rest.length; k++) {
-    const w = rest[k];
-    if (w === "--draft" || w === "-d") draft = true;
-    if (PR_FLAGS.has(w)) continue;
-    const [value, consumed] = optionValue(rest, k, PR_VALUE_FLAGS);
-    if (value === undefined) {
-      shaped = false;
-      continue;
-    }
-    if (/^(?:-H|--head)/.test(w)) head = value;
-    if (/^(?:-R|--repo)/.test(w)) repo = value;
-    k += consumed;
-  }
-  return { kind: "pr-create", canonical: shaped, draft, ...(head !== undefined && { head }), ...(repo !== undefined && { repo }) };
-}
-
-function ghReading(words: Word[], i: number, items: FactoryItem[]): void {
-  const rest = words.slice(i + 1).map((w) => w.text);
-  const plain = rest.filter((w, k) => !w.startsWith("-") && !/^(?:-R|--repo)$/.test(rest[k - 1] ?? ""));
-  if (plain[0] === "api") {
-    if (apiWrites(rest)) items.push({ kind: "api-write" });
-    return;
-  }
-  if (plain[0] === "pr" && plain[1] === "ready") return void items.push({ kind: "pr-ready" });
-  if (plain[0] === "pr" && plain[1] === "merge") return void items.push({ kind: "pr-merge" });
-  if (plain[0] === "pr" && (plain[1] === "create" || plain[1] === "new")) return void items.push(prItem(rest, i === 0 && rest[0] === "pr" && rest[1] === plain[1]));
-  if (!runsAt(words, i)) return hiddenRun(words, "gh", items);
-  const read = GH_READ.get(plain[0] ?? "");
-  if (read === undefined || (read !== null && !read.includes(plain[1] ?? ""))) {
-    items.push({ kind: "other", what: `gh ${plain.slice(0, 2).join(" ") || "with no subcommand"}, which is not a read-only gh command` });
-  }
-}
-
-// Pure. Every remote item this command performs, nested shells included; remote-looking text it
-// cannot parse is `unknown`, which no grant allows. Only a lone top-level statement can be canonical.
-export function factoryReading(command: string, depth = 0): FactoryItem[] {
-  const items: FactoryItem[] = [];
-  const { statements, nested } = tokenize(command);
-  let sawXargs = false;
-  let sawShell = false;
-  for (const words of statements) {
-    // `$G pr merge 1`, `"$GIT" push …`: the command word is built at run time.
-    const c = commandIndex(words);
-    if (words[c]?.text.includes("$") && words.slice(c + 1).some((w) => REMOTE_WORD.test(w.text))) items.push({ kind: "unknown" });
-    const run = runName(words);
-    const shell = INTERPRETERS.has(run) || EVALUATORS.has(run);
-    // `… | sh`, `… | iex`, `bash <<EOF`, `bash -s x`: a shell with no script or `-c` runs whatever
-    // reaches its stdin; `pwsh -EncodedCommand` runs base64 the gate cannot read.
-    const after = words.slice(runIndex(words) + 1).map((w) => w.text);
-    const windows = /^(?:pwsh|powershell|cmd)$/.test(run);
-    const unread =
-      after.every((w) => /^(?:-|\d*[<>])/.test(w)) ||
-      after.some((w) => w === "-" || (!windows && /^-[a-z]*s[a-z]*$/.test(w)) || (windows && /^-(?:e|ec|enc|encodedcommand)$/i.test(w)));
-    // `… | parallel`: the command line itself is built from stdin (xargs: after the loop).
-    if ((shell && unread) || run === "parallel") items.push({ kind: "other", what: "a shell or eval fed on its standard input" });
-    sawXargs ||= words.some((w) => commandName(w.text) === "xargs");
-    sawShell ||= words.some((w) => INTERPRETERS.has(commandName(w.text)) || EVALUATORS.has(commandName(w.text)));
-    // `env -S 'git push …'`, `watch 'gh pr merge 1'`: quoted text a command other than a reader runs.
-    // Shells, eval and gh are read by their own rules; the prefix assignments by nestedOf.
-    if (!shell && run !== "gh" && !DATA_COMMANDS.has(run) && words.slice(c).some((w) => holdsRemote(w.text))) items.push({ kind: "unknown" });
-    for (let i = 0; i < words.length; i++) {
-      const name = commandName(words[i].text);
-      if (name === "git") gitReading(words, i, items);
-      else if (name === "gh") ghReading(words, i, items);
-    }
-    nestedOf(words, nested);
-  }
-  // `… | xargs -I{} sh -c "{}"`: xargs builds the shell's script from stdin, whatever the
-  // placeholder (the tokenizer splits `{}` into its own statements, so this reads the whole command).
-  if (sawXargs && sawShell) items.push({ kind: "other", what: "a shell whose script xargs builds from its standard input" });
-  const lone = depth === 0 && statements.length === 1 && nested.length === 0;
-  for (const body of nested) {
-    const inner = depth < 3 ? factoryReading(body, depth + 1) : [];
-    items.push(...inner);
-    if (!inner.length && FACTORY_HINT.test(body)) items.push({ kind: "unknown" });
-  }
-  return lone ? items : items.map((item) => ("canonical" in item ? { ...item, canonical: false } : item));
-}
-
-// One git query in `dir`: its trimmed stdout, or null when it fails. Injected so tests need no repo.
-export type Git = (dir: string, args: string[]) => string | null;
-
-export const realGit: Git = (dir, args) => {
-  const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] });
-  return r.status === 0 ? r.stdout.trim() : null;
-};
-
-// Only `https://github.com/o/r(.git)`, optionally with credentials: an SSH host is whatever the
-// session's ssh config says, and the session can edit that.
-function namesRepo(url: string, repo: string): boolean {
-  const m = /^https:\/\/(?:[^@/]+@)?github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(url);
-  return !!m && m[1].toLowerCase() === repo.toLowerCase();
-}
-
-const PUSH_SHAPE = "a push in any other shape";
-const PR_SHAPE = "a PR in any other shape";
-
-// Where a push lands is read from git, never guessed. `get-url --push --all` applies
-// `pushInsteadOf` and lists every push URL, because git pushes to all of them.
-function pushRefusal(item: Extract<FactoryItem, { kind: "push" }>, grant: Grant, git: Git, cwd: string): string | null {
-  if (item.force) return "a force push or delete";
-  if (item.remote !== undefined && /[:/@]/.test(item.remote)) return `a push to the URL ${item.remote}`;
-  const outside = item.refspecs.find((r) => r !== "HEAD" && destinationOf(r) !== grant.branch);
-  if (outside !== undefined) return `a push to ${outside === "*" ? "every branch or tag" : destinationOf(outside)}`;
-  if (item.remote !== undefined && item.remote !== "origin") return `a push to the remote ${item.remote}`;
-  if (!item.canonical || item.refspecs[0] !== grant.branch) return PUSH_SHAPE;
-  const urls = git(cwd, ["remote", "get-url", "--push", "--all", "origin"])?.split("\n").map((u) => u.trim()).filter(Boolean) ?? [];
-  if (!urls.length) return "a push to an origin whose URL git cannot read";
-  const stray = urls.find((u) => !namesRepo(u, grant.repo));
-  if (stray !== undefined) return `a push to ${stray}`;
-  // An explicit `<src>` lands where `remote.origin.push` maps it, and a `.git/remotes` or
-  // `.git/branches` file can carry its own `Push:` lines. A path git cannot give is no such file.
-  if (git(cwd, ["config", "--get-all", "remote.origin.push"])) return "a push through a remote.origin.push mapping";
-  for (const legacy of ["remotes/origin", "branches/origin"]) {
-    const path = git(cwd, ["rev-parse", "--git-path", legacy]);
-    if (path && existsSync(resolve(cwd, path))) return "a push through a legacy remotes file";
-  }
-  return null;
-}
-
-function refusalOf(item: FactoryItem, grant: Grant, git: Git, cwd: string): string | null {
-  switch (item.kind) {
-    case "push":
-      return pushRefusal(item, grant, git, cwd);
-    case "pr-create":
-      if (item.head !== undefined && item.head !== grant.branch) return `a PR from ${item.head}`;
-      if (item.repo !== undefined && item.repo.toLowerCase() !== grant.repo.toLowerCase()) return `a PR on ${item.repo}`;
-      return item.canonical && item.draft && item.head !== undefined && item.repo !== undefined ? null : PR_SHAPE;
-    case "pr-ready":
-      return "marking a PR ready for review";
-    case "pr-merge":
-      return "a merge";
-    case "api-write":
-      return "a gh api write";
-    case "other":
-      return item.what;
-    case "unknown":
-      return "a remote command the gate cannot read";
-  }
-}
-
-const FINAL_STEP = new Set(["a merge", "marking a PR ready for review"]);
-
-// A merge or ready is not a doubt to note: the session ends at the draft PR and never offers them.
-// An in-scope action in the wrong shape gets the exact command, so the session can go on.
-function factoryReason(grant: Grant, what: string): string {
-  const head = `The factory grant for ${grant.ticket} covers commits, a push of ${grant.branch} to ${grant.repo} and a draft PR from it; ${what} is outside it. `;
-  if (what === PUSH_SHAPE) return head + `Run the push as a command of its own, exactly: git push -u origin ${grant.branch}`;
-  if (what === PR_SHAPE) return head + `Run it as a command of its own, exactly: gh pr create --draft --head ${grant.branch} -R ${grant.repo} --title "<title>" --body-file <file> (no other flags, pipes or $(…)).`;
-  if (FINAL_STEP.has(what)) return head + "A factory session ends at the draft PR: the merge is the user's, outside the session. Do not retry it, ask for it, offer it or note it anywhere.";
-  return head + "The merge is always the user's. Do not retry it in another form: note it in dudas.md, and stop if it blocks the ticket.";
-}
-
-// Pure given `git`. The first item outside the grant, as a short phrase, or null when all fit. A
-// merge or ready speaks first: its reason ends the matter, whatever else the command does.
-function factoryRefusal(items: FactoryItem[], grant: Grant, git: Git, cwd: string): string | null {
-  const final = (item: FactoryItem) => item.kind === "pr-merge" || item.kind === "pr-ready";
-  for (const item of [...items.filter(final), ...items.filter((item) => !final(item))]) {
-    const what = refusalOf(item, grant, git, cwd);
-    if (what) return what;
-  }
-  return null;
-}
-
-// The gate's verdict for these items under a grant: a denial reason, or null to let it run.
-export function factoryVerdict(items: FactoryItem[], grant: Grant, git: Git, cwd: string): string | null {
-  const what = factoryRefusal(items, grant, git, cwd);
-  return what ? factoryReason(grant, what) : null;
-}
-
-// D5, best-effort (spec D6): setting the variable from a session would mint a grant for a child
-// `claude`. Read from what the shell runs, like remoteActions: a commit message or a heredoc of data
-// that names it is not an assignment, and reading it stays free. A program that sets it (python, a
-// script file) or a file written in one call and copied in a later one is out of reach.
-const GRANT_VAR = "PONEGLYPH_FACTORY";
-const GRANT_PREFIX = "PONEGLYPH_";
-// `setx` is Windows' persistent user env: every process started later inherits it.
-const SHELL_ENV_WRITERS = new Set(["export", "unset", "declare", "typeset", "readonly", "local", "env", "sudo", "doas", "setx"]);
-// Settings and shell start-up files: a child `claude` or shell loads what is written there.
-const GRANT_FILE = /(?:^|[\\/\s>'"=])(?:settings[\w.-]*\.json|\.zshenv|\.zshrc|\.zprofile|\.zlogin|\.bashrc|\.bash_profile|\.bash_login|\.bash_aliases|\.profile|\.envrc|config\.fish|[\w.]*profile\.ps1)\b/i;
-const unquoted = (text: string) => text.replace(/["'\\`]/g, "");
-// What may splice more name onto a partial one: `PONEGLYPH_$V`, `PONEGLYPH_FACT"ORY"`,
-// `PONEGLYPH_FACT\ORY`, and the end of a word, since the tokenizer cuts `PONEGLYPH_FACTOR{Y,}` at
-// the brace.
-const SPLICE = /^(?:[$`{[*?"'\\]|$)/;
-
-// The escapes a shell (`$'\x5f'`), printf (`\137`) or a JSON loader (`_`) decodes, so the
-// name they spell is read as written. Used by the mint check only.
-const decodeEscapes = (text: string) =>
-  text.replace(/\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|([0-7]{3}))/g, (_, x, u, o) => String.fromCharCode(parseInt(x ?? u ?? o, x || u ? 16 : 8)));
-
-const GRANT_ROOT = GRANT_PREFIX.slice(0, -1);
-
-// The grant's name, in any case (Windows env names ignore it), or a partial one the shell may
-// complete at run time (`PONEGLYPH${U}FACTORY` too). Other PONEGLYPH_ variables stay free:
-// sessions set them for evals and tests.
-function namesGrant(text: string): boolean {
-  const upper = text.toUpperCase();
-  const rest = GRANT_VAR.slice(GRANT_PREFIX.length);
-  for (let at = upper.indexOf(GRANT_ROOT); at !== -1; at = upper.indexOf(GRANT_ROOT, at + 1)) {
-    const next = at + GRANT_ROOT.length;
-    if (upper[next] !== "_") {
-      if (/^[$`{\\]$/.test(upper[next] ?? "")) return true;
-      continue;
-    }
-    const name = /^\w*/.exec(upper.slice(next + 1))![0];
-    if (name === rest || (rest.startsWith(name) && SPLICE.test(upper[next + 1 + name.length] ?? ""))) return true;
-  }
-  return false;
-}
-
-// Where a command writes: a redirect target, and the files of `tee` or `sed -i`/`perl -i`. A read
-// (`grep PONEGLYPH_ ~/.zshrc`) names the file without writing it.
-function writeTargets(statements: Word[][]): string[] {
-  const words = statements.flat().map((w) => w.text);
-  const targets = words.flatMap((w, k) => {
-    const at = w.lastIndexOf(">");
-    return at === -1 ? [] : [at === w.length - 1 ? (words[k + 1] ?? "") : w.slice(at + 1)];
-  });
-  for (const s of statements) {
-    const i = s.findIndex((w) => ["tee", "sed", "perl"].includes(commandName(w.text)));
-    if (i === -1) continue;
-    const rest = s.slice(i + 1).map((w) => w.text);
-    if (commandName(s[i].text) === "tee" || rest.some((w) => /^(?:-i|--in-place)/.test(w))) targets.push(...rest);
-  }
-  return targets;
-}
-
-function statementMints(words: Word[]): boolean {
-  const prefix = commandIndex(words);
-  // The statement runs the writer: `echo export VAR=x` only prints.
-  const name = commandName(words[prefix]?.text ?? "");
-  // macOS `launchctl setenv` reaches every app launched later; `getenv` only reads.
-  const writer = SHELL_ENV_WRITERS.has(name) || (name === "launchctl" && /^(?:setenv|unsetenv)$/.test(words[prefix + 1]?.text ?? ""));
-  return words.some((w, k) => {
-    const text = w.text;
-    return (
-      // `VAR=… cmd`: an assignment only counts in the statement's prefix, so `rg VAR= .` is a search.
-      (k < prefix && text.toUpperCase().startsWith(`${GRANT_VAR}=`)) ||
-      (writer && namesGrant(text)) ||
-      // PowerShell's env: drive (Set-Item, Remove-Item and their aliases) names it as `env:VAR`.
-      (/(?:^|[\s:])env:/i.test(text) && !text.startsWith("$") && namesGrant(text)) ||
-      // PowerShell `$env:VAR='…'` or `$env:VAR = '…'`.
-      (/^\$env:/i.test(text) && namesGrant(text) && (text.includes("=") || words[k + 1]?.text.startsWith("="))) ||
-      // `[Environment]::SetEnvironmentVariable('VAR', …)`: the `(` splits it into two statements.
-      (/SetEnvironmentVariable$/i.test(text) && k === words.length - 1)
-    );
-  });
-}
-
-function mints(command: string, depth = 0): boolean {
-  const { statements, nested } = tokenize(command);
-  // `printf 'export …' >> ~/.zshenv`, `… | tee .claude/settings.local.json`: a grant written to a
-  // file a later session loads. Read from what the shell runs, so a heredoc of data stays free.
-  const ran = statements.flat().map((w) => w.text);
-  // A heredoc body is data, except when the command writes it into one of those files.
-  if (writeTargets(statements).some((t) => GRANT_FILE.test(t)) && (ran.some(namesGrant) || namesGrant(command))) return true;
-  for (let s = 0; s < statements.length; s++) {
-    const words = statements[s];
-    if (statementMints(words)) {
-      const setter = /SetEnvironmentVariable$/i.test(words.at(-1)?.text ?? "");
-      if (!setter || namesGrant(statements[s + 1]?.[0]?.text ?? "")) return true;
-    }
-    nestedOf(words, nested);
-  }
-  return nested.some((body) => (depth < 3 ? mints(body, depth + 1) : namesGrant(body)));
-}
-const MINT_REASON = "Setting, exporting or unsetting PONEGLYPH_FACTORY, or writing it into a settings or shell start-up file, is denied in every session: only the launcher sets it, the grant that lets a session publish. Do not retry it in another form; tell the user.";
-
-function writeFactoryLog(cwd: unknown, line: string): void {
-  try {
-    const path = learnedLog(cwd, "factory-gate.log");
-    mkdirSync(dirname(path), { recursive: true });
-    appendFileSync(path, line + "\n", "utf8");
-  } catch {
-    // the log never decides a verdict
-  }
-}
-
-export interface GateDeps {
-  env: Record<string, string | undefined>;
-  git: Git;
-  now: number;
-  log: (cwd: unknown, line: string) => void;
 }
 
 // An order, not a mention: "arregla el push al array", "voy a mergear" or "Explícame gh pr merge."
@@ -797,10 +421,20 @@ const PUSH_WORD = String.raw`(?:push|pus|puch)`;
 const PR = String.raw`(?:prs?|pull requests?)`;
 // An article, a count or both: «las 2 PR», «las dos PR», «both PRs».
 const ARTICLE = String.raw`(?:(?:la|las|una|unas|el|los|esta|estas|the|this|these|a)(?:\s+(?:\d+|dos|tres|ambas))?|\d+|dos|tres|ambas|both|two)`;
+// `--force` counts only as part of a push order: «explícame --force» or «npm i --force» name
+// another thing. No conjunction or negation may sit between the push and it.
+const NEXT_ORDER = String.raw`(?:^\s*|[.!;:,\n]\s*|\b(?:y|e|and|luego|then|commit|please|ok|vale|si|yes)\s+)`;
+const FORCED_GAP = String.raw`(?:(?!(?:y|e|and|luego|then|que|si|if|no|not|sin|nunca|never|without|pero|but|en|evita\w*|quita\w*|salvo|excepto|menos|instead|rather|except|avoid\w*)\b)[^\s,;!]*[^\s,;!.]\s+){0,8}?`;
+// The flag may come after what is pushed («haz push de la rama --force»). The bare word counts only
+// right after the push or after «con»: «haz push de la rama force-update» names a branch.
+const FORCED = String.raw`(?:${FORCED_GAP}(?:(?:con|with)\s+)?--force(?:-with-lease|-if-includes)?|(?:${FORCED_GAP}(?:con|with)\s+)?(?:force(?:-with-lease|-if-includes)?|forzad[oa]|forzando))(?![-\w])`;
+// «git push --force es peligroso» says something about it and orders nothing.
+const NO_REMARK = String.raw`(?!\s+(?:es|esta|son|seria|puede|is|are|was|would|can)\b)`;
 const INTENT: Record<RemoteAction, RegExp> = {
   push: new RegExp(
     [
       String.raw`\b${ORDER}\s+(?:(?:el|un|the|a)\s+)?(?:git\s+)?${PUSH_WORD}\b`,
+      String.raw`^\s*(?:git\s+)?push\s*[.!]*\s*$`,
       String.raw`\bpush(?:ea|eas|eame|ealo|eala|ealos|ealas|ear)\b`,
       String.raw`\bpush\s+(?:it|this|that|now|ya)\b`,
       String.raw`\b(?:y|e|and|then|luego)\s+(?:el\s+)?push\b`,
@@ -810,7 +444,15 @@ const INTENT: Record<RemoteAction, RegExp> = {
     ].join("|"),
     "giu",
   ),
-  "push-force": /\b(?:force[- ]push|push\s+(?:--)?force\w*|push\s+forzad[oa]|forza\w*\s+(?:el\s+)?push|fuerza\s+(?:el\s+)?push)\b|--force(?:-with-lease)?\b|(?:^|[.!;:,]\s*|\b(?:y|e|and|luego|then)\s+)(?:borra(?:la|las)?|delete)\s+(?:(?:la|las|esa|esas|the)\s+)?(?:\d+\s+)?(?:ramas?\s+remotas?|remote\s+branch(?:es)?)\b/giu,
+  "push-force": new RegExp(
+    [
+      String.raw`(?:\b${ORDER}\s+(?:(?:el|un|the|a)\s+)?(?:git\s+)?${PUSH_WORD}|\bpushe(?:a|ame|alo|ala|alos|alas|ar)|${NEXT_ORDER}(?:git\s+)?${PUSH_WORD})\s+${FORCED}${NO_REMARK}`,
+      String.raw`(?:\b${ORDER}\s+(?:(?:el|un|the|a)\s+)?|${NEXT_ORDER})force[- ]push\b${NO_REMARK}`,
+      String.raw`\b(?:forza\w*|fuerza)\s+(?:el\s+)?push\b`,
+      String.raw`${NEXT_ORDER}(?:borra(?:la|las)?|delete)\s+(?:(?:la|las|esa|esas|the)\s+)?(?:\d+\s+)?(?:ramas?\s+remotas?|remote\s+branch(?:es)?)\b`,
+    ].join("|"),
+    "giu",
+  ),
   "pr-create": new RegExp(
     [
       String.raw`\b(?:crea|abre|haz|monta|create|open|make)\w*\s+(?:${ARTICLE}\s+)?${PR}\b`,
@@ -840,6 +482,13 @@ const LIST_ITEM: Record<Exclude<RemoteAction, "push-force">, RegExp> = {
   "pr-create": new RegExp(String.raw`\b${PR}\b`, "iu"),
   "pr-merge": /\bmerge/iu,
 };
+// «mergea dev en mi rama», «haz merge de main»: a local merge publishes nothing, so it leaves the
+// text before any order is looked for. Told by what is merged (a base branch) or by where to (the
+// user's own branch); a phrase that names a PR is never one.
+const LOCAL_MERGE = new RegExp(
+  String.raw`\b(?:merg\w*|fusion\w*)(?:\s+(?:(?:de|con|from|with)\s+)?(?:(?:la|the)\s+)?(?:(?:rama|branch)\s+)?(?:(?:(?:los|the)\s+)?(?:cambios|changes|commits)\s+(?:de|from)\s+)?(?:origin\/)?(?:dev|develop|main|master)\b|(?:(?!\b(?:y|e|and|luego|then|prs?|pull)\b)[^,.;!?\n])*?\s(?:en|a|con|sobre|in|into|to|with)\s+(?:(?:mi|tu|esta|my|your|this)\s+(?:rama|branch)|la\s+rama\s+(?:actual|local)|the\s+(?:current|local)\s+branch|local)\b)`,
+  "giu",
+);
 // What Claude offers in first person, as a question or not: «¿Hago push?», «la subo y abro la PR».
 const OFFER: Record<Exclude<RemoteAction, "push-force">, RegExp> = {
   push: /\b(?:hago|hacemos|lanzo)\s+(?:(?:el|un)\s+)?push\b|\bpush(?:eo|eamos)\b|\bsubo\s+(?:(?:la|las|los|el)\s+)?(?:rama|cambios?|commits?)\b|\bsubo\s+(?:a|al)\s+(?:origin|remoto|github)\b|\b(?:shall|should|can) i push\b/giu,
@@ -854,7 +503,7 @@ const NAMES: Record<Exclude<RemoteAction, "push-force">, RegExp> = {
 };
 // An AskUserQuestion answer made only of action words («Push y PR», «Mergear») names its choice;
 // one that opens with assent is read by ANSWER_ASSENT below.
-const ANSWER_WORD = /^(?:push\w*|pus|sub\w*|abr\w*|cre\w*|prs?|pull|requests?|merg\w*|fusion\w*|haz|hacer|y|e|and|then|luego|la|las|el|los|una|un|the|a|si|yes|ok|rama|cambios?|ya|now)$/u;
+const ANSWER_WORD = /^(?:push\w*|pus|sub\w*|abr\w*|cre\w*|prs?|pull|requests?|merg\w*|fusion\w*|haz|hacer|y|e|and|then|luego|la|las|el|los|una|un|the|a|si|yes|ok|rama|cambios?|ya|ahora|now)$/u;
 const NEGATION_BEFORE = /\b(?:no|sin|nunca|ni|don'?t|do not|never|without|antes\s+de|todavia\s+no|aun\s+no|before|not\s+yet)\b(?:\s+\S+){0,3}\s*$/i;
 const CLAUSE_START = /[\s\S]*(?:[,;.!\n]|\bpero\b|\bbut\b)/i;
 const SENTENCE_START = /[\s\S]*(?:[;.!\n]|\bpero\b|\bbut\b)/i;
@@ -872,13 +521,53 @@ const ASSENT = new RegExp(String.raw`^[\s¡!]*${AFFIRMATIVE}(?:[\s,!]+${AFFIRMAT
 const DEFERS = /\b(?:pero|but)\s+(?:antes|primero|first)\b(?!\s+de\b)/i;
 // An AskUserQuestion answer that opens with assent and names the action chooses it («Sí, push
 // ahora»): no word list to keep up, unlike ANSWER_WORD. The assent is its own clause or sits right
-// before the action, because folded «si pasan los tests, push» (if) reads like «sí». What follows
+// before the action or its verb, because folded «si pasan los tests, push» (if) reads like «sí». What follows
 // it may put the action off or tie it to a condition («Sí, push después de revisar», «Sí, push si
 // pasa el CI»); a final «luego» defers on both paths («push y luego PR» does not).
-const ANSWER_ASSENT = new RegExp(String.raw`^[\s¡!]*${AFFIRMATIVE}(?:[\s,!]+${AFFIRMATIVE})*(?:\s*[,.;:!]|\s+(?=push|sub|prs?\b|pull|merg|fusion))`, "iu");
+const ANSWER_ASSENT = new RegExp(String.raw`^[\s¡!]*${AFFIRMATIVE}(?:[\s,!]+${AFFIRMATIVE})*(?:\s*[,.;:!]|\s+(?=push|sub|prs?\b|pull|merg|fusion|haz\b|abre|crea))`, "iu");
 const ANSWER_LATER = /\b(?:despues|mas\s+tarde|manana|cuando|luego\s+de|tras|en\s+cuanto|hasta|si|if|unless|until|later|tomorrow|when|after|once)\b/i;
 // Inside a parenthesis only: «(sin merge)» narrows the label, «(no ahora)» and «(pero…)» take it back.
 const ASIDE_REFUSES = /\b(?:pero|but|no|not|todavia|aun|yet)\b/i;
+
+// In a prompt only a time puts an order off: «haz push si pasa el CI» is an order whose condition the
+// agent checks. «esta mañana» and «por la mañana» are not tomorrow, and «los cambios de esta tarde»
+// says which changes.
+const DAY = String.raw`(?:lunes|martes|miercoles|jueves|viernes|sabado|domingo)`;
+const WEEKDAY = String.raw`(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)`;
+const OTHER_TIME = new RegExp(
+  [
+    String.raw`(?<!\b(?:esta|la)\s)\bmanana\b`,
+    String.raw`\bmas\s+tarde\b|(?<!\bde\s)\besta\s+(?:tarde|noche)\b`,
+    String.raw`\bel\s+(?:proximo\s+)?${DAY}\b|\b(?:proxim[oa]\s+\w+|(?:semana|mes|${DAY})\s+que\s+viene)\b`,
+    String.raw`\b(?:dentro\s+de|en)\s+(?:\d+|un[oa]?s?|dos|tres|media|un\s+par\s+de)\s*(?:minutos?|min|horas?|h|dias?|semanas?|rato|ratito)\b`,
+    String.raw`\b(?:tomorrow|tonight|later)\b|\b(?:on|next)\s+(?:${WEEKDAY}|week|month)\b|\bin\s+(?:\d+|an?|two|three)\s+(?:minutes?|hours?|days?|weeks?|while)\b`,
+    String.raw`\b(?:pero|but)\s+(?:(?:no|not)\s+(?:ahora|now|yet|todavia|aun)|(?:todavia|aun)\s+no)\b`,
+    String.raw`\bluego\s*[.;!]?\s*$`,
+  ].join("|"),
+  "i",
+);
+// The rest of the same time («mañana por la mañana», «mañana a las 9»): no clause of its own.
+const TIME_TAIL = /^(?:[\s,]*(?:por\s+la\s+\w+|a\s+las?\s+\S+|a\s+(?:primera|ultima)\s+hora|today|morning|mejor|sin\s+falta|porfa|por\s+favor|please|vale|ok|no))*/i;
+
+// Drops what each sentence leaves for another time: the whole sentence («haz push y abre la PR
+// mañana»), or from the time on when it opens a clause of its own («haz push y mañana mergeas»).
+// In a reply (`assent`) a comma opens nothing: «sí, mañana por la mañana» says when.
+function undeferred(text: string, assent = false): string {
+  const opens = assent ? /\b(?:y|e|and|luego|then|que|porque|because)\s*$/i : /(?:,|\b(?:y|e|and|luego|then|que|porque|because))\s*$/i;
+  return text
+    // «haz push. Pero mañana» is one order. The dot of `config.ts` ends no sentence.
+    .replace(/[.;!]\s+(?=(?:pero|but)\b)/gi, " ")
+    .split(/(?<=[;!\n]|\.(?=\s|$))/)
+    .map((sentence) => {
+      const time = OTHER_TIME.exec(sentence);
+      if (!time) return sentence;
+      const before = sentence.slice(0, time.index);
+      if (opens.test(before) && /\w/.test(sentence.slice(time.index + time[0].length).replace(TIME_TAIL, ""))) return before.replace(opens, "");
+      // «haz push ahora y abre la PR más tarde»: what is for now stays.
+      return /^(.*\b(?:ahora|now)\b.*?)(?:,|\b(?:y|e|and|luego|then)\b)/i.exec(before)?.[1] ?? " ";
+    })
+    .join("");
+}
 
 function negated(text: string, index: number): boolean {
   const before = text.slice(Math.max(0, index - 80), index);
@@ -914,9 +603,10 @@ function orders(text: string, action: RemoteAction): boolean {
 const TAG_QUESTION = /[\s,](?:no|vale|ok|verdad)\s*\?$/;
 const TAG_ORDER = new RegExp(String.raw`\b(?:haz|hazme)\s+(?:(?:el|un)\s+)?(?:git\s+)?${PUSH_WORD}\b|\bpushe(?:ame|alo|ala|alos|alas)\b`, "giu");
 const questionOrders = (q: string) =>
-  q.includes("¿") || !TAG_QUESTION.test(q) ? " " : ` ${[...q.matchAll(TAG_ORDER)].filter((m) => !negated(q, m.index)).map((m) => m[0]).join(". ")} `;
+  q.includes("¿") || !TAG_QUESTION.test(q) ? " " : ` ${[...undeferred(q).matchAll(TAG_ORDER)].filter((m) => !negated(q, m.index)).map((m) => m[0]).join(". ")} `;
 
-const ordersIn = (prompt: string) => foldText(prompt).replace(QUOTED, " ").replace(QUESTIONS, questionOrders);
+const ordersIn = (prompt: string) => foldText(prompt).replace(QUOTED, " ").replace(QUESTIONS, questionOrders).replace(LOCAL_MERGE, " ");
+const promptOrders = (turn: Turn) => undeferred(ordersIn(turn.prompt));
 
 export interface Turn {
   prompt: string;
@@ -991,18 +681,18 @@ export function extractTurn(jsonl: string, promptId: string): Turn | null {
 // offer earlier in the message («Hago push cuando me lo pidas. ¿Sigo con el refactor?») is not
 // what a short «sí» says yes to. The style's closing `ROBIN:` line carries the verdict and the
 // user's next step, so when there is one it is the whole message for this purpose.
-function lastQuestion(text: string): string {
+export function lastQuestion(text: string): string {
   const closing = text.match(/^\s*ROBIN:(.*)$/gm)?.at(-1) ?? text;
   const sentences = closing.split(/(?<=[.!?])\s+|\n+/).map((x) => x.trim()).filter(Boolean);
   return sentences.findLast((x) => /\?["'»”)*_\]]*$/.test(x)) ?? sentences.at(-1) ?? "";
 }
 
 function assents(turn: Turn, action: Exclude<RemoteAction, "push-force">): boolean {
-  const prompt = foldText(turn.prompt);
+  const prompt = undeferred(foldText(turn.prompt), true);
   if (!ASSENT.test(prompt) || DEFERS.test(prompt)) return false;
   for (const m of prompt.matchAll(NAMES[action])) if (negated(prompt, m.index)) return false;
   // The offer often sits in quotes («responde "abre la PR"»), so quotes stay here.
-  const offer = foldText(lastQuestion(turn.previousAssistantText));
+  const offer = foldText(lastQuestion(turn.previousAssistantText)).replace(LOCAL_MERGE, " ");
   return orders(offer, action) || matches(offer, OFFER[action]);
 }
 
@@ -1014,20 +704,21 @@ function answered(answer: string, action: RemoteAction): boolean {
   const text = ordersIn(answer.replace(/\([^)]*\)/g, " "));
   const assent = text.match(ANSWER_ASSENT);
   // Before the order itself: «Sí, haz push mañana» spells the order and still puts it off.
-  if (assent && (DEFERS.test(text) || ANSWER_LATER.test(text.slice(assent[0].length)))) return false;
+  const said = text.slice(assent?.[0].length ?? 0);
+  if (DEFERS.test(text) || ANSWER_LATER.test(said) || OTHER_TIME.test(said)) return false;
   if (orders(text, action)) return true;
   if (action === "push-force") return false;
   if ([...text.matchAll(NAMES[action])].some((m) => negated(text, m.index)) || /\bluego\s*$/.test(text)) return false;
   // The action heads the answer, after the assent when there is one: «Sí, en una PR aparte» and
   // «Sí, revisa la PR» mention a PR and ask for none. With no assent the label is action words only.
-  const words = text.slice(assent?.[0].length ?? 0).split(/[\s,+&/.!]+/).filter(Boolean);
+  const words = said.split(/[\s,+&/.!]+/).filter(Boolean);
   const end = words.findIndex((w) => !ANSWER_WORD.test(w));
   const head = (end === -1 ? words : words.slice(0, end)).join(" ");
   return matches(head, NAMES[action]) && (assent !== null || end === -1);
 }
 
 function asks(turn: Turn, action: RemoteAction): boolean {
-  if (orders(ordersIn(turn.prompt), action)) return true;
+  if (orders(promptOrders(turn), action)) return true;
   if ((turn.answers ?? []).some((a) => answered(a, action))) return true;
   return action !== "push-force" && assents(turn, action);
 }
@@ -1035,7 +726,7 @@ function asks(turn: Turn, action: RemoteAction): boolean {
 // A merge covers its PR only when the ask has PR shape: «mergea la PR», or merge as an item of
 // «haz commit, push y merge». «mergea dev en mi rama» is a local merge and publishes nothing.
 function mergesItsPr(turn: Turn): boolean {
-  const text = ordersIn(turn.prompt);
+  const text = promptOrders(turn);
   return asks(turn, "pr-merge") && (matches(text, NAMES["pr-create"]) || listed(text, "pr-merge"));
 }
 
@@ -1059,8 +750,51 @@ export const BYPASS_REASON = "Skipping a git hook (`--no-verify`, `git commit -n
 
 const SUBAGENT_REASON = "Remote git (push, PR create/merge) never runs inside a subagent: its prompt comes from the Lead, not from the user. Report back and let the Lead run it after the user asks.";
 
-// Pure. The hook's verdict for one command, given a way to read the turn.
-export async function judge(command: string, readTurn: () => Promise<Turn | null>): Promise<string | null> {
+// One git query in `dir`: its trimmed stdout, or null when it fails. Injected so tests need no repo.
+export type Git = (dir: string, args: string[]) => string | null;
+
+export const realGit: Git = (dir, args) => {
+  const r = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", timeout: 2000, stdio: ["ignore", "pipe", "ignore"] });
+  return r.status === 0 ? r.stdout.trim() : null;
+};
+
+// Where a `gh pr create` runs and the branch it publishes: the last `cd` before it and its `--head`.
+// `moves`: an earlier statement of the same command changes the version, so what is checked now is
+// not what would be published.
+const MOVES_HEAD = new Set(["commit", "merge", "pull", "rebase", "cherry-pick", "am", "revert", "reset", "checkout", "switch"]);
+export function prTarget(command: string, cwd: string): { dir: string; ref?: string; moves: boolean } {
+  let dir = cwd;
+  let moves = false;
+  for (const words of tokenize(command).statements) {
+    const i = commandIndex(words);
+    const name = commandName(words[i]?.text ?? "");
+    if (name === "cd" && words[i + 1]) dir = resolve(dir, words[i + 1].text.replace(/^~(?=\/|$)/, homedir()));
+    if (name === "git" && MOVES_HEAD.has(words[gitSubcommand(words, i).j]?.text ?? "")) moves = true;
+    if (!prCreates(words)) continue;
+    const rest = words.map((w) => w.text);
+    for (let k = i + 1; k < rest.length; k++) {
+      const [head] = optionValue(rest, k, ["--head", "-H"]);
+      if (head) return { dir, ref: head.replace(/^[^:]*:/, ""), moves };
+    }
+    return { dir, moves };
+  }
+  return { dir, moves };
+}
+const prCreates = (words: Word[]): boolean => {
+  const found = new Set<RemoteAction>();
+  statementActions(words, found);
+  return found.has("pr-create");
+};
+
+// «abre la PR sin revisión»: the user's own words, in a clause that negates nothing else.
+const SKIP_REVIEW = /\b(?:sin\s+(?:(?:hacer|pasar|esperar)\s+)?(?:(?:a|por|la|una|el)\s+)*(?:pr[- ]?)?(?:revision|revisar\w*|review)|without\s+(?:a\s+|the\s+)?review|skip\s+(?:the\s+)?review)\b/;
+export function skipsReview(turn: Turn): boolean {
+  return [turn.prompt, ...(turn.answers ?? [])].some((text) =>
+    ordersIn(text).split(/[.;,!\n]|\bpero\b|\bbut\b/).some((clause) => SKIP_REVIEW.test(clause) && !/\b(?:no|not|don'?t|nunca|never|ni|ningun\w*)\b/.test(clause)));
+}
+
+// Pure. The hook's verdict for one command, given a way to read the turn and to look up the review.
+export async function judge(command: string, readTurn: () => Promise<Turn | null>, unreviewed: () => string | null = () => null): Promise<string | null> {
   const actions = remoteActions(command);
   if (actions.length === 0) return null;
   let turn: Turn | null = null;
@@ -1070,7 +804,8 @@ export async function judge(command: string, readTurn: () => Promise<Turn | null
     turn = null; // fail closed below
   }
   const missing = turn ? actions.filter((a) => !authorized(turn, a)) : actions;
-  return missing.length ? denialReason(missing) : null;
+  if (missing.length) return denialReason(missing);
+  return turn && actions.includes("pr-create") && !skipsReview(turn) ? unreviewed() : null;
 }
 
 // The transcript is written asynchronously: re-read for up to ~2 s before giving up. The last
@@ -1090,43 +825,29 @@ async function readTurnWithRetry(path: string, promptId: string): Promise<Turn |
 }
 
 const SHELL_TOOLS = new Set(["Bash", "PowerShell", "Monitor"]);
-const FILE_TOOLS = new Set(["Write", "Edit", "MultiEdit"]);
 
-// D5 through the file tools: a grant written into a settings or start-up file.
-function writesGrant(input: Record<string, unknown>): boolean {
-  const path = typeof input.file_path === "string" ? input.file_path : "";
-  const edits = Array.isArray(input.edits) ? input.edits.map((e) => (e as { new_string?: unknown })?.new_string) : [];
-  const text = [input.content, input.new_string, ...edits].filter((t): t is string => typeof t === "string").join("\n");
-  return GRANT_FILE.test(path) && namesGrant(decodeEscapes(text));
+export interface GateDeps {
+  env: Record<string, string | undefined>;
+  git: Git;
+  reviews: string; // where pr-review leaves its records
 }
 
 // The whole hook for one raw stdin payload: a denial reason, or null to let the call run.
 // Throws on a malformed payload; the entrypoint turns any throw into a fail-closed verdict.
-// With a valid factory grant in the env (plan 045), the grant alone decides: a chat ask never widens
-// it. Without one, today's attended rules apply unchanged.
 export async function gateVerdict(rawPayload: string, deps: Partial<GateDeps> = {}): Promise<string | null> {
-  const { env = process.env, git = realGit, now = Date.now(), log = writeFactoryLog } = deps;
+  const { env = process.env, git = realGit, reviews = stampDir(env) } = deps;
   const payload = JSON.parse(rawPayload) as { tool_name?: string; tool_input?: Record<string, unknown>; transcript_path?: unknown; prompt_id?: unknown; agent_id?: unknown; cwd?: unknown };
-  if (FILE_TOOLS.has(payload.tool_name ?? "")) return writesGrant(payload.tool_input ?? {}) ? MINT_REASON : null;
   const typed = payload.tool_input?.command;
   if (!SHELL_TOOLS.has(payload.tool_name ?? "") || typeof typed !== "string") return null;
   // PowerShell's escape character: ``g`h pr m`erge`` runs `gh pr merge`.
   const command = payload.tool_name === "PowerShell" ? typed.replace(/`(?=[A-Za-z])/g, "") : typed;
-  const spelled = decodeEscapes(command);
-  if (unquoted(spelled).toUpperCase().includes(GRANT_ROOT) && mints(spelled)) return MINT_REASON;
-  // Before the grant and the subagent rule: no session and no ask skips a hook.
+  // Before the subagent rule: no session and no ask skips a hook.
   if (hookBypasses(command)) return BYPASS_REASON;
-  const grant = factoryGrant(env, now);
-  const items = grant ? factoryReading(command) : [];
-  if (payload.agent_id && (remoteActions(command).length || items.length)) return SUBAGENT_REASON;
-  if (grant) {
-    if (!items.length) return null;
-    const cwd = typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
-    const what = factoryRefusal(items, grant, git, cwd);
-    const kinds = [...new Set(items.map((i) => i.kind))].join(",");
-    log(payload.cwd, `${new Date(now).toISOString()} ${what ? "deny" : "allow"} ${kinds} ${grant.ticket}${what ? ` ${what}` : ""}`);
-    return what ? factoryReason(grant, what) : null;
-  }
+  if (payload.agent_id && remoteActions(command).length) return SUBAGENT_REASON;
   const { transcript_path: path, prompt_id: promptId } = payload;
-  return judge(command, async () => (typeof path === "string" && path && typeof promptId === "string" && promptId ? readTurnWithRetry(path, promptId) : null));
+  return judge(command, async () => (typeof path === "string" && path && typeof promptId === "string" && promptId ? readTurnWithRetry(path, promptId) : null), () => {
+    const { dir, ref, moves } = prTarget(command, typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd());
+    if (moves) return "gh pr create stopped: the same command changes the version first (commit, merge, checkout…), so its review cannot be checked. Run that part alone, review the result, then open the PR.";
+    return reviewRefusal(git, dir, ref, reviews);
+  });
 }

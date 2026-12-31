@@ -1,20 +1,16 @@
-// Cuts a reply's markdown into the blocks vista draws itself (GFM tables, `> [!NOTE]` style
-// callouts and task lists) and the text between them, which Claude Code keeps drawing. Code
-// fences are never looked into, and anything incomplete or ambiguous stays text.
+// Cuts a reply's markdown into the GFM tables vista draws itself and the text between them,
+// which Claude Code keeps drawing. Nothing inside a fence is looked into, and anything
+// incomplete or ambiguous stays text.
 
-export type CalloutKind = "note" | "tip" | "important" | "warning" | "caution";
-export type Task = { done: boolean; text: string };
+import { FENCE } from "./links.ts";
+
 export type Block =
   | { kind: "text"; text: string }
-  | { kind: "table"; head: string[]; rows: string[][] }
-  | { kind: "callout"; type: CalloutKind; text: string }
-  | { kind: "tasks"; items: Task[] };
+  | { kind: "table"; head: string[]; rows: string[][] };
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/;
 const DELIMITER = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
-const LIST_OR_CODE = /^(?: {4,}|\t|\s*(?:[-*+]|\d+[.)])\s)/;
-const CALLOUT = /^ {0,3}>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$/i;
-const TASK = /^[-*+] \[( |x|X)\] (.+)$/;
+// Indented, a table belongs to a list item or a code block: it stays text, as one on a list's own line.
+const NESTED = /^(?:\s|[-*+]\s|\d+[.)]\s)/;
 
 // A row's cells: split on pipes not escaped, outer pipes dropped.
 export function cells(line: string): string[] {
@@ -70,8 +66,7 @@ export function parse(md: string): Block[] {
       text.push(line);
       continue;
     }
-    // A table inside a list item or indented 4+ spaces (a code block) stays text.
-    const head = line.includes("|") && !LIST_OR_CODE.test(line) ? cells(line) : [];
+    const head = line.includes("|") && !NESTED.test(line) ? cells(line) : [];
     const next = lines[i + 1] ?? "";
     if (head.length >= 2 && DELIMITER.test(next) && cells(next).length === head.length) {
       const rows: string[][] = [];
@@ -87,44 +82,11 @@ export function parse(md: string): Block[] {
         continue;
       }
     }
-    const callout = CALLOUT.exec(line)?.[1];
-    if (callout) {
-      const body: string[] = [];
-      let j = i + 1;
-      for (; j < lines.length && /^ {0,3}>/.test(lines[j] ?? ""); j++) body.push((lines[j] ?? "").replace(/^ {0,3}> ?/, ""));
-      if (body.some((l) => l.trim())) {
-        flush();
-        blocks.push({ kind: "callout", type: callout.toLowerCase() as CalloutKind, text: body.join("\n").trim() });
-        i = j - 1;
-        continue;
-      }
-    }
-    if (TASK.test(line)) {
-      const items: Task[] = [];
-      let j = i;
-      for (; j < lines.length; j++) {
-        const m = TASK.exec(lines[j] ?? "");
-        if (!m) break;
-        items.push({ done: m[1] !== " ", text: plain(m[2] ?? "") });
-      }
-      // A nested line under the list makes it more than a flat checklist: leave it as text.
-      if (!/^\s+\S/.test(lines[j] ?? "")) {
-        flush();
-        blocks.push({ kind: "tasks", items });
-        i = j - 1;
-        continue;
-      }
-      // The whole list stays text: its items and everything nested under them.
-      while (j < lines.length && /^(\s+\S|[-*+] )/.test(lines[j] ?? "")) j++;
-      text.push(...lines.slice(i, j));
-      i = j - 1;
-      continue;
-    }
     text.push(line);
   }
   flush();
   return blocks;
 }
 
-// Whether vista has anything to draw in this reply; false leaves it to Claude Code untouched.
+// Whether a reply holds a table; false leaves it to Claude Code untouched.
 export const hasBlocks = (blocks: Block[]) => blocks.some((b) => b.kind !== "text");

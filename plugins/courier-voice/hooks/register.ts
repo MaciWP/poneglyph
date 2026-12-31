@@ -1,28 +1,19 @@
 import type { EngineInterface, Register } from "claude-code";
-import { namesOf, senderOf, voiceOf } from "./core.ts";
-
-// Claude Code raises a row's UserMessage beneath the frame of the plugin that submitted it and runs
-// none of that plugin's hooks there (re-entry), so courier cannot draw its own rows. This mod
-// draws them: courier delivers, courier-voice gives the delivery its voice.
+import { titlesOf, voiceOf } from "./core.ts";
 
 const CALL_MS = 8_000;
 const RETRY_MS = 30_000;
 
-type Aos = { origin: string; id: string };
-
-let aos: Aos | undefined;
-// Senders by agent id, for the box's title.
-const names = new Map<string, string>();
-// Ids looked up with an answer, named or not; a failed read is tried again after RETRY_MS.
-const looked = new Set<string>();
-// Ids asked for while a read is open: that read answers them too.
-const wanted = new Set<string>();
+// Agents by id, as the title of their session.
+const titles = new Map<string, string>();
+// Ids a read answered or is about to, titled or not: none is asked for twice.
+const asked = new Set<string>();
 let reading = false;
 let retryAt = 0;
 
 // AOS_URL and AOS_AGENT_ID are set by Agentic OS for the terminals it runs; only a loopback
 // origin is taken, as courier, hud and workboard do.
-async function findAos($: EngineInterface): Promise<Aos | undefined> {
+async function findAos($: EngineInterface) {
   const [url, id] = [await $.env.get("AOS_URL"), await $.env.get("AOS_AGENT_ID")];
   if (!url || !id) return undefined;
   try {
@@ -35,30 +26,28 @@ async function findAos($: EngineInterface): Promise<Aos | undefined> {
   }
 }
 
-// One read at a time; a row that names an unknown sender asks for it, and the chat redraws once
-// the names land.
-async function learnNames($: EngineInterface, ids: string[]) {
-  ids.forEach((id) => wanted.add(id));
-  if (!aos || reading) return;
+// One read at a time: it answers every sender asked for while it is open. After a failed one the
+// next row drawn asks again, 30 s later at the soonest.
+async function learnTitle($: EngineInterface, from: string) {
+  asked.add(from);
+  if (reading) return;
   reading = true;
   try {
-    if ((await $.clock.now()) < retryAt) return;
+    const now = await $.clock.now();
+    if (now < retryAt) return asked.clear();
+    const aos = await findAos($);
+    if (!aos) return;
+    // Without a day the log covers the last hours only. sv-SE writes a local date as YYYY-MM-DD.
+    const day = new Date(now).toLocaleDateString("sv-SE");
     const response = await Promise.race([
-      $.http.fetch(`${aos.origin}/api/coordination`, { headers: { origin: aos.origin, "x-aos-agent-id": aos.id } }),
+      $.http.fetch(`${aos.origin}/api/coordination/log?day=${day}`, { headers: { origin: aos.origin, "x-aos-agent-id": aos.id } }),
       $.clock.sleep(CALL_MS).then(() => null),
     ]);
-    if (!response?.ok) throw new Error("names read failed");
-    wanted.forEach((id) => looked.add(id));
-    wanted.clear();
-    let json: unknown;
-    try {
-      json = JSON.parse(response.text);
-    } catch {
-      json = undefined;
-    }
-    for (const [id, name] of namesOf(json)) names.set(id, name);
+    if (!response?.ok) throw new Error("titles not read");
+    for (const [id, title] of titlesOf(JSON.parse(response.text))) titles.set(id, title);
     $.ui.invalidate("ui.render");
   } catch {
+    asked.clear();
     retryAt = (await $.clock.now()) + RETRY_MS;
   } finally {
     reading = false;
@@ -66,36 +55,18 @@ async function learnNames($: EngineInterface, ids: string[]) {
 }
 
 export const register: Register = (on) => {
-  on("session.start", async ($, e, next) => {
-    const r = await next(e);
-    aos = await findAos($);
-    // Rows of a resumed transcript name their senders from the start; a headless run leaves it to
-    // the rows it draws.
-    if (e.isInteractive) void learnNames($, []).catch(() => {});
-    return r;
-  });
-
-  // Courier's rows only (the engine's origin stamp, never a text prefix). `isExpanded` is true
-  // for ctrl+o and also for a short body under the engine's speaker label: expanded, the box holds
-  // the whole message; folded, one line with its start.
+  // Claude Code runs none of a plugin's hooks on the rows that plugin submitted, so courier cannot
+  // draw its own. The origin is the engine's stamp: text that imitates a message gets no box.
   on("ui.render", { component: "UserMessage" }, async ($, e, next) => {
-    const p = e.props;
-    const voice = voiceOf(p.origin as { kind: string; name?: string } | undefined, p.text, names);
-    if (!voice) return next(e);
-    const from = senderOf(p.text);
-    if (from && from !== "user" && !names.has(from) && !looked.has(from)) void learnNames($, [from]).catch(() => {});
+    const { origin, text, isExpanded } = e.props;
+    if (origin?.kind !== "plugin" || origin.name !== "courier") return next(e);
+    const { title, first, body, from } = voiceOf(text, titles);
+    // Never awaited: the box shows the id until the title lands and the chat redraws.
+    if (from && !titles.has(from) && !asked.has(from)) void learnTitle($, from).catch(() => {});
     const { Box, Text, Markdown } = $.ui.resolve(e);
-    const title = Text({ weight: "semibold", color: "permission", wrap: "truncate-end", children: voice.title });
-    // Expanded, the body is drawn as a reply draws markdown: its links open on a click. Folded, the
-    // first line stays plain text, cut to one row.
-    const body = (text: string) => (Markdown ? Markdown({ text }) : Text({ wrap: "wrap", children: text }));
-    if (p.isExpanded)
-      return Box({ flexDirection: "column", borderStyle: "round", borderColor: "permission", paddingX: 1, children: voice.body ? [title, body(voice.body)] : [title] });
-    return Box({
-      borderStyle: "round",
-      borderColor: "permission",
-      paddingX: 1,
-      children: [title, Box({ flexShrink: 1, children: Text({ wrap: "truncate-end", children: voice.first ? ` · ${voice.first}` : "" }) })],
-    });
+    const head = Text({ weight: "semibold", color: "permission", wrap: "truncate-end", children: title });
+    // Expanded, the message is drawn as a reply is, so its links open on a click.
+    const message = isExpanded ? Markdown({ text: body }) : Text({ maxLines: 3, children: first });
+    return Box({ flexDirection: "column", borderStyle: "round", borderColor: "permission", paddingX: 1, children: [head, message] });
   });
 };

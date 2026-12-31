@@ -1,8 +1,8 @@
 import { describe, test, expect, afterAll, setDefaultTimeout } from "bun:test";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { unlinkSync } from "node:fs";
-import { getModifiedFiles, isNaturalLabel, isTranslationFile, scanFile, translationLineHasSecret } from "../security-gate";
+import { join, relative } from "node:path";
+import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
+import { getModifiedFiles, isNaturalLabel, inGitRepo, isTranslationFile, scanFile, scanUnseen, translationLineHasSecret } from "../security-gate";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
 
 setDefaultTimeout(SPAWN_TEST_TIMEOUT_MS);
@@ -99,7 +99,61 @@ describe("scanFile (exported in-situ)", () => {
   });
 });
 
+describe("scanUnseen: one warning per session and line", () => {
+  const line = `API_KEY = "${LONG}"\n`;
+  async function setup(name: string, content: string) {
+    const dir = mkdtempSync(join(tmpdir(), "sg-seen-"));
+    const path = await tmpFile(name, content);
+    return { path, scan: (session: unknown = "s1", continuation = false) => scanUnseen(continuation ? [] : [path], session, continuation, dir) };
+  }
+
+  test("a line warns once; a changed one, both copies of one and another session still warn", async () => {
+    const { path, scan } = await setup("seen.py", line + line);
+    expect(await scan()).toEqual([`${path}:1`, `${path}:2`]);
+    expect(await scan()).toEqual([]);
+    await Bun.write(path, `\n${line}PASSWORD = "${"z".repeat(20)}"\n`);
+    expect(await scan()).toEqual([`${path}:3`]);
+    expect(await scan("s2")).toEqual([`${path}:2`, `${path}:3`]);
+  });
+
+  test("one more copy, or a line removed after the warning and put back, warns again", async () => {
+    const { path, scan } = await setup("back.py", line);
+    await scan();
+    await Bun.write(path, line + line);
+    expect(await scan()).toEqual([`${path}:2`]);
+    await Bun.write(path, "");
+    expect(await scan("s1", true)).toEqual([]);
+    await Bun.write(path, line);
+    expect(await scan()).toEqual([`${path}:1`]);
+  });
+
+  test("without a session id nothing is remembered", async () => {
+    const { path, scan } = await setup("anon.py", line);
+    for (const session of [undefined, null, ""]) expect(await scanUnseen([path], session)).toEqual([`${path}:1`]);
+    expect(await scan("s1", true)).toEqual([]);
+    expect(await scan()).toEqual([`${path}:1`]);
+  });
+
+  test("a session whose folder was deleted has nothing to scan", async () => {
+    expect(await inGitRepo(join(tmpdir(), "sg-gone", "x"))).toBe(false);
+  });
+});
+
 describe("getModifiedFiles (exported in-situ)", () => {
+  test("from a subfolder it names every modified file of the repo so that it can be opened", async () => {
+    const root = mkdtempSync(join(tmpdir(), "modified-"));
+    const git = (...args: string[]) => expect(Bun.spawnSync(["git", "-c", "core.hooksPath=/dev/null", ...args], { cwd: root }).exitCode).toBe(0);
+    mkdirSync(join(root, "a"));
+    git("init", "-q");
+    for (const f of ["top.ts", "a/in.ts"]) writeFileSync(join(root, f), "one\n");
+    git("add", ".");
+    writeFileSync(join(root, "a", "in.ts"), "two\n");
+    writeFileSync(join(root, "new.ts"), "new\n");
+    const cwd = join(root, "a");
+    const files = await getModifiedFiles(cwd);
+    expect(files.map((f) => relative(root, join(cwd, f)).replaceAll("\\", "/")).sort()).toEqual(["a/in.ts", "new.ts", "top.ts"]);
+  });
+
   test("returns an array of text-extension paths (no crash on real git state)", async () => {
     const files = await getModifiedFiles();
     expect(Array.isArray(files)).toBe(true);
@@ -154,91 +208,6 @@ describe("buildStopResponse", () => {
 
   test("T4.2 zero hits → null (clean silence, no additionalContext)", () => {
     expect(buildStopResponse([])).toBeNull();
-  });
-});
-
-import { buildCanaryWarning, checkCanary, extractFinalAssistantText } from "../security-gate";
-
-describe("degradation canary", () => {
-  const user = (content: string) => JSON.stringify({ type: "user", message: { content } });
-  const assistant = (...blocks: object[]) => JSON.stringify({ type: "assistant", message: { content: blocks } });
-  const text = (t: string) => ({ type: "text", text: t });
-  const tool = { type: "tool_use", name: "Bash", input: { command: "ls" } };
-
-  test("an answer whose last line starts with ROBIN: is ok, whitespace allowed", () => {
-    expect(checkCanary("ROBIN: Hecho.")).toBe("ok");
-    expect(checkCanary("Pasan los tests.\n  ROBIN: Hecho.\n\n")).toBe("ok");
-  });
-
-  test("a missing, early, lowercased or decorated closing line is a miss", () => {
-    expect(checkCanary("Hecho.")).toBe("miss");
-    expect(checkCanary("ROBIN: Hecho.\nY un detalle más.")).toBe("miss");
-    expect(checkCanary("Detalle.\noriol: Hecho.")).toBe("miss");
-    expect(checkCanary("Detalle.\n**ROBIN:** Hecho.")).toBe("miss");
-    expect(checkCanary("Hecho. ROBIN:")).toBe("miss");
-  });
-
-  test("no text this turn, or harness filler, yields no verdict", () => {
-    expect(checkCanary(null)).toBeNull();
-    expect(checkCanary("   ")).toBeNull();
-    expect(checkCanary("No response requested.")).toBeNull();
-  });
-
-  test("a missing line on a turn that ends waiting is logged as wait, never a miss", () => {
-    expect(checkCanary("Quedan dos agentes; integro sus resultados al terminar.", true)).toBe("wait");
-    expect(checkCanary("Espero.\nROBIN: Quedan dos agentes.", true)).toBe("ok");
-  });
-
-  test("the final text block of the current turn is the one checked", () => {
-    const jsonl = [user("old"), assistant(text("ROBIN: old answer")), user("new"), assistant(text("interim")), assistant(tool), assistant(text("final"))].join("\n");
-    expect(extractFinalAssistantText(jsonl)).toBe("final");
-  });
-
-  test("a tool-only turn never reads the previous turn's answer", () => {
-    const jsonl = [user("old"), assistant(text("ROBIN: old answer")), user("new"), assistant(tool)].join("\n");
-    expect(extractFinalAssistantText(jsonl)).toBeNull();
-  });
-
-  test("tool_result user entries do not end the turn; malformed lines are skipped", () => {
-    const toolResult = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "x" }] } });
-    const jsonl = [user("new"), assistant(text("ROBIN: final")), "{not json", toolResult].join("\n");
-    expect(extractFinalAssistantText(jsonl)).toBe("ROBIN: final");
-  });
-
-  test("the warning reaches the user only and carries the transcript size", () => {
-    const w = buildCanaryWarning(812);
-    expect(w.systemMessage).toContain("ROBIN:");
-    expect(w.systemMessage).toContain("812 KB");
-    expect(Object.keys(w)).toEqual(["systemMessage"]);
-  });
-});
-
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { modWatchesCanary } from "../security-gate";
-
-describe("modWatchesCanary", () => {
-  const root = mkdtempSync(join(tmpdir(), "sg-robin-"));
-  const config = join(root, "config");
-  const cwd = join(root, "project");
-  mkdirSync(join(config, "plugins"), { recursive: true });
-  mkdirSync(cwd, { recursive: true });
-  const install = (enabled: boolean) => {
-    writeFileSync(join(config, "settings.json"), JSON.stringify({ enabledPlugins: { "robin@poneglyph": enabled } }));
-    writeFileSync(join(config, "plugins", "installed_plugins.json"), JSON.stringify({ plugins: { "robin@poneglyph": [{ scope: "user", installPath: join(root, "robin") }] } }));
-  };
-
-  const logs = join(root, "robin-logs");
-
-  test("stands down only while the robin mod is enabled, installed and writing its log", () => {
-    expect(modWatchesCanary(cwd, config, logs)).toBe(false);
-    install(false);
-    mkdirSync(logs, { recursive: true });
-    writeFileSync(join(logs, "s1.jsonl"), "{}\n");
-    expect(modWatchesCanary(cwd, config, logs)).toBe(false);
-    install(true);
-    expect(modWatchesCanary(cwd, config, logs)).toBe(true);
-    expect(modWatchesCanary(cwd, config, logs, Date.now() + 8 * 24 * 3600 * 1000)).toBe(false);
-    expect(modWatchesCanary(cwd, config, join(root, "no-logs"))).toBe(false);
   });
 });
 

@@ -16,7 +16,7 @@ fixes: terms that speech-to-text misheard.
 - Leave spelling, accents, grammar and ordinary words alone, even when they are wrong.
 - Return [] when nothing was misheard. This is the usual case.
 
-process: one answer for each of four skills that load alongside the main one: dev-workflow, drillme-clarify, natural-writing, changes-verify.
+process: one answer for each of three skills that load alongside the main one: dev-workflow, drillme-clarify, natural-writing.
 - Decide each one on its own, against its catalog description.
 - When this request needs it, the answer is the reason: the words of the request it covers, at most 12 words. The assistant sees only skill names, so the reason is how it knows why to load the skill.
 - Otherwise the answer is "". Always "" for follow-ups, approvals, opinions, status questions and chit-chat.
@@ -35,18 +35,18 @@ effort: whether this request needs deeper reasoning than usual.
 
 Examples:
 <prompt>revisa la PR de esta rama y deja los comentarios sin publicar</prompt>
-{"fixes": [], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": "", "changes-verify": ""}, "skills": [{"why": "review this branch's PR, leave draft comments", "name": "pr-review"}], "effort": ""}
+{"fixes": [], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": "write the draft PR comments"}, "skills": [{"why": "review this branch's PR", "name": "pr-review"}, {"why": "write the draft PR comments", "name": "natural-writing"}], "effort": ""}
 
-<prompt>implementa la exportación a CSV del listado y sus tests, pero antes aclara conmigo qué columnas hacen falta</prompt>
-{"fixes": [], "process": {"dev-workflow": "implement the CSV export and its tests", "drillme-clarify": "clarify the needed columns first", "natural-writing": "", "changes-verify": ""}, "skills": [{"why": "implement the CSV export and its tests", "name": "dev-workflow"}, {"why": "clarify the needed columns first", "name": "drillme-clarify"}], "effort": ""}
+<prompt>planea la migración de las fechas a UTC en la API y la web y repártela entre dos sesiones, pero antes aclara conmigo qué pasa con los datos antiguos</prompt>
+{"fixes": [], "process": {"dev-workflow": "plan the UTC migration and split it between two sessions", "drillme-clarify": "clarify what happens to the old data first", "natural-writing": ""}, "skills": [{"why": "plan the UTC migration and split it between two sessions", "name": "dev-workflow"}, {"why": "clarify what happens to the old data first", "name": "drillme-clarify"}], "effort": "data migration across API and web"}
 
 <prompt>me parece bien lo que propones, sigue con el siguiente paso del plan</prompt>
-{"fixes": [], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": "", "changes-verify": ""}, "skills": [], "effort": ""}
+{"fixes": [], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": ""}, "skills": [], "effort": ""}
 
 <prompt>haz la prueva otra vez en pone grif y mira si el jaiku contesta</prompt>
-{"fixes": [{"heard": "pone grif", "meant": "Poneglyph"}, {"heard": "jaiku", "meant": "Haiku"}], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": "", "changes-verify": ""}, "skills": [], "effort": ""}
+{"fixes": [{"heard": "pone grif", "meant": "Poneglyph"}, {"heard": "jaiku", "meant": "Haiku"}], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": ""}, "skills": [], "effort": ""}
 
 <prompt>a veces dos peticiones refrescan el token a la vez y el login falla; encuentra la causa y arréglalo</prompt>
-{"fixes": [], "process": {"dev-workflow": "find and fix the token refresh failure", "drillme-clarify": "", "natural-writing": "", "changes-verify": "fix the login failure"}, "skills": [{"why": "find and fix the token refresh failure", "name": "dev-workflow"}], "effort": "race between concurrent token refreshes"}
+{"fixes": [], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": ""}, "skills": [], "effort": "race between concurrent token refreshes"}
 
 The glossary and the catalog come in a separate block.

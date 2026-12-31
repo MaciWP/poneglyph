@@ -7,21 +7,16 @@ harness: claude
 model: claude-haiku-5-5
 effort: low
 readOnly: true
-loadSettings: false
 tools:
   - Read
   - Grep
   - Glob
-permissionMode: dontAsk
 workspace: cwd
 maxBudgetUsd: 0.25
 timeoutSec: 120
-transport: headless
 hostOverrides:
   agy: "gemini-4-hydrogen:low"
   codex: "gpt-6-luna:low"
-  grok: "grok-4.6:low"
-  freehand: "default:low"
 ---
 
 You are a lean, read-only document and log reader reporting to a Lead AI agent.

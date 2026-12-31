@@ -6,7 +6,7 @@ import { SPAWN_TEST_TIMEOUT_MS } from "../../hooks/__tests__/spawn-timeout";
 
 setDefaultTimeout(SPAWN_TEST_TIMEOUT_MS);
 
-// Commandment IX says the system does not rot, but nothing enforced it: a component could
+// Nothing else stops the system from rotting: a component could
 // be deleted and its name survive in live prose for weeks, telling the agent to read a file
 // that is gone.
 //
@@ -29,7 +29,15 @@ const RETIRED = [
   "meta-settings-cookbook",
   "lsp-operations",
   "knowledge-graph",
-  // The six phase skills merged into `flow`.
+  // The feature lifecycle, its command, state helper and phase skills.
+  "flow-lifecycle",
+  "flow-state",
+  "flow-contract",
+  "auxiliary-skills-matrix",
+  "skills/flow",
+  "Skill(flow)",
+  "plans/templates",
+  "03-phase-questions",
   "flow-scope",
   "flow-plan",
   "flow-test-plan",
@@ -37,6 +45,7 @@ const RETIRED = [
   "flow-review",
   "flow-retro",
   "choose-skills",
+  "changes-explain",
   "orca-team",
   "orca-swarm",
   "sync-orca",
@@ -46,15 +55,35 @@ const RETIRED = [
   "flow-build-review",
   "task-pipeline",
   ".claude/workflows",
+  "Skill(troubleshooting)",
+  "skills/troubleshooting",
+  // The golden-prompt suite and its probes, and the validator of agents' claims.
+  "evals/run.ts",
+  "evals/compare.ts",
+  "evals/field.ts",
+  "evals/cases.jsonl",
+  "probe-activation",
+  "scripts/gate.ts",
+  // Documents that copied their source or went stale.
+  "system-inventory",
+  "model-uplift-playbook",
+  "playbook §4",
+  "repository-migration",
+  "test-policy",
+  "docs/local-model",
+  "docs/diagrams",
+  "expert-role",
+  // The mod that drew action buttons in the transcript.
+  "plugins/dock",
+  "mcp__dock__actions",
+  "dock@poneglyph",
 ];
 
 // A lessons row must keep naming what it is about, and tests name retired components on
 // purpose: that is here.
-// `html-report/examples/` is a frozen sample deliverable (snapshot 2026-05-29): an example
-// corpus, like a fixture, not live instruction.
-const ALLOWED = /__tests__|existence-checks\.md$|lessons-learned\/(SKILL|references\/evidence)\.md$|html-report\/examples\//;
-// A sentence that says the thing is gone is documentation, not rot.
-const RETIRED_NEARBY = /\b(cut|retired|removed|deleted|replaced by|no longer|gone)\b/i;
+const ALLOWED = /__tests__|lessons-learned\/(SKILL|references\/evidence)\.md$/;
+// A sentence that says the thing is gone is documentation, not rot. Plans are written in Spanish too.
+const RETIRED_NEARBY = /\b(cut|retired|removed|deleted|replaced by|no longer|gone|retirad[oa]s?|eliminad[oa]s?)\b/i;
 
 function liveFiles(): string[] {
   return [...new Set(execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: root, encoding: "utf8" }).split("\0"))]
@@ -64,7 +93,7 @@ function liveFiles(): string[] {
 // Word-boundary match, so a plan slug like `037-meta-create-harness` is not a mention of
 // the `meta-create` skill.
 function mentions(text: string, name: string): number[] {
-  const re = new RegExp(`(^|[^\\w-])${name.replace(/[.]/g, "\\.")}($|[^\\w-])`, "g");
+  const re = new RegExp(`(^|[^\\w-])${name.replace(/[.()]/g, "\\$&")}($|[^\\w-])`, "g");
   return [...text.matchAll(re)].map((m) => m.index ?? 0);
 }
 

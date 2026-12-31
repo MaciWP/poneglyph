@@ -3,13 +3,6 @@ import type { On } from "claude-code";
 
 const NOW = Date.parse("2026-12-10T14:00:00Z");
 const START = { cwd: "/work/project", surface: "terminal" as const, isInteractive: true };
-const BAND = {
-  plugin: "handoff",
-  surface: "terminal" as const,
-  component: "AbovePrompt" as const,
-  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 }, view: {} },
-};
-
 const VALID_SEMANTIC = [
   "## Goal",
   "Finish implementing feature X.",
@@ -25,28 +18,7 @@ const VALID_SEMANTIC = [
   "Keep commits small.",
 ].join("\n\n");
 
-// Inline sibling plugins simulating Robin and Workboard inside the real Claude Code test engine.
-// Controlled by env vars so each test can drive exact Robin / Workboard snapshots without closures.
-const MOCK_ROBIN: Plugin = {
-  name: "robin",
-  register(on) {
-    let lastJson = "";
-    on("command.run", { command: "set-robin" }, async (_, e) => {
-      lastJson = e.args;
-      return { text: "ok" };
-    });
-    on("engine.create", async (_, e, next) => ({
-      ...(await next(e)),
-      robin: {
-        status: async (input?: { sessionId?: string }) => {
-          if (!lastJson) return { sessionId: input?.sessionId ?? "s1", streak: 0, lost: false, lastVerdict: null, lastLang: null, lastWords: 0, lastEn: 0, lastEs: 0, lastTurnId: null, updatedAt: 0 };
-          return JSON.parse(lastJson);
-        },
-      },
-    }));
-  },
-};
-
+// An inline sibling plugin that stands in for Workboard inside the real Claude Code test engine.
 const MOCK_WORKBOARD: Plugin = {
   name: "workboard",
   register(on) {
@@ -81,13 +53,11 @@ const MOCK_WORKBOARD: Plugin = {
   },
 };
 
-const SIBLINGS = [MOCK_ROBIN, MOCK_WORKBOARD] as const;
+const SIBLINGS = [MOCK_WORKBOARD] as const;
 
 type WorldOpts = {
-  env?: Record<string, string>;
   clearBehavior?: "ok" | "throw" | "noop";
   forkAnswer?: string | null;
-  completeAnswer?: string | null;
   submitDrops?: number;
   dropReason?: string;
   draft?: string;
@@ -111,8 +81,8 @@ type WorldOpts = {
   /** model.fork answers only when the test calls releaseFork(). */
   holdFork?: boolean;
 
-  /** The person leaves the session during evaluation, verification or storage. */
-  leaveDuring?: { at: "scan" | "verify" | "store" | "id-after-store" | "read-resume"; how: "clear" | "silent-resume" };
+  /** The person leaves the session during evaluation, verification or the resume. */
+  leaveDuring?: { at: "scan" | "verify" | "id-after-verify" | "read-resume"; how: "clear" | "silent-resume" };
 };
 
 const TRANSCRIPT_DIR = "/home/me/.claude/projects/-work-project";
@@ -121,7 +91,7 @@ const toBase64 = (bytes: Uint8Array) => btoa(Array.from(bytes, (b) => String.fro
 
 function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
   const clock = mock.clock(on, { now: NOW });
-  mock.env(on, { HOME: "/home/me", ...opts.env });
+  mock.env(on, { HOME: "/home/me" });
   let sessionId = "s1";
   let clearedDuring = false;
   let idArmed = false;
@@ -138,11 +108,7 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
   };
   const store = new Map<string, unknown>();
   on("store.get", (_, e) => ({ value: store.get(e.key) }));
-  on("store.set", async (_, e) => {
-    if (e.key === "pendingResume:s1") {
-      await clearOnce("store");
-      idArmed = opts.leaveDuring?.at === "id-after-store";
-    }
+  on("store.set", (_, e) => {
     store.set(e.key, e.value);
     return { value: undefined };
   });
@@ -159,7 +125,6 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
   const fills: string[] = [];
   const toasts: string[] = [];
   const notifies: string[] = [];
-  const completeRequests: Array<{ model?: string; effort?: string }> = [];
   let forkCalls = 0;
   let releaseFork = () => {};
   const forkGate = new Promise<void>((resolve) => (releaseFork = resolve));
@@ -184,7 +149,7 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
     // The clear lands while this call is out: it still answers the old id.
     idArmed = false;
     const oldId = sessionId;
-    await clearOnce("id-after-store");
+    await clearOnce("id-after-verify");
     return { value: oldId };
   });
   on("session.root", () => ({ value: "/work/project" }));
@@ -210,11 +175,6 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
     },
   }));
   on("session.measure", (_, e) => ({ changed: e.changed }));
-  on("session.compact", (_, e) =>
-    e.instructions === "skip-me"
-      ? { skip: "vetoed" }
-      : { messages: [{ role: "user" as const, text: "summary", toolUses: [] }] },
-  );
   on("agent.list", () => {
     if (opts.agentError) throw new Error("list unavailable");
     return { value: agents.map((status, i) => ({ id: `a${i}`, description: "sub", status })) as never };
@@ -259,11 +219,6 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
     if (opts.forkAnswer === null) return { value: { isAnswered: false as const, reason: "api-error" as const, error: "overload" } as never };
     return { value: { isAnswered: true as const, effort: "medium", text: opts.forkAnswer ?? VALID_SEMANTIC, usage: { input_tokens: 10, output_tokens: 50, cache_read_input_tokens: 1000, cache_creation_input_tokens: 0 } } as never };
   });
-  on("model.complete", (_, e) => {
-    completeRequests.push({ model: e.model, effort: e.effort });
-    if (opts.completeAnswer === null) return { value: { isAnswered: false as const, reason: "api-error" as const, error: "down" } as never };
-    return { value: { isAnswered: true as const, text: opts.completeAnswer ?? VALID_SEMANTIC, usage: { input_tokens: 10, output_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never };
-  });
   on("command.run", async (_, e) => {
     commands.push(`${e.command} ${e.args}`.trim());
     if (e.command === "rename" && opts.renameFault) throw new Error("unknown command: rename");
@@ -294,6 +249,7 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
   on("fs.read", async (_, e) => {
     if (e.path.endsWith(".md")) {
       docReads.push(e.path);
+      if (opts.leaveDuring?.at === "id-after-verify" && !clearedDuring) idArmed = true;
       await clearOnce(sessionId === "s1" ? "verify" : "read-resume");
     }
     if (e.as === "bytes") {
@@ -384,7 +340,6 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
       return result(0);
     }
     if (argv[0] === "date") return opts.clockFault ? result(1) : result(0, "10/12 15:00\n");
-    if (argv[0] === "rm") written.delete(argv.at(-1)!);
     if (argv[0] === "git") {
       if (opts.git === "missing") return result(128);
       if (argv.includes("symbolic-ref")) return opts.git === "detached" ? result(1) : result(0, "feat/handoff\n");
@@ -400,10 +355,6 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
   on("ui.notify", (_, e) => {
     notifies.push(e.text);
     return { value: { isSent: true as const, channel: "iterm2" as const } };
-  });
-  on("ui.render", ($, e) => {
-    const { Text } = $.ui.resolve(e);
-    return Text({ children: "Existing band" });
   });
 
   return {
@@ -421,14 +372,12 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
     fills,
     toasts,
     notifies,
-    completeRequests,
     prompts,
     agents,
     forkCalls: () => forkCalls,
     storedKeys: () => [...store.keys()],
     /** A value already in the store when the mod loads (one a previous copy left). */
     seed: (key: string, value: unknown) => store.set(key, value),
-    stored: () => [...store.values()],
     clearCalls: () => clearCalls,
     sessionId: () => sessionId,
     install: (version: string) => {
@@ -447,7 +396,8 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
       if (kind === "composer") draft = result.drop ? text : "";
       return result;
     },
-    /** A compaction only the transcript records: no session.compact event reaches the mod. */
+    /** Two compactions in the current session: the plainest reason for a handoff. */
+    hitLimit: () => ["l1", "l2"].forEach((id) => appendTranscript(boundaryRow(`${sessionId}-${id}`))),
     compactInTranscript: (uuid: string) => appendTranscript(boundaryRow(uuid)),
     appendTranscript,
     appendRaw,
@@ -477,8 +427,9 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
 const completeTurn = ($: { turn: { complete: (e: never) => Promise<unknown> } }, turnId = "t1") =>
   $.turn.complete({ answer: "Listo.\n\nROBIN: hecho.", durationMs: 10, isAborted: false, turnId, reason: "answer" } as never);
 
-const setRobin = ($: { command: { run: (e: never) => Promise<unknown> } }, snap: object) =>
-  $.command.run({ command: "set-robin", args: JSON.stringify(snap) } as never);
+const startTurn = ($: Engine, turnId: string) => $.turn.start({ turnId } as never);
+
+const fromMod = ($: Engine, name: string, text: string) => $.prompt.submit({ text, origin: { kind: "plugin", name }, wait: false } as never);
 
 const setWorkboard = ($: { command: { run: (e: never) => Promise<unknown> } }, snap: object) =>
   $.command.run({ command: "set-workboard", args: JSON.stringify(snap) } as never);
@@ -497,36 +448,113 @@ const archiveOf = (w: { written: Map<string, string> }, id = "s1") =>
 const docOf = (w: { written: Map<string, string> }) =>
   w.written.get([...w.written.keys()].filter((key) => /\/\d{4}-[^/]+\.md$/.test(key)).at(-1) ?? "");
 
-const SAMPLE_MSGS = [{ role: "user" as const, text: "previous turn", toolUses: [] }];
-
-test("pre-compaction trigger fires BEFORE compaction #2 at 80% effective fill, redacts secrets, writes 0600, clears and resumes", { plugins: SIBLINGS }, async ($, on) => {
+test("after the first compaction, a context 70% full hands off: redacts secrets, writes 0600, clears and resumes", { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on, { compactWindow: 300_000 });
   await $.session.start(START);
   await w.clock.settle();
-
-  // Ignored compactions: precompute, subagent, skipped.
-  await $.session.compact({ trigger: "precompute", messages: SAMPLE_MSGS } as never);
-  await $.session.compact({ trigger: "auto", agentId: "sub-1", messages: SAMPLE_MSGS } as never);
-  await $.session.compact({ trigger: "auto", instructions: "skip-me", messages: SAMPLE_MSGS } as never);
-
-  // Compaction #1 (real) + context fill reaches 80% of 300k (240k tokens).
-  await $.session.compact({ trigger: "auto", messages: SAMPLE_MSGS } as never);
-  await $.session.measure({ context: { window: 1_000_000, tokens: 240_000, percent: 24 }, rateLimits: [], changed: ["context"] });
+  w.compactInTranscript("c1");
   await $.tool.call({ tool: "Edit", file_path: "src/app.ts" } as never);
+  const fill = (tokens: number) => $.session.measure({ context: { window: 1_000_000, tokens, percent: tokens / 10_000 }, rateLimits: [], changed: ["context"] });
+  await fill(204_000);
   await completeTurn($, "t1");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
+  expect(w.forkCalls()).toBe(0);
 
+  await fill(210_000);
+  await completeTurn($, "t2");
+  await w.clock.advance(2_250);
+  await w.clock.settle();
   expect(w.clearCalls()).toBe(1);
   expect(w.sessionId()).toBe("s2");
   expect(w.chmods).toContain(archiveOf(w));
   const doc = docOf(w) ?? "";
+  expect(doc).toContain('trigger: "pre-compact"');
   expect(doc).toContain("## Goal");
   expect(doc).toContain("## Workboard plan");
   expect(doc).toContain("src/app.ts");
   expect(doc).not.toContain("sk-ant-api03");
   expect(w.submits).toHaveLength(1);
   expect(w.submits[0]).toContain(archiveOf(w));
+});
+
+test("a turn that starts half a second after the last one gets no draft written over it", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  await $.session.start(START);
+  await w.clock.settle();
+  w.hitLimit();
+  await startTurn($, "t1");
+  await completeTurn($, "t1");
+  await w.clock.advance(500);
+  await startTurn($, "t2");
+  await w.clock.advance(3_000);
+  await w.clock.settle();
+  expect(w.forkCalls()).toBe(0);
+  await completeTurn($, "t2");
+  await w.clock.advance(1_900);
+  await w.clock.settle();
+  expect(w.forkCalls()).toBe(0);
+  await w.clock.advance(400);
+  await w.clock.settle();
+  expect(w.forkCalls()).toBe(1);
+  expect(w.clearCalls()).toBe(1);
+});
+
+test("a finished plan is still handed off when the turn that followed at once is aborted", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  await $.session.start(START);
+  await setWorkboard($, plan("Export", true, 1));
+  await startTurn($, "t1");
+  await completeTurn($, "t1");
+  await w.clock.advance(500);
+  await startTurn($, "t2");
+  await w.clock.advance(2_000);
+  await $.turn.complete({ answer: "", durationMs: 1, isAborted: true, turnId: "t2", reason: "aborted" });
+  await w.clock.advance(15_000);
+  await w.clock.settle();
+  expect(docOf(w)).toContain('trigger: "workboard-plan-end"');
+});
+
+test("a courier message is handed back while the document is written and until the resume is sent", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { holdFork: true });
+  await $.session.start(START);
+  expect((await fromMod($, "courier", "before")).drop).toBeUndefined();
+  await w.submitUser("/handoff");
+  await w.clock.advance(100);
+  expect(w.forkCalls()).toBe(1);
+  expect((await fromMod($, "courier", "while writing")).drop).toBe("Handoff en curso.");
+  // Another mod may not send a dropped prompt again: its own always goes through.
+  expect((await fromMod($, "other", "from another mod")).drop).toBeUndefined();
+  w.releaseFork();
+  await w.clock.settle();
+  await w.clock.advance(50);
+  expect(w.clearCalls()).toBe(1);
+  expect((await fromMod($, "courier", "just after the clear")).drop).toBe("Handoff en curso.");
+  await w.clock.advance(250);
+  await w.clock.settle();
+  expect((await fromMod($, "courier", "after the resume")).drop).toBeUndefined();
+  expect(w.submits.map((text) => text.split(" ")[0])).toEqual(["before", "from", "Retomando", "after"]);
+});
+
+test("a chain has no cap: the fourth automatic handoff in a row still clears and resumes", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  await $.session.start(START);
+  await w.clock.settle();
+  for (let n = 1; n <= 4; n++) {
+    w.hitLimit();
+    for (const turn of ["a", "b", "c"]) {
+      await startTurn($, `${n}${turn}`);
+      await completeTurn($, `${n}${turn}`);
+      await w.clock.advance(2_250);
+      await w.clock.settle();
+      if (n === 1) break;
+    }
+    await w.clock.advance(135_000);
+    await w.clock.settle();
+    expect(w.submits).toHaveLength(n);
+  }
+  expect(w.sessionId()).toBe("s5");
+  expect(w.fills).toEqual([]);
 });
 
 test("compactions only the transcript records trigger the handoff, counting from activation, without a new prompt", { plugins: SIBLINGS }, async ($, on) => {
@@ -539,7 +567,7 @@ test("compactions only the transcript records trigger the handoff, counting from
   w.compactInTranscript("c1");
   w.appendTranscript(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", input: { subtype: "compact_boundary" } }] } }));
   await completeTurn($, "t1");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.forkCalls()).toBe(0);
 
@@ -550,47 +578,12 @@ test("compactions only the transcript records trigger the handoff, counting from
   expect(w.forkCalls()).toBe(1);
   expect(w.clearCalls()).toBe(1);
   const log = [...w.written.entries()].find(([k]) => k.endsWith("/s1.jsonl"))?.[1] ?? "";
-  expect(log).toContain('"ev":"compaction","n":1,"source":"transcript"');
-  expect(log).toContain('"ev":"compaction","n":2,"source":"transcript"');
+  expect(log).toContain('"ev":"compaction","n":1');
+  expect(log).toContain('"ev":"compaction","n":2');
   expect(log).not.toContain('"n":3');
   expect(log).toContain('"ev":"armed","reasons":["compact-limit"],"compactions":2');
   expect(log).toContain('"mode":"auto-clear","via":"fork","reasons":["compact-limit"]');
   expect(log).toMatch(/"mode":"auto-clear"[^\n]*"compactions":2/);
-});
-
-test("a compaction seen both as session.compact and in the transcript counts once, in either order", { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on, { env: { HANDOFF_COMPACT_LIMIT: "4" } });
-  await $.session.start(START);
-  await w.clock.settle();
-  // A first turn before the transcript file exists.
-  await completeTurn($, "t0");
-  await w.clock.advance(250);
-  await w.clock.settle();
-
-  w.compactInTranscript("c1");
-  await completeTurn($, "t1");
-  await w.clock.advance(250);
-  await w.clock.settle();
-  await $.session.compact({ trigger: "auto", messages: SAMPLE_MSGS } as never);
-  await completeTurn($, "t2");
-  await w.clock.advance(15_250);
-  await w.clock.settle();
-  const log1 = [...w.written.entries()].find(([k]) => k.endsWith("/s1.jsonl"))?.[1] ?? "";
-  expect(log1).toContain('"ev":"compaction","n":1');
-  expect(log1).not.toContain('"n":2');
-
-  // The event first this time, the transcript row after it.
-  await $.session.compact({ trigger: "auto", messages: SAMPLE_MSGS } as never);
-  w.compactInTranscript("c2");
-  await completeTurn($, "t3");
-  await w.clock.advance(15_250);
-  await w.clock.settle();
-  expect(w.forkCalls()).toBe(0);
-  const log = [...w.written.entries()].find(([k]) => k.endsWith("/s1.jsonl"))?.[1] ?? "";
-  expect(log).toContain('"ev":"compaction","n":2');
-  expect(log).not.toContain('"n":3');
-  // The transcript did not exist when the mod activated: that is no read error.
-  expect(log).not.toContain("scan-error");
 });
 
 const logOf = (w: { written: Map<string, string> }, id: string) =>
@@ -698,13 +691,13 @@ test("manual paths, discussion, attachments, meta and non-user requests pass thr
     expect(r.drop).toBeUndefined();
   }
   await completeTurn($);
-  await w.clock.advance(500);
+  await w.clock.advance(2_500);
   await w.clock.settle();
   expect(w.forkCalls()).toBe(0);
 });
 
 test("repeating a request during writing or manual clear keeps the same document", { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on, { holdFork: true, env: { HANDOFF_AUTO_CLEAR: "0" } });
+  const w = world($, on, { holdFork: true, clearBehavior: "noop" });
   await $.session.start(START);
   const request = () => w.submitUser("/handoff");
   await request();
@@ -717,7 +710,7 @@ test("repeating a request during writing or manual clear keeps the same document
   await w.clock.advance(250);
   await w.clock.settle();
   expect(w.forkCalls()).toBe(1);
-  expect(w.clearCalls()).toBe(0);
+  expect(w.clearCalls()).toBe(1);
   await w.triggerManualClear($);
   await w.clock.advance(300);
   await w.clock.settle();
@@ -747,33 +740,33 @@ test("explicit requests coalesce behind the idle gate and cannot follow a /resum
   expect(w.forkCalls()).toBe(1);
 });
 
-test("a writer that never answers is cut at HANDOFF_WRITER_TIMEOUT_S and the fallback writes the handoff", { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on, { holdFork: true, env: { HANDOFF_WRITER_TIMEOUT_S: "20" } });
+test("a writer that never answers is cut after three minutes, and the request is not repeated", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { holdFork: true });
   await $.session.start(START);
   await w.submitUser("/handoff");
   await w.clock.advance(300);
   expect(w.forkCalls()).toBe(1);
-  expect(w.clearCalls()).toBe(0);
-  await w.clock.advance(20_000);
+  await w.clock.advance(180_000);
   await w.clock.settle();
-  expect(w.completeRequests).toEqual([{ model: "opus", effort: "low" }]);
-  expect(w.clearCalls()).toBe(1);
-  expect(logOf(w, "s1")).toContain('"ev":"writer-end","via":"opus-fallback"');
-  expect(logOf(w, "s1")).toContain('"forkTimedOut":true');
+  expect(logOf(w, "s1")).toContain('"ev":"writer-end"');
+  expect(logOf(w, "s1")).toContain('"error":"timeout"');
+  expect(w.toasts.some((t) => t.includes("Handoff abortado"))).toBe(true);
   // A late answer from the cut fork changes nothing.
   w.releaseFork();
+  await completeTurn($, "t1");
   await w.clock.advance(15_000);
   await w.clock.settle();
-  expect(w.clearCalls()).toBe(1);
+  expect(w.forkCalls()).toBe(1);
+  expect(w.clearCalls()).toBe(0);
 });
 
 for (const leave of ["clear", "resume"] as const) test(`a /${leave} while the writer runs aborts the stale handoff: no file, no clear, no resume`, { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on, { holdFork: true });
   await $.session.start(START);
   await w.clock.settle();
-  await setRobin($, { sessionId: "s1", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t1", updatedAt: NOW });
+  w.hitLimit();
   await completeTurn($, "t1");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   expect(w.forkCalls()).toBe(1);
 
   // The person leaves the session while the writer is still out, then the writer answers.
@@ -794,23 +787,21 @@ for (const leave of ["clear", "resume"] as const) test(`a /${leave} while the wr
 
 for (const leaveDuring of [
   { at: "verify", how: "clear" },
-  { at: "store", how: "clear" },
-  { at: "store", how: "silent-resume" },
-  { at: "id-after-store", how: "clear" },
+  { at: "verify", how: "silent-resume" },
+  { at: "id-after-verify", how: "clear" },
 ] as const) {
   test(`a ${leaveDuring.how} while the ${leaveDuring.at} step runs aborts the handoff: no clear, no resume`, { plugins: SIBLINGS }, async ($, on) => {
     const w = world($, on, { leaveDuring });
     await $.session.start(START);
     await w.clock.settle();
-    await setRobin($, { sessionId: "s1", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t1", updatedAt: NOW });
+    w.hitLimit();
     await completeTurn($, "t1");
-    await w.clock.advance(250);
+    await w.clock.advance(2_250);
     await w.clock.settle();
     expect(w.sessionId()).not.toBe("s1");
     expect(w.clearCalls()).toBe(0);
     expect(w.submits).toEqual([]);
-    expect(w.storedKeys().filter((k) => !k.startsWith("title:"))).toEqual([]);
-    expect(logOf(w, "s1")).toContain('"ev":"abort","why":"session-changed","stage":"store"');
+    expect(logOf(w, "s1")).toContain('"ev":"abort","why":"session-changed","stage":"clear"');
   });
 }
 
@@ -848,7 +839,7 @@ test("a /resume during a turn keeps the turn busy: the handoff waits for the tur
   expect(w.forkCalls()).toBe(0);
   expect(logOf(w, "s7")).toContain('"ev":"follow"');
   await completeTurn($, "t1");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.forkCalls()).toBe(1);
 });
@@ -883,15 +874,15 @@ test("after a /clear the new transcript is read from its first byte, and a hando
   await w.clock.settle();
   w.lagInfoAt(null);
   await completeTurn($, "t1");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   await completeTurn($, "t2");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   w.compactInTranscript("c2");
   // Turn three reaches the limit inside the 120 s cooldown: nothing fires yet.
   await completeTurn($, "t3");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.forkCalls()).toBe(0);
   const log = logOf(w, "s2");
@@ -926,6 +917,8 @@ test("a /resume into another session counts that session's new compactions under
   expect(log).toContain('"ev":"compaction","n":2');
   expect(log).not.toContain('"n":3');
   expect(logOf(w, "s1")).not.toContain('"ev":"compaction"');
+  // s1 never had a transcript file: that is no read error.
+  expect(logOf(w, "s1")).not.toContain("scan-error");
 });
 
 test("a read that fails mid-scan keeps the compactions it had already read", { plugins: SIBLINGS }, async ($, on) => {
@@ -953,29 +946,38 @@ test("a read that fails mid-scan keeps the compactions it had already read", { p
   expect(w.forkCalls()).toBe(1);
 });
 
-test("a writer that fails is not retried by every poll: the next try waits for a new count or turn", { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on, { forkAnswer: null, completeAnswer: null });
+test("a writer that keeps failing logs why, gets one retry on the next turn, and then waits", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { forkAnswer: null });
   await $.session.start(START);
   await w.clock.settle();
-  w.compactInTranscript("c1");
-  w.compactInTranscript("c2");
+  w.hitLimit();
   await w.clock.advance(15_000);
   await w.clock.settle();
   expect(w.forkCalls()).toBe(1);
+  expect(logOf(w, "s1")).toContain('"error":"api-error: overload"');
+  // The poll never retries: only a turn does.
   await w.clock.advance(45_000);
   await w.clock.settle();
   expect(w.forkCalls()).toBe(1);
+  for (const turn of ["t1", "t2", "t3"]) {
+    await completeTurn($, turn);
+    await w.clock.advance(2_250);
+    await w.clock.settle();
+    expect(w.forkCalls()).toBe(2);
+  }
+  expect(w.clearCalls()).toBe(0);
+  expect(w.toasts.some((t) => t.includes("Handoff abortado"))).toBe(true);
 });
 
 for (const resume of ["event", "silent"] as const) test(`a fallback handoff resumes only after a /clear of its own session, not after a ${resume} /resume and a /clear`, { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on, { env: { HANDOFF_AUTO_CLEAR: "0" } });
+  const w = world($, on, { clearBehavior: "noop" });
   await $.session.start(START);
   await w.clock.settle();
-  await setRobin($, { sessionId: "s1", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t1", updatedAt: NOW });
+  w.hitLimit();
   await completeTurn($, "t1");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
-  expect(w.fills).toEqual(["/clear"]);
+  expect(w.notifies.some((n) => n.includes(archiveOf(w)))).toBe(true);
 
   if (resume === "event") await w.resumeWithEnd($, "s7", 0);
   else w.resumeTo("s7", 0);
@@ -986,16 +988,15 @@ for (const resume of ["event", "silent"] as const) test(`a fallback handoff resu
   await w.clock.settle();
   expect(w.sessionId()).toBe("s8");
   expect(w.submits).toEqual([]);
-  expect(w.storedKeys().filter((k) => !k.startsWith("title:"))).toEqual([]);
 });
 
 test("a resume retry goes only to the session the clear opened", { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on, { submitDrops: 3 });
   await $.session.start(START);
   await w.clock.settle();
-  await setRobin($, { sessionId: "s1", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t1", updatedAt: NOW });
+  w.hitLimit();
   await completeTurn($, "t1");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.submits).toHaveLength(1);
   // The person resumes another session before the 1 s retry.
@@ -1006,129 +1007,50 @@ test("a resume retry goes only to the session the clear opened", { plugins: SIBL
   expect(logOf(w, "s2")).toContain('"ev":"resume-dropped","why":"moved"');
 });
 
-test("English drift streak via $.robin.status triggers at 2 turns, while explicit English opt-in suppresses it", { plugins: SIBLINGS }, async ($, on) => {
+test("after a handoff, three turns and two minutes pass before the next one", { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on);
   await $.session.start(START);
   await w.clock.settle();
 
-  // Explicit English opt-in prompt suppresses counting.
-  await $.prompt.submit({ text: "Write this summary in English please", origin: { kind: "composer" } } as never);
-  await setRobin($, { sessionId: "s1", streak: 0, lost: false, lastVerdict: "ok", lastLang: "en", lastPromptLang: "en", lastWords: 30, lastEn: 8, lastEs: 0, lastTurnId: "t1", updatedAt: NOW });
+  w.hitLimit();
   await completeTurn($, "t1");
-  await w.clock.advance(100);
-  await w.clock.settle();
-  expect(w.clearCalls()).toBe(0);
-
-  // Implicit English user prompt (no "in English" phrase) also suppresses counting via Robin's lastPromptLang.
-  await $.prompt.submit({ text: "Fix the failing test in core.ts and run the full test suite", origin: { kind: "composer" } } as never);
-  await setRobin($, { sessionId: "s1", streak: 0, lost: false, lastVerdict: "ok", lastLang: "en", lastPromptLang: "en", lastWords: 30, lastEn: 8, lastEs: 0, lastTurnId: "t1b", updatedAt: NOW });
-  await completeTurn($, "t1b");
-  await w.clock.advance(100);
-  await w.clock.settle();
-  expect(w.clearCalls()).toBe(0);
-
-  // Two Spanish prompts whose replies drift to English trigger handoff on the 2nd reply.
-  await $.prompt.submit({ text: "Arregla la ruta ahora", origin: { kind: "composer" } } as never);
-  await setRobin($, { sessionId: "s1", streak: 0, lost: false, lastVerdict: "ok", lastLang: "en", lastPromptLang: "es", lastWords: 28, lastEn: 7, lastEs: 0, lastTurnId: "t2", updatedAt: NOW });
-  await completeTurn($, "t2");
-  await w.clock.advance(100);
-  await w.clock.settle();
-  expect(w.clearCalls()).toBe(0);
-
-  await $.prompt.submit({ text: "Sigue con las pruebas", origin: { kind: "composer" } } as never);
-  await setRobin($, { sessionId: "s1", streak: 0, lost: false, lastVerdict: "ok", lastLang: "en", lastPromptLang: "es", lastWords: 26, lastEn: 6, lastEs: 1, lastTurnId: "t3", updatedAt: NOW });
-  await completeTurn($, "t3");
-  await w.clock.advance(250);
-  await w.clock.settle();
-  expect(w.clearCalls()).toBe(1);
-});
-
-test("robin-lost read inside $.clock.after triggers handoff and cooldown blocks immediate re-trigger", { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on);
-  await $.session.start(START);
-  await w.clock.settle();
-
-  await setRobin($, { sessionId: "s1", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t1", updatedAt: NOW });
-  await completeTurn($, "t1");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(1);
   expect(w.sessionId()).toBe("s2");
 
-  // Immediately after /clear (within cooldown), even a noisy signal cannot loop.
-  await setRobin($, { sessionId: "s2", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t2", updatedAt: NOW });
+  // Immediately after /clear (within cooldown), even a session over the limit cannot loop.
+  w.hitLimit();
   await completeTurn($, "t2");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(1);
 
   // Even after 120s have elapsed, turnsSinceReset (< 3) still blocks re-trigger on turn 2.
   await w.clock.advance(125_000);
-  await setRobin($, { sessionId: "s2", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t3", updatedAt: NOW + 125_000 });
+  w.hitLimit();
   await completeTurn($, "t3");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(1);
 
   // Turn 3 after /clear (with >120s elapsed) lifts cooldown and allows triggering again.
-  await setRobin($, { sessionId: "s2", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t4", updatedAt: NOW + 126_000 });
+  w.hitLimit();
   await completeTurn($, "t4");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(2);
 });
 
-test("a clear during evaluation cannot seed the next session's English streak", { plugins: SIBLINGS }, async ($, on) => {
+test("a clear during evaluation starts no handoff in the next session", { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on, { leaveDuring: { at: "scan", how: "clear" } });
   await $.session.start(START);
-  w.appendTranscript("{}");
-  const answer = { lastVerdict: "ok", lastLang: "en", lastWords: 28, lastEn: 7, lastEs: 0 };
-  await setRobin($, { ...answer, sessionId: "s1", lastTurnId: "old" });
+  w.hitLimit();
   await completeTurn($, "old");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.sessionId()).toBe("s2");
-  await w.clock.advance(125_000);
-  await setRobin($, { ...answer, sessionId: "s2", lastTurnId: "new" });
-  for (const id of ["new", "wait", "skip"]) {
-    await completeTurn($, id);
-    await w.clock.advance(250);
-    await w.clock.settle();
-  }
   expect(w.forkCalls()).toBe(0);
-});
-
-test("foreign Robin answers cannot build an English streak or consume a local canary turn", { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on, { env: { HANDOFF_ENGLISH_STREAK: "1" } });
-  await $.session.start(START);
-  const lost = { streak: 2, lost: true, lastVerdict: "miss", lastWords: 28, lastEn: 7, lastEs: 0, lastTurnId: "t1", updatedAt: NOW };
-  await setRobin($, { ...lost, sessionId: "other", lastLang: "en" });
-  await completeTurn($);
-  await w.clock.advance(250);
-  await w.clock.settle();
-  expect(w.clearCalls()).toBe(0);
-  await setRobin($, { ...lost, sessionId: "s1", lastLang: "es", lastEn: 0, lastEs: 7 });
-  await completeTurn($);
-  await w.clock.advance(250);
-  await w.clock.settle();
-  expect(docOf(w)).toContain('trigger: "robin-lost"');
-});
-
-test("a canary still lost after three turns fires when the time cooldown ends", { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on);
-  await $.session.start(START);
-  await w.triggerManualClear($);
-  for (const id of ["t1", "t2", "t3"]) {
-    await completeTurn($, id);
-    if (id === "t3") await setRobin($, { sessionId: "s2", lost: true, streak: 2, lastVerdict: "miss", lastTurnId: id });
-    await w.clock.advance(250);
-    await w.clock.settle();
-  }
-  expect(w.clearCalls()).toBe(0);
-  await w.clock.advance(125_000);
-  await w.clock.settle();
-  expect(docOf(w)).toContain('trigger: "robin-lost"');
-  expect(w.clearCalls()).toBe(1);
 });
 
 const plan = (title: string, done: boolean, planCompletedSeq: number, ticket: string | null = null) => {
@@ -1139,32 +1061,31 @@ const plan = (title: string, done: boolean, planCompletedSeq: number, ticket: st
   };
 };
 
-for (const mode of ["next turn", "same turn", "first turn", "new ticket", "empty board"] as const) {
+for (const mode of ["same turn", "first turn", "new ticket", "empty board"] as const) {
   test(`completed work followed by a new plan reusing H/H1 (${mode}) restores the new work`, { plugins: SIBLINGS }, async ($, on) => {
     const w = world($, on);
     await $.session.start(START);
     if (mode !== "first turn") {
-      const done = mode !== "same turn";
-      await setWorkboard($, plan("Export", done, done ? 1 : 0, mode === "new ticket" ? "ABC-1" : null));
+      await setWorkboard($, plan("Export", false, 0, mode === "new ticket" ? "ABC-1" : null));
       await completeTurn($, "t1");
-      await w.clock.advance(100);
+      await w.clock.advance(2_100);
       await w.clock.settle();
       expect(w.clearCalls()).toBe(0);
     }
     if (mode === "empty board") {
       await setWorkboard($, { ...plan("Export", true, 1), tasks: [], total: 0 });
       await completeTurn($, "empty");
-      await w.clock.advance(100);
+      await w.clock.advance(2_100);
       await w.clock.settle();
       expect(w.clearCalls()).toBe(0);
     }
     const next = mode === "new ticket" ? plan("Export", false, 1, "ABC-2") : plan("Billing", false, 1);
     await setWorkboard($, next);
     await completeTurn($, "t2");
-    await w.clock.advance(300);
+    await w.clock.advance(2_300);
     await w.clock.settle();
     expect(w.clearCalls()).toBe(1);
-    expect(docOf(w)).toContain('trigger: "workboard-plan-switch"');
+    expect(docOf(w)).toMatch(/trigger: "workboard-plan-switch(, workboard-plan-end)?"/);
     expect(w.submits[0]).toContain("ya se ha restaurado, con los estados corregidos");
     const restored = await $.command.run({ command: "get-workboard-restored" } as never);
     expect(JSON.parse(String(restored.text))).toEqual([{ sessionId: "s2", ticket: next.ticket, tasks: next.tasks }]);
@@ -1177,59 +1098,49 @@ test("a different ticket and new feature together identify a jump even without a
   for (const [title, ticket] of [["Export", "ABC-1"], ["Export", "ABC-2"], ["Billing", "ABC-3"]] as const) {
     await setWorkboard($, plan(title, false, 0, ticket));
     await completeTurn($, ticket);
-    await w.clock.advance(300);
+    await w.clock.advance(2_300);
     await w.clock.settle();
     expect(w.clearCalls()).toBe(title === "Billing" ? 1 : 0);
   }
 });
 
-test("renaming open work, another session's completion and reopening the same work do not switch plans", { plugins: SIBLINGS }, async ($, on) => {
+test("renaming open work and another session's completion do not switch plans", { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on);
   await $.session.start(START);
   for (const snapshot of [
     plan("Export", false, 0), plan("Export CSV", false, 0),
     { ...plan("Other", true, 1), sessionId: "other" },
-    plan("Export CSV", false, 0), plan("Export CSV", true, 1), plan("Export CSV", false, 1),
+    plan("Export CSV", false, 0),
   ]) {
     await setWorkboard($, snapshot);
     await completeTurn($);
-    await w.clock.advance(250);
+    await w.clock.advance(2_250);
     await w.clock.settle();
     expect(w.forkCalls()).toBe(0);
   }
 });
 
-test("plan end without a jump is opt-in", { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on, { env: { HANDOFF_ON_PLAN_END: "1" } });
+test("a finished plan hands off, unless its board was emptied before the turn ended", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
   await $.session.start(START);
   // A plan was published, finished and emptied before the first evaluation.
   await setWorkboard($, { ...plan("Export", true, 1), tasks: [], total: 0 });
   await completeTurn($, "empty");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.forkCalls()).toBe(0);
   await setWorkboard($, plan("Export", true, 2));
   await completeTurn($);
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(docOf(w)).toContain('trigger: "workboard-plan-end"');
   expect(w.clearCalls()).toBe(1);
 });
 
-test("workboard plan switch embeds the new plan and resumes; plan-end stays off by default", { plugins: SIBLINGS }, async ($, on) => {
+test("a plan switch embeds the new plan and restores it after the clear", { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on);
   await $.session.start(START);
   await w.clock.settle();
-
-  // Plan completion with HANDOFF_ON_PLAN_END unset: does NOT trigger.
-  await setWorkboard($, {
-    sessionId: "s1", ticket: "ABC-1", tasks: [{ id: "a", title: "Done", state: "completed" }],
-    checks: [], failure: null, planSwitchSeq: 0, planCompletedSeq: 1, open: 0, total: 1,
-  });
-  await completeTurn($, "t1");
-  await w.clock.advance(100);
-  await w.clock.settle();
-  expect(w.clearCalls()).toBe(0);
 
   // Disjoint plan switch: triggers, embeds the new open plan, and mechanically restores it via $.workboard.restore.
   await setWorkboard($, {
@@ -1237,7 +1148,7 @@ test("workboard plan switch embeds the new plan and resumes; plan-end stays off 
     checks: [], failure: null, planSwitchSeq: 1, planCompletedSeq: 1, open: 1, total: 1,
   });
   await completeTurn($, "t2");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(1);
   expect(docOf(w)).toContain("Billing export");
@@ -1258,7 +1169,7 @@ test("the writer's task states correct the document and the restored board", { p
     checks: [], failure: null, planSwitchSeq: 1, planCompletedSeq: 0, open: 2, total: 2,
   });
   await completeTurn($, "t1");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(1);
   expect(w.prompts[0]).toContain("- d1: running (Done already)");
@@ -1279,35 +1190,10 @@ test("workboard restore failure falls back to instructing mcp__workboard__progre
     checks: [], failure: null, planSwitchSeq: 1, planCompletedSeq: 0, open: 1, total: 1,
   });
   await completeTurn($, "t1");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(1);
   expect(w.submits[0]).toContain("mcp__workboard__progress");
-});
-
-test("fallback writer uses opus at low effort when fork fails, and aborts without clearing if both fail", { plugins: SIBLINGS }, async ($, on) => {
-  const w1 = world($, on, { forkAnswer: null });
-  await $.session.start(START);
-  await w1.clock.settle();
-  await setRobin($, { sessionId: "s1", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t1", updatedAt: NOW });
-  await completeTurn($, "t1");
-  await w1.clock.advance(250);
-  await w1.clock.settle();
-  expect(w1.forkCalls()).toBe(1);
-  expect(w1.completeRequests).toEqual([{ model: "opus", effort: "low" }]);
-  expect(w1.clearCalls()).toBe(1);
-});
-
-test("both fork and opus fallback failing aborts clear so the session is never lost", { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on, { forkAnswer: null, completeAnswer: null });
-  await $.session.start(START);
-  await w.clock.settle();
-  await setRobin($, { sessionId: "s1", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t1", updatedAt: NOW });
-  await completeTurn($, "t1");
-  await w.clock.advance(250);
-  await w.clock.settle();
-  expect(w.clearCalls()).toBe(0);
-  expect(w.toasts.some((t) => t.includes("Handoff abortado"))).toBe(true);
 });
 
 test("idle gate waits for background shell tasks and typed user drafts before clearing", { plugins: SIBLINGS }, async ($, on) => {
@@ -1316,9 +1202,9 @@ test("idle gate waits for background shell tasks and typed user drafts before cl
   await w.clock.settle();
 
   // Trigger armed while draft is non-empty: defers.
-  await setRobin($, { sessionId: "s1", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t1", updatedAt: NOW });
+  w.hitLimit();
   await completeTurn($, "t1");
-  await w.clock.advance(100);
+  await w.clock.advance(2_100);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(0);
   expect(w.toasts.some((t) => t.includes("borrador"))).toBe(true);
@@ -1328,7 +1214,7 @@ test("idle gate waits for background shell tasks and typed user drafts before cl
   await $.turn.start({ turnId: "t2" } as never);
   await $.tool.call({ tool: "Bash", command: "bg-job" } as never);
   await completeTurn($, "t2");
-  await w.clock.advance(100);
+  await w.clock.advance(2_100);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(0);
 
@@ -1340,7 +1226,7 @@ test("idle gate waits for background shell tasks and typed user drafts before cl
   await notifyTask($, "bg-1", "<status>completed</status>");
   await $.turn.start({ turnId: "t3" } as never);
   await completeTurn($, "t3");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(1);
 });
@@ -1350,10 +1236,9 @@ test("resume retries with $.clock.after 1s and 5s backoff, then notifies and toa
   await $.session.start(START);
   await w.clock.settle();
 
-  await setRobin($, { sessionId: "s1", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t1", updatedAt: NOW });
+  w.hitLimit();
   await completeTurn($, "t1");
-  // Initial submit after 50 + 150 ms.
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.submits).toHaveLength(1);
   // First backoff retry after 1 s.
@@ -1370,42 +1255,59 @@ test("resume retries with $.clock.after 1s and 5s backoff, then notifies and toa
   expect(w.notifies.some((n) => n.includes(archiveOf(w)))).toBe(true);
 });
 
-test("Outcome B fallback renders AbovePrompt banner with Descartar only (no compact button) and auto-resumes after user /clear", { plugins: SIBLINGS }, async ($, on) => {
+test("a /clear that fails leaves a notice with the path, and the person's own /clear resumes", { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on, { clearBehavior: "throw" });
   await $.session.start(START);
   await w.clock.settle();
-
-  await setRobin($, { sessionId: "s1", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t1", updatedAt: NOW });
+  w.hitLimit();
   await completeTurn($, "t1");
-  await w.clock.advance(250);
+  await w.clock.advance(2_250);
   await w.clock.settle();
-
-  expect(w.fills).toEqual(["/clear"]);
   expect(logOf(w, "s1")).toContain('"clearOutcome":"error"');
-  expect(w.toasts.some((t) => t.includes(archiveOf(w)))).toBe(true);
-  const above = await $.ui.mount(BAND);
-  expect(await above.find({ text: "Handoff listo" })).toBeDefined();
-  expect(await above.find({ type: "Button", text: "Descartar" })).toBeDefined();
-  expect(await above.find({ type: "Button", text: /Compactar/ })).toBeUndefined();
+  for (const seen of [w.toasts, w.notifies]) expect(seen.some((t) => t.includes(archiveOf(w)))).toBe(true);
+  expect(w.fills).toEqual([]);
 
-  // User runs /clear manually -> mod auto-resumes in s2.
   await w.triggerManualClear($);
   await w.clock.advance(250);
   await w.clock.settle();
   expect(w.sessionId()).toBe("s2");
   expect(w.submits).toHaveLength(1);
   expect(w.submits[0]).toContain(archiveOf(w));
+});
 
-  // Circuit breaker: a later handoff in the same process skips $.command.run("clear") entirely.
-  await w.clock.advance(125_000);
-  await completeTurn($, "t2");
-  await completeTurn($, "t3");
-  await setRobin($, { sessionId: "s2", streak: 2, lost: true, lastVerdict: "miss", lastLang: "es", lastWords: 20, lastEn: 0, lastEs: 5, lastTurnId: "t4", updatedAt: NOW + 126_000 });
-  await completeTurn($, "t4");
-  await w.clock.advance(250);
+test("a /clear after more work never resumes the older document", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { clearBehavior: "throw" });
+  await $.session.start(START);
+  await w.submitUser("/handoff");
+  await w.clock.advance(300);
   await w.clock.settle();
+  const path = archiveOf(w);
+  await startTurn($, "more");
+  await completeTurn($, "more");
+  await w.clock.advance(2_250);
+  await w.clock.settle();
+  await w.triggerManualClear($);
+  await w.clock.advance(500);
+  await w.clock.settle();
+  expect(w.submits).toEqual([]);
+  expect(w.written.has(path)).toBe(true);
+  expect(logOf(w, "s1")).toContain('"ev":"resume-dropped","why":"work-continued"');
+});
+
+test("a /clear that always fails does not write a document on every turn", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { clearBehavior: "throw" });
+  await $.session.start(START);
+  await w.clock.settle();
+  w.hitLimit();
+  for (const turn of ["t1", "t2", "t3", "t4"]) {
+    await startTurn($, turn);
+    w.setDraft("");
+    await completeTurn($, turn);
+    await w.clock.advance(2_250);
+    await w.clock.settle();
+  }
+  expect(w.archiveWrites).toHaveLength(1);
   expect(w.clearCalls()).toBe(1);
-  expect(w.fills).toEqual(["/clear", "/clear"]);
 });
 
 const notifyTask = ($: Engine, id: string, event: string) =>
@@ -1420,69 +1322,50 @@ test("the successor reads its own archive and no copy shared by the project is w
   expect(w.chmods).toContain(archive);
   expect(w.docReads).toEqual([archive]);
   expect(w.nativeWrites.some((path) => path.includes("/handoff.md"))).toBe(false);
-  expect(w.storedKeys()).toEqual(["pendingResume:s1"]);
-  expect(w.stored()).toEqual([{ fromSessionId: "s1", path: archive }]);
+  expect(w.storedKeys()).toEqual([]);
   await w.clock.advance(250);
   await w.clock.settle();
   const read = w.submits[0]?.match(/lee `([^`]+)`/)?.[1] ?? "";
   expect(read).toBe(archive);
   expect(w.written.get(read)).toContain('session: "s1"');
   expect(w.submits[0]).toContain("la sesión del frontmatter no es `s1`");
-  expect(w.storedKeys().filter((k) => !k.startsWith("title:"))).toEqual([]);
   expect(logOf(w, "s1")).toContain('"effort":"medium"');
   expect(logOf(w, "s1")).toContain(archive);
   expect(logOf(w, "s2")).toContain(archive);
 });
 
-// A single turn publishes, edits, runs and completes the plan. The first
-// publication leaves no archive. No new prompt or model call should be needed.
-for (const fault of ["exit", "reject", "missing"] as const) test(`first-turn plan end recovers from archive ${fault}`, { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on, { env: { HANDOFF_ON_PLAN_END: "1" }, git: "unborn", firstArchiveFault: fault });
+// The first publication leaves no archive. A plan's end is signalled once, so the reason must
+// outlive the failure and reach the next turn.
+for (const fault of ["exit", "reject", "missing"] as const) test(`a finished plan whose document fails to publish (${fault}) is handed off on the next turn`, { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { git: "unborn", firstArchiveFault: fault });
   await $.session.start(START);
-  await $.turn.start({ turnId: "first" } as never);
+  await startTurn($, "first");
   await setWorkboard($, plan("Example", false, 0));
   await $.tool.call({ tool: "Write", file_path: "/work/project/example.py", content: "print(1)" } as never);
-  await $.tool.call({ tool: "Bash", command: "python3 example.py" } as never);
   await setWorkboard($, plan("Example", true, 1));
-  await $.classic.Stop({ session_id: "s1", stop_hook_active: false, background_tasks: [] });
-  expect(w.forkCalls()).toBe(0);
   await completeTurn($, "first");
-  await w.clock.advance(100);
+  await w.clock.advance(2_250);
+  await w.clock.settle();
   expect(w.clearCalls()).toBe(0);
   expect(w.archiveWrites).toHaveLength(1);
-  expect(w.docReads).toHaveLength(fault === "missing" ? 1 : 0);
-  await w.clock.advance(400);
+  const errors = logOf(w, "s1").trim().split("\n").map((line) => JSON.parse(line)).filter((row) => row.ev === "error");
+  expect(errors).toHaveLength(1);
+  expect(errors[0].step).toBe("archive");
+  if (fault === "exit") {
+    expect(errors[0].exitCode).toBe(75);
+    expect(errors[0].stderr).toContain("chmod: TOKEN=[REDACTED]");
+    expect(errors[0].stderr).toHaveLength(200);
+  } else expect(errors[0].error.length).toBeGreaterThan(6);
+  expect(logOf(w, "s1")).not.toContain("private-value");
+
+  await completeTurn($, "second");
+  await w.clock.advance(2_250);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(1);
-  expect(w.forkCalls()).toBe(1);
-  const path = archiveOf(w);
-  const doc = w.written.get(path);
+  const doc = docOf(w);
   expect(doc).toContain('trigger: "workboard-plan-end"');
   expect(doc).toContain("/work/project/example.py");
-  expect(w.archiveWrites).toEqual([doc, doc]);
-  expect(w.chmods).toContain(path);
   expect(w.submits).toHaveLength(1);
-  expect(w.submits[0]).toContain(path);
-  const log = logOf(w, "s1");
-  expect(log).not.toContain("private-value");
-  expect(log).not.toContain("unused");
-  const errors = log.trim().split("\n").map((line) => JSON.parse(line)).filter((row) => row.ev === "error");
-  expect(errors).toHaveLength(1);
-  const [error] = errors;
-  expect(error.path).toBe(path);
-  expect(error.attempt).toBe(1);
-  if (fault === "reject") {
-    expect(error.exitCode).toBe(null);
-    expect(error.rejection.length).toBeGreaterThan(0);
-  } else if (fault === "exit") {
-    expect(error.exitCode).toBe(75);
-    expect(error.stderr).toContain("chmod: TOKEN=[REDACTED]");
-    expect(error.stderr).toHaveLength(200);
-  } else {
-    expect(error.exitCode).toBe(0);
-    expect(error.verification).toContain("read: ");
-    expect(error.verification.length).toBeGreaterThan(6);
-  }
 });
 
 for (const io of ["archive", "corrupt", "log"] as const) test(`private publication fault: ${io}`, { plugins: SIBLINGS }, async ($, on) => {
@@ -1493,13 +1376,8 @@ for (const io of ["archive", "corrupt", "log"] as const) test(`private publicati
   await w.clock.settle();
   if (io !== "log") {
     const failures = logOf(w, "s1").trim().split("\n").map((line) => JSON.parse(line)).filter((row) => row.ev === "error");
-    expect(failures.map((row) => row.attempt)).toEqual([1, 2]);
-    for (const row of failures) {
-      expect(row.step).toBe("archive");
-      expect(row.exitCode).toBe(io === "corrupt" ? 0 : 1);
-      expect(row.stderr).toBe(io === "corrupt" ? "" : "write failed");
-      if (io === "corrupt") expect(row.verification).toBe("content-mismatch");
-    }
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toMatchObject({ step: "archive", exitCode: io === "corrupt" ? 0 : 1, stderr: io === "corrupt" ? "" : "write failed" });
   }
   if (io === "archive" || io === "corrupt") {
     expect(logOf(w, "s1")).toContain("file-not-verified");
@@ -1511,18 +1389,18 @@ for (const io of ["archive", "corrupt", "log"] as const) test(`private publicati
   }
 });
 
-test("pruning keeps unrelated Markdown, the manual skill's handoff.md and the newest ten archives", { plugins: SIBLINGS }, async ($, on) => {
+test("pruning keeps unrelated Markdown, the manual skill's handoff.md and the newest fifty archives", { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on);
   const dir = LEGACY_SHARED.slice(0, -10);
   w.written.set(dir + "001-note.md", "keep");
   w.written.set(LEGACY_SHARED, 'session: "another"');
-  for (let i = 0; i < 10; i++) w.written.set(dir + `2026-01-02T03-04-0${i}-old.md`, "old");
+  for (let i = 10; i < 60; i++) w.written.set(dir + `2026-01-02T03-04-${i}-old.md`, "old");
   await $.session.start(START);
   await w.submitUser("/handoff");
   await w.clock.advance(300);
   expect(w.written.get(dir + "001-note.md")).toBe("keep");
-  expect(w.written.has(dir + "2026-01-02T03-04-00-old.md")).toBe(false);
-  expect(w.written.has(dir + "2026-01-02T03-04-01-old.md")).toBe(true);
+  expect(w.written.has(dir + "2026-01-02T03-04-10-old.md")).toBe(false);
+  expect(w.written.has(dir + "2026-01-02T03-04-11-old.md")).toBe(true);
   expect(w.written.get(LEGACY_SHARED)).toBe('session: "another"');
 });
 
@@ -1602,7 +1480,7 @@ test("a plan switch the post-clear cooldown holds back renames the session witho
   for (const [snap, turn] of [[plan("Export", true, 1), "t2"], [plan("Billing", false, 1), "t3"]] as const) {
     await setWorkboard($, { ...snap, sessionId: "s2" });
     await completeTurn($, turn);
-    await w.clock.advance(300);
+    await w.clock.advance(2_300);
     await w.clock.settle();
   }
   expect(w.clearCalls()).toBe(1);
@@ -1617,11 +1495,11 @@ test("a plan switch the post-clear cooldown holds back renames the session witho
 
 for (const wait of [0, 125_000]) {
   test(`after a finished plan's handoff, the first new plan names the session (${wait ? "after" : "in"} the cooldown)`, { plugins: SIBLINGS }, async ($, on) => {
-    const w = world($, on, { env: { HANDOFF_ON_PLAN_END: "1" } });
+    const w = world($, on);
     await $.session.start(START);
     await setWorkboard($, plan("Export", true, 1));
     await completeTurn($, "t1");
-    await w.clock.advance(300);
+    await w.clock.advance(2_300);
     await w.clock.settle();
     expect(w.clearCalls()).toBe(1);
     // s2 starts empty: the finished plan is not restored, so the new one is its first board.
@@ -1629,7 +1507,7 @@ for (const wait of [0, 125_000]) {
     for (const turn of ["t2", "t3", "t4"]) {
       if (turn === "t4") await setWorkboard($, { ...plan("Billing", false, 0), sessionId: "s2" });
       await completeTurn($, turn);
-      await w.clock.advance(300);
+      await w.clock.advance(2_300);
       await w.clock.settle();
     }
     expect(w.clearCalls()).toBe(1);
@@ -1638,49 +1516,23 @@ for (const wait of [0, 125_000]) {
   });
 }
 
-for (const answer of ["Migrar los buzones al nuevo dominio", "Migrar los buzones antiguos al…"]) {
-  test(`a long new plan name is rewritten by haiku, never accepted cut (${answer.endsWith("…") ? "cut answer" : "whole answer"})`, { plugins: SIBLINGS }, async ($, on) => {
-    const long = "Revisar el servidor de correo de la oficina y migrar los buzones antiguos al nuevo dominio corporativo";
-    const w = world($, on, { env: { HANDOFF_ON_PLAN_END: "1" }, completeAnswer: answer });
-    await $.session.start(START);
-    await setWorkboard($, plan("Export", true, 1));
-    await completeTurn($, "t1");
-    await w.clock.advance(300);
-    await w.clock.settle();
-    expect(w.clearCalls()).toBe(1);
-    await setWorkboard($, { ...plan(long, false, 0), sessionId: "s2" });
-    await completeTurn($, "t2");
-    await w.clock.advance(300);
-    await w.clock.settle();
-    expect(w.completeRequests.at(-1)).toEqual({ model: "haiku", effort: undefined });
-    const renamed = w.commands.at(-1)!;
-    if (answer.endsWith("…")) {
-      expect(renamed).toBe("rename Revisar el servidor de correo de la oficina y migrar los buzones antiguos al nuevo…");
-      expect(logOf(w, "s2")).toContain('"ev":"title-shortened","failed":"cut"');
-    } else {
-      expect(renamed).toBe(`rename ${answer}`);
-      expect(logOf(w, "s2")).toContain(`"ev":"plan-named","title":"${answer}"`);
-    }
-  });
-}
-
 test("a resumed session that republishes the handed-off plan keeps its name", { plugins: SIBLINGS }, async ($, on) => {
-  const w = world($, on, { env: { HANDOFF_ON_PLAN_END: "1" } });
+  const w = world($, on);
   await $.session.start(START);
   await setWorkboard($, plan("Export", true, 1));
   await completeTurn($, "t1");
-  await w.clock.advance(300);
+  await w.clock.advance(2_300);
   await w.clock.settle();
   const renames = w.commands.filter((c) => c.startsWith("rename")).length;
   await setWorkboard($, { ...plan("Export", true, 1), sessionId: "s2" });
   await completeTurn($, "t2");
-  await w.clock.advance(300);
+  await w.clock.advance(2_300);
   await w.clock.settle();
   expect(w.commands.filter((c) => c.startsWith("rename"))).toHaveLength(renames);
   expect(logOf(w, "s2")).not.toContain("plan-named");
 });
 
-test("a long name the person typed with /rename is kept whole, never rewritten", { plugins: SIBLINGS }, async ($, on) => {
+test("a long name the person typed with /rename is kept whole", { plugins: SIBLINGS }, async ($, on) => {
   const typed = "Configurar las copias de seguridad automáticas del portátil del trabajo en el disco externo de dos terabytes cada noche";
   const w = world($, on, { forkAnswer: `## Title\n${typed}\n${VALID_SEMANTIC}` });
   await $.session.start(START);
@@ -1688,35 +1540,17 @@ test("a long name the person typed with /rename is kept whole, never rewritten",
   await w.submitUser("/handoff");
   await w.clock.advance(300);
   await w.clock.settle();
-  expect(w.completeRequests).toEqual([]);
   expect(docOf(w)).toContain(`\n# ${typed}\n`);
 });
 
-test("a writer title over the limit is rewritten whole, and cut at a word only when that fails", { plugins: SIBLINGS }, async ($, on) => {
+test("a writer title over the limit is cut at a word", { plugins: SIBLINGS }, async ($, on) => {
   const long = "Publicar en workboard el plan R «Planificar la reforma de la cocina» con R1 y R2 pendientes y sin ejecutar nada más";
-  const opts: WorldOpts = { forkAnswer: `## Title\n${long}\n${VALID_SEMANTIC}`, completeAnswer: "«Planificar la reforma de la cocina»." };
-  const w = world($, on, opts);
+  const w = world($, on, { forkAnswer: `## Title\n${long}\n${VALID_SEMANTIC}` });
   await $.session.start(START);
   await w.submitUser("/handoff");
   await w.clock.advance(300);
   await w.clock.settle();
-  expect(w.completeRequests).toEqual([{ model: "haiku", effort: undefined }]);
-  expect(docOf(w)).toContain("\n# Planificar la reforma de la cocina\n");
-  expect(logOf(w, "s1")).toContain(`"ev":"title-shortened","from":${long.length},"to":34`);
-  // The rewrite fails: the title keeps whole words and ends in «…».
-  opts.completeAnswer = null;
-  await w.submitUser("/handoff");
-  await w.clock.advance(300);
-  await w.clock.settle();
   expect(docOf(w)).toContain("\n# Publicar en workboard el plan R «Planificar la reforma de la cocina» con R1 y R2…\n");
-  expect(logOf(w, "s2")).toContain('"ev":"title-shortened","failed":"no answer"');
-  // The chain now holds the cut title; the next handoff still rewrites it whole.
-  opts.completeAnswer = "Planificar la reforma de la cocina";
-  await w.submitUser("/handoff");
-  await w.clock.advance(300);
-  await w.clock.settle();
-  expect(docOf(w)).toContain("\n# Planificar la reforma de la cocina\n");
-  expect(w.completeRequests).toHaveLength(3);
 });
 
 test("a name the person gives the session becomes the title its handoffs keep", { plugins: SIBLINGS }, async ($, on) => {
@@ -1754,7 +1588,6 @@ test("a dropped resume that still landed is never sent twice", { plugins: SIBLIN
   expect(w.commands.filter((c) => c.startsWith("rename"))).toHaveLength(1);
   expect(logOf(w, "s2")).toContain('"ev":"resume-duplicate-skipped","attempt":1');
   expect(logOf(w, "s2")).not.toContain('"ev":"resume-failed"');
-  expect(w.storedKeys().filter((k) => !k.startsWith("title:"))).toEqual([]);
 });
 
 test("a rename the engine refuses is logged and the resume still goes", { plugins: SIBLINGS }, async ($, on) => {
@@ -1766,7 +1599,6 @@ test("a rename the engine refuses is logged and the resume still goes", { plugin
   expect(w.submits).toHaveLength(1);
   expect(logOf(w, "s2")).toContain('"ev":"rename-failed","reason":');
 });
-
 
 for (const [git, branch, head] of [
   ["unborn", "feat/handoff", "unborn"], ["detached", "HEAD", "abc1234"], ["missing", "unknown", "unknown"],
@@ -1871,7 +1703,6 @@ for (const change of ["draft", "turn"] as const) test(`a ${change} arriving duri
   await w.clock.advance(300);
   await w.clock.settle();
   expect(w.clearCalls()).toBe(0);
-  expect(w.storedKeys().filter((k) => !k.startsWith("title:"))).toEqual([]);
   w.setDraft("");
   await w.clock.advance(15_000);
   expect(w.forkCalls()).toBe(2);
@@ -1891,7 +1722,6 @@ test("scrub a failed command before truncation and include its result with the b
   expect(docOf(w)).not.toContain("Last recorded failure");
 });
 
-
 for (const fault of ["gone", "wrong", "moved"] as const) test(`stop before submitting when the archive or destination changed: ${fault}`, { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on, fault === "moved" ? { leaveDuring: { at: "read-resume", how: "silent-resume" } } : {});
   await $.session.start(START);
@@ -1901,7 +1731,6 @@ for (const fault of ["gone", "wrong", "moved"] as const) test(`stop before submi
   if (fault === "wrong") w.written.set(archiveOf(w), 'session: "other"\n');
   await w.clock.advance(300);
   expect(w.submits).toEqual([]);
-  expect(w.storedKeys().filter((k) => !k.startsWith("title:"))).toEqual([]);
   expect(logOf(w, "s2")).toContain(fault === "moved" ? '"why":"moved"' : '"why":"archive-unavailable"');
 });
 
@@ -1919,7 +1748,6 @@ for (const [trigger, quoted] of [
   ["workboard-plan-end", EXAMPLE_COMMAND],
 ] as const) test(`policy: ${trigger} publishes quoted text only through the file API`, { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on, {
-    env: { HANDOFF_ON_PLAN_END: "1" },
     forkAnswer: VALID_SEMANTIC.replace("Edited src/app.ts.", `The session mentioned ${quoted}`),
   });
   await $.session.start(START);
@@ -1935,7 +1763,7 @@ for (const [trigger, quoted] of [
     await setWorkboard($, plan("Example", true, 1));
     await completeTurn($, "first");
   }
-  await w.clock.advance(500);
+  await w.clock.advance(2_500);
   await w.clock.settle();
   expect(w.refused).toEqual([]);
   expect(w.clearCalls()).toBe(1);
@@ -1956,14 +1784,13 @@ test("policy: log rows containing command text survive reload and overlapping ev
   w.written.set(`${CACHE}/s1.jsonl`, '{"ev":"prior"}\n');
   await $.session.start(START);
   await $.turn.start({ turnId: "busy" } as never);
-  await Promise.all(["a", "b"].map(() => $.session.compact({ trigger: "auto", messages: SAMPLE_MSGS } as never)));
+  await Promise.all(["a", "b"].map(() => w.submitUser("/handoff", undefined, "bridge")));
   await completeTurn($, "busy");
-  await w.clock.advance(1500);
+  await w.clock.advance(3_500);
   await w.clock.settle();
   expect(w.refused).toEqual([]);
   expect(logOf(w, "s1")).toContain('"ev":"prior"');
-  expect(logOf(w, "s1")).toContain('"ev":"compaction","n":1');
-  expect(logOf(w, "s1")).toContain('"ev":"compaction","n":2');
+  expect(logOf(w, "s1").match(/"ev":"requested"/g)).toHaveLength(2);
   expect(logOf(w, "s2")).toContain(EXAMPLE_COMMAND);
   expect(logOf(w, "s2")).toContain('"ev":"resumed"');
 });
@@ -1983,14 +1810,14 @@ for (const privateFault of ["dir", "collision", "write", "rename", "chmod"] as c
     if (privateFault === "dir") expect(w.nativeWrites).toHaveLength(0);
     const temps = [...w.written.keys()].filter((name) => name.includes(".tmp-"));
     if (privateFault === "collision") {
-      expect(temps).toHaveLength(2);
+      expect(temps).toHaveLength(1);
       for (const name of temps) expect(w.written.get(name)).toBe("another writer");
     } else {
       expect(temps).toHaveLength(0);
     }
     if (privateFault === "rename" || privateFault === "write") {
       expect(logOf(w, "s1")).toContain('"step":"archive"');
-      expect(logOf(w, "s1")).toContain('"exitCode":null');
+      expect(logOf(w, "s1")).toContain('"error":"');
     }
   });
 }

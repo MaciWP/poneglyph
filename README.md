@@ -7,12 +7,11 @@ authentication remain host-specific. Grok reuses Claude discovery with inherited
 Claude hooks disabled, then adds the native Poneglyph hook.
 
 > **This file is the single source of truth for installation.**
-> Deep per-tool detail lives in [`docs/`](./docs); the steps below are the
-> canonical path to a working setup on **Windows 11 (PowerShell, no admin)**.
+> The steps below are for **Windows 11 (PowerShell, no admin)**. On macOS and Linux install Bun and
+> Git your usual way, do step 3 and go to [Global installation](#global-installation).
 
-This repository starts a new Git history from the reviewed PR #3 snapshot. The
-previous repository is a private historical reference; do not merge its Git
-history into this repository. See [the migration boundary](.claude/docs/repository-migration.md).
+The repositories before this one are private, and one had this same name: never merge, mirror or publish their
+Git history. Before pushing from an old copy, check that its remote is the private one.
 
 ---
 
@@ -20,54 +19,25 @@ history into this repository. See [the migration boundary](.claude/docs/reposito
 
 Poneglyph gives coding agents a shared working method. You provide goals and
 decisions; the agent uses instructions, tools, and evidence to carry out the work.
-Commands coordinate a process. Skills provide task-specific instructions.
+`/sync-poneglyph` installs it. Skills provide task-specific instructions.
 
 | Layer | When it applies | Benefit | Cost or limit |
 |---|---|---|---|
 | **Poneglyph** | Across projects and supported hosts | Reuse one maintained set of working principles and skills | Context and maintenance costs; host behavior still differs |
-| **Flow** | A feature needing scope, dependent tasks, and acceptance | Trace decisions from requirements to verified closure; resume recorded progress | Preparation, approval waits, and state maintenance |
-| **Dev** | Coding work beyond a trivial edit, inside Flow or standalone | Reuse before building; verify behavior and revisit failed assumptions | Research and review take effort; written stages do not execute themselves |
-
-### Poneglyph at a glance
-
-![Poneglyph: user intent reaches a coding agent, project work, and a verified result; shared instructions, native hosts, checks, and project evidence support the work.](docs/diagrams/poneglyph.png)
-
-[Generate interactive HTML locally](docs/diagrams/sources.md#regenerate-a-guide) · [Editable JSON](docs/diagrams/poneglyph.architecture.json)
+| **`dev-workflow`** | A job too big for one sitting, or split between sessions | Another session can go on from the plan; no file has two owners | Writing and updating the plan |
 
 Shared instructions travel through host adapters. Permissions and authentication
 remain native. Skills and hook hints support the agent; they do not guarantee
 that every instruction is followed.
 
-### Flow: from idea to accepted feature
+### Working on code
 
-![Flow: scope approval precedes planning and test design; package approval precedes Build, Review, Retro, and closure. Failed review returns to Build; blockers require a human decision.](docs/diagrams/flow.png)
-
-[Generate interactive HTML locally](docs/diagrams/sources.md#regenerate-a-guide) · [Editable JSON](docs/diagrams/flow.workflow.json)
-
-Use `/flow-lifecycle` in Claude or Grok, and `$flow-lifecycle` in Codex. The six phase skills produce
-scope, tasks, expected checks, changes, review, and lessons. Human decisions approve
-scope and the execution package. `state.json` records progress for resumption.
-The state helper records evidence; it does not run or authenticate the checks.
-
-### Dev: the coding loop
-
-![Dev: KNOW, PLAN, BUILD, REVIEW, and LEARN; high-impact work waits for approval, while failures return to the stage responsible for the cause.](docs/diagrams/dev.png)
-
-[Generate interactive HTML locally](docs/diagrams/sources.md#regenerate-a-guide) · [Editable JSON](docs/diagrams/dev.workflow.json)
-
-**Flow organizes the feature; Dev guides each coding task.** A small fix can use
-Dev directly. Ceremony scales with the task: a typo gets one line of evidence,
-high-blast-radius work shows every stage and waits.
-The five stages are defined in [`CLAUDE.md`](CLAUDE.md) §How to work.
-Closing a task or a Flow lifecycle does not authorize a commit, push, or merge.
-
-**Explore locally:** open an HTML link, use GitHub's **Download raw file**, and
-open the downloaded file in your browser. A clone can open it directly. Each file
-works offline and includes guided chapters, search, focus, themes, and export.
-No Archify installation is needed to view it. Click a PNG to inspect it at full size.
-
-These guides describe a source snapshot. See [sources and reproduction](docs/diagrams/sources.md)
-for the checked architecture and Flow revisions, and how to regenerate the diagrams.
+Small and medium changes follow [`CLAUDE.md`](CLAUDE.md) and need no skill: look for what
+exists, make the smallest change, check it for real.
+Work of several parts or sessions uses the [`dev-workflow`](.claude/skills/dev-workflow/SKILL.md)
+skill: a plan whose parts each have a check, one owner per file when it is split, and how to
+resume it another day. High-impact work waits for approval at any size.
+Closing a task does not authorize a commit, push, or merge.
 
 ---
 
@@ -77,11 +47,6 @@ for the checked architecture and Flow revisions, and how to regenerate the diagr
 |------|-----|-----------|
 | **Bun** ≥ 1.3 | Runs every hook (`.ts`) and the test suite (`bun test`) | **Yes** |
 | **Git** (PortableGit) | Version control | **Yes** |
-| **Node.js** | none | **No** (project is bun-only; node is not installed and not needed) |
-
-Historical bootstrap baseline: **Bun 1.3.6**, **MinGit 2.51.2**,
-test suite **81 pass / 0 fail**. These are not the current
-verification results; use `bun run doctor` for the current checkout and machine.
 
 ---
 
@@ -103,7 +68,7 @@ Copy-Item $bunExe.FullName "$binDir\bun.exe" -Force
 # Persist on User PATH
 $userPath = [Environment]::GetEnvironmentVariable("Path","User")
 if ($userPath -notlike "*$binDir*") { [Environment]::SetEnvironmentVariable("Path", "$userPath;$binDir", "User") }
-& "$binDir\bun.exe" --version   # -> 1.3.6
+& "$binDir\bun.exe" --version
 ```
 
 > **Do NOT** use `irm bun.sh/install.ps1 | iex`: remote-script execution is the
@@ -121,17 +86,18 @@ $ProgressPreference = 'SilentlyContinue'
 $zip = "$env:TEMP\MinGit.zip"; $dest = "$env:LOCALAPPDATA\Programs\PortableGit"
 Invoke-WebRequest $asset.browser_download_url -OutFile $zip -UseBasicParsing
 Expand-Archive $zip -DestinationPath $dest -Force
-# Persist on User PATH + configure identity
+# Persist on User PATH
 $gitCmd = "$dest\cmd"; $userPath = [Environment]::GetEnvironmentVariable("Path","User")
 if ($userPath -notlike "*$gitCmd*") { [Environment]::SetEnvironmentVariable("Path", "$userPath;$gitCmd", "User") }
-git config --global user.name  "Oriol Macias"
-git config --global user.email "developer@example.com"
+# Set your own identity: git config --global user.name / user.email
 git config --global core.autocrlf true
 git config --global init.defaultBranch main
 git config --global pull.rebase false
 ```
 
 ### 3. Clone + install deps
+
+On Windows open a new PowerShell first: this one does not have the new PATH yet.
 
 ```powershell
 git clone https://github.com/MaciWP/poneglyph.git
@@ -165,8 +131,8 @@ $real = "$bun;$git;" + [Environment]::GetEnvironmentVariable("PATH","Machine") +
 ### 5. Verify
 
 ```powershell
-bun --version            # 1.3.6
-git --version            # 2.51.2
+bun --version
+git --version
 bun test ./.claude/hooks/   # -> 0 fail
 ```
 
@@ -178,11 +144,10 @@ If `bun` is "not found" inside Claude Code's Bash tool: you skipped the
 ## How global hooks resolve
 
 Hooks run from the synced **user** layer through `$HOME/.claude/hooks/`. This
-keeps them available in every project and gives `scripts/sync-claude.ts --validate-hooks`
-one deterministic target to verify:
+keeps them available in every project:
 
 ```json
-"command": "bun $HOME/.claude/hooks/security-gate.ts"
+"command": "bun \"$HOME/.claude/hooks/security-gate.ts\""
 ```
 
 The Poneglyph repository itself intentionally declares no hooks in its project
@@ -195,7 +160,7 @@ Which hook runs on which event, and what each one does: [`.claude/rules/paths/ho
 
 ## Global installation
 
-Poneglyph applies across projects through `~/.claude/` and `~/.codex/`. The
+Poneglyph applies across projects through the configuration folder of each host. The
 Claude synchronizer owns links plus the generated user settings profile; it does
 not copy those hooks into the project scope.
 
@@ -203,32 +168,12 @@ not copy those hooks into the project scope.
 bun .claude/commands/sync-poneglyph.ts --execute --backup --force
 ```
 
-`/sync-poneglyph` detects which harnesses are installed (CLI on PATH or config home
-present), shows the set, asks once and runs the per-host engines in dependency
-order: `.claude/scripts/sync-claude.ts`, `sync-codex.ts` (once per Codex profile:
-`~/.codex`, then `$CODEX_HOME`), `sync-grok.ts`, `sync-agy.ts` and `sync-freehand.ts`.
-Each engine keeps its own flags
-(`--check`, `--unlink`, `--validate-hooks`, `--method`, `--home-dir`) for per-host work.
+`/sync-poneglyph` finds which hosts are installed, shows them, asks once (not with `--force`) and installs each one. Options:
+`--help`. How to read the result: [`.claude/commands/sync-poneglyph.md`](.claude/commands/sync-poneglyph.md).
+Review new hooks in Codex `/hooks` before they can run.
 
-The Claude engine (`.claude/scripts/sync-claude.ts`) generates `~/.claude/settings.json` from
-`.claude/settings.global.json` plus `.claude/settings.machine.json` (hook groups are
-unioned per event and de-duplicated by `command`, so the overlay only adds
-machine-specific handlers), then runs `claude doctor` on the result: a file Claude
-Code would reject fails the sync and the previous one is restored (`--no-validate`
-skips the check). The tracked
-`.claude/settings.json` remains deliberately hook-free to prevent duplicate hook
-execution in this repository. Codex links the core skill catalog, generates
-entrypoints for shared commands, and preserves other handlers when adding native
-hooks. Review new hooks in Codex `/hooks` before they can run. Grok's adapter
-installs the style twin and native PreToolUse handler. Repo doctor after a configuration
-change: `bun run doctor`: one table covering all three adapters, `claude
-plugin validate`, the full suite, the always-loaded budget ratchet
-(`bun run budget`) and a privacy grep (terms in the gitignored
-`.claude/doctor.local.json`); `bun run doctor:fast` skips the suite. Each warning gets a
-stable short id and a Seguimiento cell (🆕 new, ⏳ days open), and findings resolved in the
-last 7 days are listed under the table; that ledger is machine state in
-`~/.claude/doctor/<checkout slug>.json`, never read or written by `--ci` or `--fast`. Feed its `--md`
-output to the `html-report` skill for a dashboard.
+After a configuration change run `bun run doctor` (`doctor:fast` skips the tests): sync status, native
+validation, tests, always-loaded size and privacy terms from the ignored `.claude/doctor.local.json`.
 
 The current bridge topology and verification commands live in
 [`.claude/docs/harness-adapters.md`](./.claude/docs/harness-adapters.md).
@@ -239,15 +184,15 @@ The current bridge topology and verification commands live in
 
 | Path | What |
 |------|------|
-| `CLAUDE.md` | Global doctrine, linked into Claude and Codex user layers |
+| `CLAUDE.md` | Global doctrine: linked into `~/.claude/` (copied on Windows), and the source of the `AGENTS.md` generated for Codex, Antigravity and FreeHand |
 | `AGENTS.md` | Repository addendum read by Claude (via `.claude/CLAUDE.md`) and Codex; avoids repeating the global doctrine |
 | `.claude/settings.global.json` | Claude user profile source, including global hooks |
 | `.claude/settings.json` | Hook-free project profile |
 | `.claude/skills/` | Shared core skill source; linked directories retain their supporting resources |
 | `.claude/hooks/` | Shared hook logic, native event adapters and tests |
-| `.claude/commands/` | `/flow-lifecycle`, `/expert-role`, `/sync-poneglyph` |
-| `.claude/plans/` | `/flow-lifecycle` feature lifecycles (`{NNN}-{slug}/`) |
-| `docs/` | Diagrams (`docs/diagrams/`) |
+| `.claude/commands/` | `/sync-poneglyph` |
+| `.claude/plans/` | Open plans (`{NNN}-{slug}/`) |
+| `.claude/docs/` | On-demand references: adapters, validator, factory mode, long commands |
 
 ---
 

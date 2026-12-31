@@ -1,40 +1,42 @@
-// Pure: what courier's box says for one of the rows it delivered. No engine calls, so bun tests it.
+// Pure: what the box says for one of the rows courier delivered. No engine calls, so bun tests it.
 
-export type Origin = { kind: string; name?: string };
-export type Voice = { title: string; first: string; body: string };
+// `deliveryText` in Agentic OS (server/features/coordination/messages.ts) writes both forms:
+// another agent's message, or a post of a crew's room.
+const HEAD = /^\[Agentic OS (?:message \S+ from (\S+)|room "(.+?)" · (?:post \S+ )?from (@\S+))\]\n?/;
+const TAIL = /\n+(?:Reply only if the message asks for one|Post in the room): [^\n]*$/;
+// What a crew puts above a post (`roomPrefix` in crews/service.ts): its budget, the posts missed
+// and whom the post is for. Anchored line by line, so the post's own words are never skipped.
+const NOTES = /^(?:Crew budget, .*\n)?(?:Also in the room since .*\n(?:- .*\n)*\n)?(?:(?:To you|To everyone|To @[^:\n]+|Ready for you): .*\n)?/;
 
-// `deliveryText` in Agentic OS (server/features/coordination/messages.ts) and this mod's own
-// `prompt()`: a header naming the message and its sender, the text, then how to reply.
-const HEAD = /^\[Agentic OS message (\S+) from (\S+)\]\n?/;
-const TAIL = /\n+(?:Reply only if the message asks for one|Reply with): [^\n]*$/;
-const FRAME = /^The courier plugin sent a message:\s*/;
+// `from`: the agent the header names by id, so its title can be looked up.
+export type Voice = { title: string; first: string; body: string; from?: string };
 
-// Each responsible mod draws its own voice: courier only the rows it submitted. The origin is the
-// engine's stamp, never a text prefix, so another sender cannot borrow this box.
-export function voiceOf(origin: Origin | undefined, text: string, names: ReadonlyMap<string, string> = new Map()): Voice | null {
-  if (origin?.kind !== "plugin" || origin.name !== "courier") return null;
-  const raw = text.replace(FRAME, "").trim();
-  const head = HEAD.exec(raw);
-  const body = head ? raw.slice(head[0].length).replace(TAIL, "").trim() : raw;
-  const from = head?.[2];
-  const sender = !from ? null : (names.get(from) ?? (from === "user" ? "tú" : from.slice(0, 8)));
-  return {
-    title: sender ? `Agentic OS · ${sender}` : "Agentic OS",
-    first: body.split("\n").find((l) => l.trim())?.trim() ?? "",
-    body,
-  };
+// The first line, without the bold a room asks for around its start.
+const firstLine = (text: string) => text.trim().split("\n")[0]!.replace(/^\*\*([^*]+)\*\*/, "$1");
+
+export function voiceOf(raw: string, titles: ReadonlyMap<string, string> = new Map()): Voice {
+  const text = raw.trim();
+  const match = HEAD.exec(text);
+  // An unknown header keeps the whole text.
+  if (!match) return { title: "Agentic OS", first: firstLine(text), body: text };
+  const [head, from, room, role] = match;
+  const body = text.slice(head.length).replace(TAIL, "").trim();
+  if (room) return { title: `Agentic OS · ${room} · ${role}`, first: firstLine(body.replace(NOTES, "")), body };
+  const first = firstLine(body);
+  if (from === "user") return { title: "Agentic OS · tú", first, body };
+  return { title: `Agentic OS · ${titles.get(from!) ?? from!.slice(0, 8)}`, first, body, from };
 }
 
-// The agent id a delivered row's header names, so an unknown sender can be looked up.
-export function senderOf(text: string): string | undefined {
-  return HEAD.exec(text.replace(FRAME, "").trim())?.[2];
-}
-
-// `GET /api/coordination`'s agents, as id → name, for the senders a header names by id.
-export function namesOf(json: unknown): Map<string, string> {
-  const agents = (json as { agents?: unknown } | null)?.agents;
-  const names = new Map<string, string>();
-  if (!Array.isArray(agents)) return names;
-  for (const a of agents) if (typeof a?.id === "string" && typeof a.name === "string" && a.name.trim()) names.set(a.id, a.name.replace(/[\u0000-\u001f\u007f]/g, "").trim());
-  return names;
+// `GET /api/coordination/log`'s people, as id → what its session works on. A private session
+// comes with its harness as the title, which says less than the id.
+export function titlesOf(json: unknown): Map<string, string> {
+  const people = (json as { people?: unknown } | null)?.people;
+  const titles = new Map<string, string>();
+  if (!Array.isArray(people)) return titles;
+  for (const p of people) {
+    if (typeof p?.id !== "string" || typeof p.title !== "string" || p.title === p.harness) continue;
+    const title = p.title.trim().split("\n")[0]!.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim();
+    if (title) titles.set(p.id, title);
+  }
+  return titles;
 }

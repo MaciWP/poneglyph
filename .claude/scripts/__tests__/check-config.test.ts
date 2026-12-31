@@ -10,15 +10,6 @@ setDefaultTimeout(SPAWN_TEST_TIMEOUT_MS);
 
 const contract = "## Definition of Done\nReturn the requested finding with source evidence.\n\n## Quality Bar\nPrefer accurate findings over finding counts.\n";
 const skill = (name = "sample", description = "A valid task-specific description.", extra = "", body = contract) => `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n${extra}---\n${body}\n`;
-const claudeAgent = (stem = "reviewer", description = "Reviews diffs.", extra = "", body = "Review the diff.") => `---\nname: ${stem}\ndescription: ${JSON.stringify(description)}\n${extra}---\n${body}\n`;
-const grokAgent = (stem = "reviewer", description = "Reviews diffs.", extra = "", body = "Review the diff.") => `---\nname: ${stem}\ndescription: ${JSON.stringify(description)}\n${extra}---\n${body}\n`;
-const codexAgent = (fields: { name?: string; description?: string; developer_instructions?: string }) => {
-  const lines: string[] = [];
-  if (fields.name !== undefined) lines.push(`name = ${JSON.stringify(fields.name)}`);
-  if (fields.description !== undefined) lines.push(`description = ${JSON.stringify(fields.description)}`);
-  if (fields.developer_instructions !== undefined) lines.push(`developer_instructions = ${JSON.stringify(fields.developer_instructions)}`);
-  return `${lines.join("\n")}\n`;
-};
 const source = (entries: Record<string, string> = {}): Source => ({ files: new Map(Object.entries({ ".claude/skills/sample/SKILL.md": skill(), ...entries })), links: [] });
 const errors = (s: Source, options = {}) => validate(s, options).findings.filter(f => f.severity === "error").map(f => f.rule);
 const roots: string[] = [];
@@ -157,6 +148,14 @@ describe("configuration metadata contracts", () => {
   it("detects command shadowing and missing entrypoints", () => {
     expect(errors(source({ ".claude/commands/sample.md": "---\ndescription: Hi.\n---\nHi.", ".claude/skills/broken/references/doc.md": "Read." }))).toEqual(expect.arrayContaining(["metadata.collision", "skill.entry"]));
   });
+  it("checks the links of the README, docs, rules and references, not those of old plans", () => {
+    for (const p of ["README.md", ".claude/docs/a.md", ".claude/rules/paths/a.md", ".claude/skills/sample/references/a.md"])
+      expect(errors(source({ [p]: "[Gone](missing.md)" }))).toEqual(["reference.missing"]);
+    expect(errors(source({ ".claude/plans/001-old/spec.md": "[Gone](missing.md)" }))).toEqual([]);
+    expect(errors(source({ "README.md": "[Guide](guide(v2).md)", "guide(v2).md": "Text." }))).toEqual([]);
+    // An image is a binary file: it exists, although its text is never read.
+    expect(errors({ ...source({ "README.md": "![Shot](shot.png)" }), binary: ["shot.png"] })).toEqual([]);
+  });
   it("checks explicit local links but leaves examples and remote URLs alone", () => {
     const s = source({ ".claude/skills/sample/SKILL.md": skill("sample", "Useful.", "", '[Read](references/guide.md)\n[Web](https://example.com)\n```md\n[Example](missing.md)\n```\n`[code](missing.md)`' + '\n' + contract), ".claude/skills/sample/references/guide.md": "Details." });
     expect(errors(s)).toEqual([]);
@@ -164,74 +163,6 @@ describe("configuration metadata contracts", () => {
     expect(errors(s)).toEqual(["reference.missing"]);
   });
   it("does not pass an empty inventory", () => { expect(errors({ files: new Map(), links: [] })).toContain("inventory.empty"); });
-});
-
-describe("three-host agent definition files (AC20)", () => {
-  const validCodex = { name: "reviewer", description: "Reviews diffs.", developer_instructions: "Review the diff." };
-
-  it("T2.1 accepts valid Claude and Grok markdown agents", () => {
-    expect(errors(source({
-      ".claude/agents/reviewer.md": claudeAgent("reviewer"),
-      ".grok/agents/reviewer.md": grokAgent("reviewer"),
-    })).filter(r => r.startsWith("metadata."))).toEqual([]);
-  });
-
-  it("T2.2 rejects missing YAML and empty description (A3)", () => {
-    expect(errors(source({ ".claude/agents/bare.md": "No YAML frontmatter.\n" }))).toContain("metadata.parse");
-    expect(errors(source({ ".grok/agents/reviewer.md": grokAgent("reviewer", "") }))).toContain("metadata.description");
-  });
-
-  it("T2.3 missing agent files is a no-op, not inventory.empty", () => {
-    expect(errors(source())).toEqual([]);
-  });
-
-  it("T2.4 markdown name must match the filename stem (A1)", () => {
-    expect(errors(source({ ".claude/agents/reviewer.md": claudeAgent("other") }))).toContain("metadata.name");
-    expect(errors(source({ ".grok/agents/reviewer.md": grokAgent("other") }))).toContain("metadata.name");
-  });
-
-  it.each([500, 1024, 1025])("T2.5 %s code points on a Claude agent", length => {
-    const result = errors(source({ ".claude/agents/reviewer.md": claudeAgent("reviewer", "x".repeat(length)) }));
-    expect(result.includes("metadata.description")).toBe(length === 1025);
-  });
-
-  it("T2.6 agent names collide with skills on every host (A4)", () => {
-    expect(errors(source({ ".claude/agents/sample.md": claudeAgent("sample") }))).toContain("metadata.collision");
-    expect(errors(source({ ".codex/agents/other.toml": codexAgent({ ...validCodex, name: "sample" }) }))).toContain("metadata.collision");
-  });
-
-  it("checks a Claude agent's hooks and typed fields like a skill's", () => {
-    const hook = (command: string) => `hooks:\n  PreToolUse:\n    - matcher: Bash\n      hooks:\n        - type: command\n          command: ${JSON.stringify(command)}\n`;
-    expect(errors(source({ ".claude/agents/reviewer.md": claudeAgent("reviewer", "Reviews diffs.", hook('bun "$HOME/.claude/hooks/missing-guard.ts"')) }))).toContain("hooks.path");
-    expect(errors(source({ ".claude/agents/reviewer.md": claudeAgent("reviewer", "Reviews diffs.", "hooks: nope\n") }))).toContain("hooks.shape");
-    expect(errors(source({ ".claude/agents/reviewer.md": claudeAgent("reviewer", "Reviews diffs.", "model: 5\n") }))).toContain("metadata.string");
-    expect(errors(source({ ".claude/agents/reviewer.md": claudeAgent("reviewer", "Reviews diffs.", "tools: {a: 1}\n") }))).toContain("metadata.tools");
-    const ok = { ".claude/hooks/guard.ts": "export {};\n", ".claude/agents/reviewer.md": claudeAgent("reviewer", "Reviews diffs.", `model: claude-opus-5-5\neffort: medium\ntools: Read, Grep\n${hook('bun "$HOME/.claude/hooks/guard.ts"')}`) };
-    expect(errors(source(ok))).toEqual([]);
-  });
-
-  it("T2.7 Codex TOML required fields (A2/A3)", () => {
-    expect(errors(source({ ".codex/agents/other.toml": codexAgent(validCodex) })).filter(r => r.startsWith("metadata."))).toEqual([]);
-    expect(errors(source({ ".codex/agents/reviewer.toml": codexAgent({ name: "reviewer", developer_instructions: "Review." }) }))).toContain("metadata.description");
-    expect(errors(source({ ".codex/agents/reviewer.toml": codexAgent({ name: "reviewer", description: "Reviews diffs." }) }))).toContain("metadata.instructions");
-    expect(errors(source({ ".codex/agents/reviewer.toml": codexAgent({ ...validCodex, name: "Reviewer" }) }))).toContain("metadata.name");
-    expect(errors(source({ ".codex/agents/reviewer.toml": codexAgent({ ...validCodex, name: "pr_explorer" }) }))).toContain("metadata.name");
-  });
-
-  it("T2.8 [agents] in config.toml is not this scan", () => {
-    expect(errors(source({ ".codex/config.toml": "[agents]\nmax_threads = 6\n" })).filter(r => r === "metadata.name" || r === "metadata.description")).toEqual([]);
-  });
-
-  it("T2.9 Grok personas are not agents", () => {
-    expect(errors(source({ ".grok/personas/researcher.toml": 'description = ""\n' })).filter(r => r.startsWith("metadata."))).toEqual([]);
-  });
-
-  it("T2.10 no 500-character description error rule", () => {
-    const src = readFileSync(join(import.meta.dir, "../check-config.ts"), "utf8");
-    expect(src).toContain("chars(fields.description) > 1024");
-    expect(src).not.toMatch(/description[^;\n]{0,80}>\s*500/);
-    expect(errors(source({ ".claude/skills/sample/SKILL.md": skill("sample", "x".repeat(1024)) }))).toEqual([]);
-  });
 });
 
 describe("native configuration structure", () => {
@@ -262,15 +193,23 @@ describe("native configuration structure", () => {
 
 describe("private addon and data boundaries", () => {
   const addon = (): Source => ({ files: new Map([["skills/team-notes/SKILL.md", skill("team-notes")], [".claude-plugin/plugin.json", '{"name":"private-addon"}'], ["memory/team.md", "Private project facts."]]), links: [] });
-  it("accepts unique skills and memory without its own doctrine", () => { expect(errors(addon(), { addon: true, baseSkills: new Set(["dev-workflow", "changes-verify"]) })).toEqual([]); });
+  it("accepts unique skills and memory without its own doctrine", () => { expect(errors(addon(), { addon: true, baseSkills: new Set(["dev-workflow", "pr-review"]) })).toEqual([]); });
   it("rejects malformed plugin manifests and paths escaping the checkout", () => {
     const s = addon(); s.files.set(".claude-plugin/plugin.json", '{"name":false,"version":42,"skills":"../outside","hooks":{}}');
     expect(errors(s)).toEqual(expect.arrayContaining(["plugin.name", "plugin.version", "plugin.path", "addon.manifest"]));
     s.files.set(".claude-plugin/marketplace.json", '{"name":"private-addon","owner":{},"plugins":[false]}');
     expect(errors(s)).toContain("plugin.marketplace");
   });
+  it("accepts the addon's own hook registration and critic lessons, by exact path only", () => {
+    const s = addon(); s.files.set("hooks/hooks.json", "{}"); s.files.set("critic-lessons.json", "{}");
+    expect(errors(s, { addon: true })).toEqual([]);
+    for (const p of ["hooks/other.json", "nested/hooks/hooks.json", "critic-lessons.json.bak"]) {
+      const t = addon(); t.files.set(p, "{}");
+      expect(errors(t, { addon: true })).toEqual(["addon.content"]);
+    }
+  });
   it("rejects copied doctrine, hooks and core skill names", () => {
-    const s = addon(); s.files.set("AGENTS.md", "Duplicate"); s.files.set("hooks/hooks.json", "{}"); s.files.set("skills/dev-workflow/SKILL.md", skill("dev-workflow"));
+    const s = addon(); s.files.set("AGENTS.md", "Duplicate"); s.files.set("hooks/copied.ts", "{}"); s.files.set("skills/dev-workflow/SKILL.md", skill("dev-workflow"));
     expect(errors(s, { addon: true, baseSkills: new Set(["dev-workflow"]) })).toEqual(expect.arrayContaining(["addon.doctrine", "addon.content", "addon.duplicate"]));
   });
   it("finds private terms in historical documents, JavaScript and file names", () => {
@@ -375,29 +314,5 @@ describe("real Git snapshot input", () => {
   });
   it("hands the test runner an environment without the hook's Git variables", () => {
     expect(withoutGitEnv({ GIT_DIR: "/repo/.git", GIT_INDEX_FILE: "/repo/.git/index", PATH: "/bin", HOME: undefined })).toEqual({ PATH: "/bin" });
-  });
-});
-
-// REFUTED, and locked so it is not "fixed".
-// An external reviewer read the agent branch, saw that it checks `names.has(name)` without
-// calling `names.add(name)`, and reported a missing collision. Adding the name breaks the
-// documented three-host pattern: ONE agent declared for Claude and for Grok shares a name
-// on purpose (AC20). The case that matters, an agent shadowing a skill or command, is
-// already caught, because skills and commands are scanned into the set first.
-describe("agent name collisions, by design", () => {
-  it("flags an agent that shadows a skill", () => {
-    const s = source({
-      ".claude/skills/reviewer/SKILL.md": skill("reviewer"),
-      ".claude/agents/reviewer.md": grokAgent("reviewer", "An agent reusing a skill name."),
-    });
-    expect(errors(s)).toContain("metadata.collision");
-  });
-
-  it("accepts the SAME agent declared for Claude and for Grok", () => {
-    const s = source({
-      ".claude/agents/reviewer.md": grokAgent("reviewer", "One agent, two hosts."),
-      ".grok/agents/reviewer.md": grokAgent("reviewer", "One agent, two hosts."),
-    });
-    expect(errors(s)).not.toContain("metadata.collision");
   });
 });

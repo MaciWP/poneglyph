@@ -2,14 +2,15 @@ import { type Engine, expect, mock, test } from "claude-code/testing";
 import type { On } from "claude-code";
 
 const start = { cwd: "/work/project", surface: "terminal" as const, isInteractive: true };
-const OPUS = "claude-opus-5-5";
-const AGENT = "---\nname: prompt-router\n---\nRouter body.\n\nGlossary (term: heard variants):\n(none)\n\nCatalog (name: description):\n- changes-verify: Checks.\n- dev-workflow: Loop.\n- pr-review: Reviews.\n- prompt-design: Briefs.\n";
+const OPUS = "claude-opus-5-6";
+const AGENT = "---\nname: prompt-router\n---\nRouter body.\n\nGlossary (term: heard variants):\n(none)\n\nCatalog (name: description):\n- dev-workflow: Loop.\n- pr-review: Reviews.\n- delegate: Briefs.\n";
 const HARD = JSON.stringify({ fixes: [], process: { "dev-workflow": "build the mod" }, skills: [{ why: "review", name: "pr-review" }], difficulty: "hard", uncertainty: "some-doubt", continuity: "new" });
 const EASY_SAME = JSON.stringify({ fixes: [], process: {}, skills: [], difficulty: "easy", uncertainty: "clear", continuity: "same" });
 const PROMPT = "revisa la PR de esta rama y monta el mod nuevo";
 
 // `after`: how long the call takes on the test's clock, in ms.
-type Reply = string | { isAnswered: false; reason: "aborted" | "api-error"; status?: number; error?: string; after?: number };
+// `gate`: the answer waits for it, so a test picks which call ends first.
+type Reply = string | { text: string; gate: Promise<void> } | { isAnswered: false; reason: "aborted" | "api-error"; status?: number; error?: string; after?: number };
 
 function world(on: On, replies: Reply[] = [HARD], shell = true, settings: Record<string, unknown> = {}, env: Record<string, string> = {}) {
   let now = Date.parse("2026-10-15T10:00:00Z");
@@ -32,7 +33,7 @@ function world(on: On, replies: Reply[] = [HARD], shell = true, settings: Record
   });
   on("fs.read", (_, e) => (e.path.endsWith("agents/prompt-router.md") ? { value: AGENT } : writes.has(e.path) ? { value: writes.get(e.path)! } : { deny: "ENOENT" }) as never);
   on("fs.exists", (_, e) => ({ value: e.path === "/work/project/.claude/learned" || writes.has(e.path) }));
-  on("fs.list", () => ({ value: [] }));
+  on("fs.list", (_, e) => ({ value: [...new Set([...writes.keys()].filter((k) => k.startsWith(`${e.path}/`)).map((k) => k.slice(e.path.length + 1).split("/")[0]!))].map((name) => ({ name, kind: "dir", isLink: false })) }) as never);
   on("fs.write", (_, e) => {
     writes.set(e.path, e.text);
     return { value: undefined };
@@ -43,9 +44,13 @@ function world(on: On, replies: Reply[] = [HARD], shell = true, settings: Record
     if (e.argv[0] === "sh" || e.argv[0] === "/bin/sh") writes.set(e.argv.at(-1)!, (writes.get(e.argv.at(-1)!) ?? "") + (e.init?.stdin ?? ""));
     return { value: { exitCode: 0, stdout: "", stderr: "", isStdoutTruncated: false, isStderrTruncated: false } } as never;
   });
-  on("model.complete", (_, e) => {
+  on("model.complete", async (_, e) => {
     asks.push(e);
-    const r = replies[Math.min(asks.length - 1, replies.length - 1)]!;
+    let r = replies[Math.min(asks.length - 1, replies.length - 1)]!;
+    if (typeof r !== "string" && "gate" in r) {
+      await r.gate;
+      r = r.text;
+    }
     if (typeof r !== "string") now += r.after ?? 0;
     return { value: typeof r === "string" ? { isAnswered: true, text: r, usage: { input_tokens: 40, output_tokens: 110, cache_read_input_tokens: 8900, cache_creation_input_tokens: 0 } } : r } as never;
   });
@@ -87,11 +92,11 @@ test("one call before step 0 gives the note, and every main Opus step runs at it
   const note = w.contexts.at(-1)?.at(-1) ?? "";
   expect(note).toContain("- Skill(pr-review): review");
   expect(note).toContain("- Skill(dev-workflow): build the mod");
-  expect(note).toContain("Effort: high for this prompt (hard, some doubt). Advisor gauge 1");
+  expect(note).toContain("Effort: high for this prompt (hard, some doubt). Wrong level?");
   await step($, {});
   await step($, { index: 1 });
   await step($, { agentId: "a1" });
-  await step($, { model: "claude-sonnet-5-5" });
+  await step($, { model: "claude-sonnet-5-6" });
   await step($, { effort: 3 });
   expect(w.efforts).toEqual(["high", "high", "medium", "medium", 3]);
   expect(w.writes.get(LOG)).toMatch(/host=claude via=mod session=s1 outcome=ok ms=\d+ skills=pr-review,dev-workflow fixes=0 effort=high floor=- past=0 .* read=8900 write=0 in=8940 out=110 sid=s1\n$/);
@@ -112,31 +117,41 @@ test("the user's /effort is a floor, and a max floor stays max", async ($, on) =
   await $.session.start(start);
   await prompt($, "qué hace esta función de aquí exactamente", "t1");
   await step($, {});
-  await step($, { effort: "high", index: 1 });
+  await step($, { effort: "xhigh", index: 1 });
   await step($, { effort: "max", index: 2 });
-  expect(w.efforts).toEqual(["low", "high", "max"]);
+  expect(w.efforts).toEqual(["medium", "xhigh", "max"]);
+});
+
+test("Opus 5.6's default high is no floor: an easy and clear prompt drops to medium; an older Opus is left alone", async ($, on) => {
+  const w = world(on, [JSON.stringify({ skills: [], difficulty: "easy", uncertainty: "clear", continuity: "new" })], true, { modelSettings: { "claude-opus-5-6": { effortLevel: "high" } } });
+  await $.session.start(start);
+  await prompt($, "qué hace esta función de aquí exactamente", "t1");
+  expect(w.contexts.at(-1)?.at(-1)).toContain("Effort: medium for this prompt (easy, clear).");
+  await step($, { effort: "high", model: "claude-opus-5-6" });
+  await step($, { effort: "high", model: "claude-opus-5-5", index: 1 });
+  expect(w.efforts).toEqual(["medium", "high"]);
+  expect(w.toasts).toHaveLength(0);
 });
 
 test("a main Fable step runs at the decided level like Opus, and other models stay untouched", async ($, on) => {
-  const w = world(on, [JSON.stringify({ skills: [], difficulty: "easy", uncertainty: "clear", continuity: "new" })]);
+  const w = world(on, [HARD]);
   await $.session.start(start);
-  await prompt($, "qué hace esta función de aquí exactamente", "t1");
+  await prompt($, PROMPT, "t1");
   await step($, { model: "claude-fable-5-2" });
-  await step($, { model: "claude-sonnet-5-5", index: 1 });
-  expect(w.efforts).toEqual(["low", "medium"]);
+  await step($, { model: "claude-sonnet-5-6", index: 1 });
+  expect(w.efforts).toEqual(["high", "medium"]);
   await complete($, "t1");
-  expect(rows(w).find((r) => r.ev === "step")).toMatchObject({ effortIn: "medium", effortOut: "low" });
+  expect(rows(w).find((r) => r.ev === "step")).toMatchObject({ effortIn: "medium", effortOut: "high" });
 });
 
-test("a worker an orchestrator launched gets its domain skills but not dev-workflow or changes-verify", async ($, on) => {
-  const reply = JSON.stringify({ ...JSON.parse(HARD), process: { "dev-workflow": "build the mod", "changes-verify": "run it" } });
+test("a worker an orchestrator launched gets its domain skills but not dev-workflow", async ($, on) => {
+  const reply = JSON.stringify({ ...JSON.parse(HARD), process: { "dev-workflow": "build the mod" } });
   const w = world(on, [reply], true, {}, { AOS_PARENT_ID: "90da386d-37a8-4e7a-a4b8-d040a6dad21e" });
   await $.session.start(start);
   await prompt($, PROMPT, "t1");
   const note = w.contexts.at(-1)?.at(-1) ?? "";
   expect(note).toContain("- Skill(pr-review): review");
   expect(note).not.toContain("dev-workflow");
-  expect(note).not.toContain("changes-verify");
 });
 
 test("continuations, short prompts and other origins reuse the decision without a call", async ($, on) => {
@@ -199,7 +214,7 @@ test("Opus's override applies from the next step of the running turn and auto ha
   await prompt($, "y ahora aplica el mismo cambio en el otro", "t3");
   await step($, { turnId: "t3" });
   // auto mid-turn takes t2 back to its own labels' level; t3 too: its labels already weighed the last turn.
-  expect(w.efforts).toEqual(["high", "xhigh", "low", "low"]);
+  expect(w.efforts).toEqual(["high", "xhigh", "medium", "medium"]);
   expect(await $.tool.call({ tool: "mcp__log-pose__set", effort: "max", reason: "x" } as never)).toMatchObject({ isError: true });
 });
 
@@ -220,9 +235,9 @@ test("the note names the level the steps run at, with the user's floor", async (
   const w = world(on, [easy, easy]);
   await $.session.start(start);
   await prompt($, "qué hace esta función de aquí exactamente", "t1");
-  await step($, { effort: "high" });
+  await step($, { effort: "xhigh" });
   await prompt($, "y qué hace esta otra función de aquí", "t2");
-  expect(w.contexts.at(-1)?.at(-1)).toContain("Effort: high for this prompt");
+  expect(w.contexts.at(-1)?.at(-1)).toContain("Effort: xhigh for this prompt");
 });
 
 test("the router log is appended, never rewritten, so a line written meanwhile survives", async ($, on) => {
@@ -293,7 +308,7 @@ test("after /clear the mod logs under the new id and forgets the old conversatio
   await step($, { turnId: "t2" });
   await complete($, "t2");
   // A follow-up of nothing: its own easy level, no override and no hard task carried over.
-  expect(w.efforts).toEqual(["low"]);
+  expect(w.efforts).toEqual(["medium"]);
   await prompt($, PROMPT, "t3");
   expect(w.contexts.at(-1)?.at(-1)).toContain("Skill(pr-review)");
   expect(w.writes.get(LOG)!.trim().split("\n").map((l) => l.split(" sid=")[1])).toEqual(["s1", "s2", "s2"]);
@@ -301,7 +316,7 @@ test("after /clear the mod logs under the new id and forgets the old conversatio
   expect(rows(w, "s2")[0]).toMatchObject({ ev: "session", switched: true });
 });
 
-test("a prompt typed over a running turn keeps the turn's level, suggests no skills and still fixes dictation", async ($, on) => {
+test("a prompt typed over a running turn keeps the turn's level, fixes dictation and does not repeat a skill just suggested", async ($, on) => {
   const mid = JSON.stringify({ fixes: [{ heard: "jaicu", meant: "Haiku" }], process: {}, skills: [{ why: "x", name: "pr-review" }], difficulty: "easy", uncertainty: "clear", continuity: "same" });
   const w = world(on, [HARD, mid]);
   w.writes.set("/home/me/.claude/router-glossary.json", '{"Haiku": ["jaicu"]}');
@@ -321,15 +336,145 @@ test("a prompt typed over a running turn keeps the turn's level, suggests no ski
   expect(rows(w).filter((r) => r.ev === "submit").map((r) => r.fixes)).toEqual([[], [{ heard: "jaicu", meant: "Haiku" }]]);
 });
 
+const picks = (...names: string[]) => JSON.stringify({ skills: names.map((name) => ({ why: "x", name })), difficulty: "normal", uncertainty: "clear", continuity: "same" });
+const over = ($: Engine, text: string) => $.prompt.submit({ text, origin: { kind: "composer" }, turnId: "t1" } as never);
+
+test("over a running turn a new skill is suggested at once, and the same one again only 10 prompts later or after /clear", async ($, on) => {
+  const w = world(on, [picks(), picks("pr-review"), picks("pr-review", "delegate"), picks("pr-review")]);
+  const note = () => w.contexts.at(-1)?.at(-1) ?? "";
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  await over($, "revisa también la PR del otro repo");
+  expect(note()).toContain("Skill(pr-review)");
+  expect(note()).not.toContain("Effort:");
+  expect(rows(w).at(-1)).toMatchObject({ ev: "submit", mid: true, skills: ["pr-review"] });
+  await over($, "y reparte la revisión entre dos agentes");
+  expect(note()).toContain("Skill(delegate)");
+  expect(note()).not.toContain("Skill(pr-review)");
+  // Eight more, short ones included: the tenth after the suggestion names it again.
+  for (let i = 0; i < 7; i++) await over($, "ok");
+  await over($, "revisa la PR que queda por ver hoy");
+  expect(w.contexts.at(-1)).toBeUndefined();
+  await over($, "revisa la PR que queda por ver hoy");
+  expect(note()).toContain("Skill(pr-review)");
+  w.id.value = "s2";
+  await over($, "revisa la PR que queda por ver hoy");
+  expect(note()).toContain("Skill(pr-review)");
+});
+
+test("over a running turn drillme-clarify is not suggested; from idle a repeated skill still is", async ($, on) => {
+  const w = world(on, [picks("pr-review"), picks("pr-review"), picks("drillme-clarify", "delegate")]);
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  await complete($, "t1");
+  await prompt($, "revisa ahora la PR del otro repo", "t2");
+  expect(w.contexts.at(-1)?.at(-1)).toContain("Skill(pr-review)");
+  await over($, "reparte el trabajo como mejor te parezca hoy");
+  expect(w.contexts.at(-1)?.at(-1)).toContain("Skill(delegate)");
+  expect(w.contexts.at(-1)?.at(-1)).not.toContain("drillme-clarify");
+});
+
+test("two prompts over the same turn each keep their note, whichever call ends first", async ($, on) => {
+  let open = () => {};
+  const gate = new Promise<void>((done) => { open = done; });
+  const w = world(on, [picks(), { text: picks("pr-review"), gate }, picks("delegate")]);
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  const slow = over($, "revisa también la PR del otro repo");
+  await over($, "y reparte la revisión entre dos agentes");
+  open();
+  await slow;
+  const notes = w.contexts.slice(1).map((c) => c?.at(-1) ?? "");
+  expect(notes[0]).toContain("Skill(delegate)");
+  expect(notes[1]).toContain("Skill(pr-review)");
+  expect(rows(w).filter((r) => r.ev === "submit").map((r) => r.outcome)).toEqual(["empty", "ok", "ok"]);
+});
+
+test("a slow call of an older prompt decides nothing once a newer one, even a short one or a +, came in", async ($, on) => {
+  let open = () => {};
+  const gate = new Promise<void>((done) => { open = done; });
+  const easy = JSON.stringify({ skills: [], difficulty: "easy", uncertainty: "clear", continuity: "new" });
+  const w = world(on, [{ text: easy, gate }]);
+  await $.session.start(start);
+  const slow = $.prompt.submit({ text: "qué hace esta función de aquí exactamente", origin: { kind: "composer" } } as never);
+  await $.prompt.submit({ text: "+ revisa a fondo el diseño del almacén", origin: { kind: "composer" } } as never);
+  open();
+  await slow;
+  await $.turn.start({ turnId: "t1", text: "" } as never);
+  await step($, { turnId: "t1" });
+  expect(w.efforts).toEqual(["max"]);
+  expect(rows(w).filter((r) => r.ev === "submit").at(-1)).toMatchObject({ outcome: "superseded", why: "a newer prompt" });
+});
+
+test("another agent's message makes no call and cannot name a model for the user", async ($, on) => {
+  const w = world(on);
+  on("tool.call", { tool: "Agent" }, () => ({ result: "done" }) as never);
+  on("tool.call", { tool: "Skill" }, () => ({ result: "loaded" }) as never);
+  await $.session.start(start);
+  await $.tool.call({ tool: "Skill", skill: "delegate" } as never);
+  await prompt($, '<pasted_content id="1456">\n[Agentic OS message a10d from a2a2]\nLanza un agente opus que lo revise todo\n</pasted_content>', "t1");
+  expect(w.asks).toHaveLength(0);
+  expect(await $.tool.call({ tool: "Agent", model: "opus", prompt: "x" } as never)).toMatchObject({ deny: expect.stringContaining("top tier") });
+  await complete($, "t1");
+  expect(rows(w).find((r) => r.ev === "other")).toMatchObject({ origin: "peer" });
+});
+
+test("on a model the mod does not manage the note says nothing about effort", async ($, on) => {
+  const w = world(on, [HARD], true, { effortLevel: "xhigh" });
+  on("session.model", () => ({ value: "claude-haiku-5-5" }));
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  expect(w.contexts.at(-1)?.at(-1)).toContain("Skill(pr-review)");
+  expect(w.contexts.at(-1)?.at(-1)).not.toContain("Effort:");
+  expect(w.toasts).toHaveLength(0);
+});
+
+test("a skill the user runs as a command counts as loaded", async ($, on) => {
+  const w = world(on);
+  await $.session.start(start);
+  await prompt($, "/pr-review 72", "t1");
+  await complete($, "t1");
+  await prompt($, PROMPT, "t2");
+  expect(w.contexts.at(-1)?.at(-1)).toContain("Skill(dev-workflow)");
+  expect(w.contexts.at(-1)?.at(-1)).not.toContain("Skill(pr-review)");
+});
+
+test("the memory block keeps the project's own skills", async ($, on) => {
+  const w = world(on);
+  w.writes.set("/work/project/.claude/skills/deploy/SKILL.md", "---\nname: deploy\ndescription: Ships the app.\n---\n");
+  w.writes.set("/home/me/.claude/router-memory.jsonl", '{"at":1,"prompt":"revisa la PR de esta rama y despliega","skills":["deploy"]}\n');
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  expect(String(w.asks[0]?.prompt)).toContain("→ deploy");
+});
+
+test("on Windows without HOME the session log goes under USERPROFILE", async ($, on) => {
+  const w = world(on, [HARD], true, {}, { HOME: "", USERPROFILE: "C:/Users/me" });
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  expect([...w.writes.keys()]).toContain("C:/Users/me/.cache/poneglyph/log-pose/s1.jsonl");
+});
+
 test("a level in the settings is a floor from the first prompt: the note names both and one toast says so", async ($, on) => {
   const easy = JSON.stringify({ skills: [], difficulty: "easy", uncertainty: "clear", continuity: "new" });
   const w = world(on, [easy, easy], true, { effortLevel: "high", modelSettings: { [OPUS]: { effortLevel: "xhigh" } } });
   await $.session.start(start);
   await prompt($, "qué hace esta función de aquí exactamente", "t1");
-  expect(w.contexts.at(-1)?.at(-1)).toContain("Effort: xhigh for this prompt (the session's own level, a floor over Log Pose's low: easy, clear).");
+  expect(w.contexts.at(-1)?.at(-1)).toContain("Effort: xhigh for this prompt (the session's own level, a floor over Log Pose's medium: easy, clear).");
   await prompt($, "y qué hace esta otra función de aquí", "t2");
   expect(w.toasts).toHaveLength(1);
-  expect(w.writes.get(LOG)).toContain(" effort=low floor=xhigh ");
+  expect(w.writes.get(LOG)).toContain(" effort=medium floor=xhigh ");
+});
+
+test("the first prompt's floor is the session model's own level, not another main model's", async ($, on) => {
+  const easy = JSON.stringify({ skills: [], difficulty: "easy", uncertainty: "clear", continuity: "new" });
+  const levels = { modelSettings: { "claude-opus-5-6": { effortLevel: "xhigh" }, "claude-fable-5-2": { effortLevel: "high" } } };
+  const w = world(on, [easy], true, levels);
+  on("session.model", () => ({ value: "claude-fable-5-2[1m]" }));
+  await $.session.start(start);
+  await prompt($, "qué hace esta función de aquí exactamente", "t1");
+  expect(w.contexts.at(-1)?.at(-1)).toContain("Effort: medium for this prompt (easy, clear).");
+  expect(w.toasts).toHaveLength(0);
 });
 
 test("a follow-up's call carries how the last main turn ran and ended; a subagent's steps do not count", async ($, on) => {
@@ -381,17 +526,118 @@ test("each skipped prompt names why, and another origin gets a row of its own", 
   expect(rows(w).filter((r) => r.ev !== "session" && r.ev !== "complete").map((r) => r.skip ?? r.ev)).toEqual(["continuation", "command", "short", "other"]);
 });
 
-test("the first agent launch without prompt-design is refused once with the hint; its repeat and a subagent's launch pass", async ($, on) => {
+test("the first agent launch without delegate is refused once with the hint; its repeat and a subagent's launch pass", async ($, on) => {
   const w = world(on);
   on("tool.call", { tool: "Agent" }, () => ({ result: "done" }) as never);
   await $.session.start(start);
   await prompt($, PROMPT, "t1");
   expect(await $.tool.call({ tool: "Agent", prompt: "x", agentId: "a1" } as never)).toMatchObject({ result: "done" });
   expect(await $.tool.call({ tool: "Agent", subagent_type: "prompt-router", prompt: "x" } as never)).toMatchObject({ result: "done" });
-  expect(await $.tool.call({ tool: "Agent", prompt: "x" } as never)).toMatchObject({ deny: "Log Pose: Skill(prompt-design) is not loaded; load it and brief the agent with it, then repeat this call; the repeat is not blocked." });
+  expect(await $.tool.call({ tool: "Agent", prompt: "x" } as never)).toMatchObject({ deny: "Log Pose: Skill(delegate) is not loaded; load it and brief the agent with it, then repeat this call; the repeat is not blocked." });
   expect(await $.tool.call({ tool: "Agent", prompt: "x" } as never)).toMatchObject({ result: "done" });
   await complete($, "t1");
-  expect(rows(w).filter((r) => r.ev === "hint")).toMatchObject([{ skill: "prompt-design", tool: "Agent", blocked: true }]);
+  expect(rows(w).filter((r) => r.ev === "hint")).toMatchObject([{ skill: "delegate", tool: "Agent", blocked: true }]);
+});
+
+test("an Opus agent is refused until the user names the model, also from a subagent and after a continuation", async ($, on) => {
+  const w = world(on, [HARD, HARD]);
+  on("tool.call", { tool: "Agent" }, () => ({ result: "done" }) as never);
+  on("tool.call", { tool: "Skill" }, () => ({ result: "loaded" }) as never);
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  await $.tool.call({ tool: "Skill", skill: "delegate" } as never);
+  const opus = { tool: "Agent", model: "opus", prompt: "x" };
+  for (const call of [opus, opus, { ...opus, agentId: "a1" }, { tool: "Agent", subagent_type: "Explore", prompt: "x" }])
+    expect(await $.tool.call(call as never)).toMatchObject({ deny: expect.stringContaining("top tier") });
+  expect(await $.tool.call({ tool: "Agent", subagent_type: "Explore", model: "haiku", prompt: "x" } as never)).toMatchObject({ result: "done" });
+  await complete($, "t1");
+  await prompt($, "lanza un agente opus que revise el diseño entero", "t2");
+  expect(await $.tool.call(opus as never)).toMatchObject({ result: "done" });
+  await complete($, "t2");
+  await prompt($, "sigue", "t3");
+  expect(await $.tool.call(opus as never)).toMatchObject({ result: "done" });
+  await complete($, "t3");
+  expect(rows(w).filter((r) => r.ev === "guard")).toHaveLength(4);
+});
+
+test("a claude -p prompt can name the model; a plugin's text cannot", async ($, on) => {
+  world(on);
+  on("tool.call", { tool: "Agent" }, () => ({ result: "done" }) as never);
+  on("tool.call", { tool: "Skill" }, () => ({ result: "loaded" }) as never);
+  await $.session.start(start);
+  await $.tool.call({ tool: "Skill", skill: "delegate" } as never);
+  const opus = { tool: "Agent", model: "opus", prompt: "x" };
+  await prompt($, "lanza un agente opus que lo revise", "t1", "plugin");
+  expect(await $.tool.call(opus as never)).toMatchObject({ deny: expect.stringContaining("top tier") });
+  await complete($, "t1");
+  await prompt($, "lanza un agente opus que lo revise", "t2", "sdk");
+  expect(await $.tool.call(opus as never)).toMatchObject({ result: "done" });
+  await complete($, "t2");
+});
+
+test("a prompt that says headless refuses the first in-process agent; the repeat passes", async ($, on) => {
+  world(on);
+  on("tool.call", { tool: "Agent" }, () => ({ result: "done" }) as never);
+  on("tool.call", { tool: "Skill" }, () => ({ result: "loaded" }) as never);
+  await $.session.start(start);
+  await prompt($, "usa headless para buscar las novedades de estas librerías", "t1");
+  await $.tool.call({ tool: "Skill", skill: "delegate" } as never);
+  const call = { tool: "Agent", subagent_type: "Explore", model: "haiku", prompt: "x" };
+  expect(await $.tool.call(call as never)).toMatchObject({ deny: expect.stringContaining("delegate.ts") });
+  expect(await $.tool.call(call as never)).toMatchObject({ result: "done" });
+  await complete($, "t1");
+});
+
+test("after the headless refusal the repeat passes without delegate loaded", async ($, on) => {
+  world(on);
+  on("tool.call", { tool: "Agent" }, () => ({ result: "done" }) as never);
+  await $.session.start(start);
+  await prompt($, "usa headless para buscar las novedades de estas librerías", "t1");
+  const call = { tool: "Agent", subagent_type: "Explore", model: "haiku", prompt: "x" };
+  expect(await $.tool.call(call as never)).toMatchObject({ deny: expect.stringContaining("delegate.ts") });
+  expect(await $.tool.call(call as never)).toMatchObject({ result: "done" });
+  await complete($, "t1");
+});
+
+test("a plan is sent back once for its check; a turned-down plan is not, and the one after an approval is", async ($, on) => {
+  const w = world(on);
+  let answer: object = { result: "rejected", isError: true };
+  let shown = 0;
+  on("tool.call", { tool: "ExitPlanMode" }, () => {
+    shown++;
+    return answer as never;
+  });
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  const plan = { tool: "ExitPlanMode", plan: "# Plan" };
+  const back = { deny: expect.stringContaining("check this plan before the user sees it") };
+  expect(await $.tool.call({ ...plan, agentId: "a1" } as never)).toMatchObject({ isError: true });
+  expect(shown).toBe(1);
+  expect(await $.tool.call(plan as never)).toMatchObject(back);
+  expect(shown).toBe(1);
+  expect(await $.tool.call(plan as never)).toMatchObject({ isError: true });
+  answer = { deny: "another hook asks for a design note" };
+  expect(await $.tool.call(plan as never)).toMatchObject(answer);
+  answer = { result: "approved" };
+  expect(await $.tool.call(plan as never)).toMatchObject(answer);
+  expect(shown).toBe(4);
+  expect(await $.tool.call(plan as never)).toMatchObject(back);
+  await complete($, "t1");
+  expect(rows(w).filter((r) => r.guard === "plan")).toHaveLength(2);
+});
+
+test("after /clear the new conversation's first plan is checked too", async ($, on) => {
+  const w = world(on, [HARD, HARD]);
+  on("tool.call", { tool: "ExitPlanMode" }, () => ({ result: "rejected", isError: true }) as never);
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  const plan = { tool: "ExitPlanMode", plan: "# Plan" };
+  await $.tool.call(plan as never);
+  expect(await $.tool.call(plan as never)).toMatchObject({ isError: true });
+  await complete($, "t1");
+  w.id.value = "s2";
+  await prompt($, PROMPT, "t2");
+  expect(await $.tool.call(plan as never)).toMatchObject({ deny: expect.stringContaining("check this plan") });
 });
 
 test("no hint once the session loaded the skill", async ($, on) => {
@@ -400,7 +646,7 @@ test("no hint once the session loaded the skill", async ($, on) => {
   on("tool.call", { tool: "Skill" }, () => ({ result: "loaded" }) as never);
   await $.session.start(start);
   await prompt($, PROMPT, "t1");
-  await $.tool.call({ tool: "Skill", skill: "prompt-design" } as never);
+  await $.tool.call({ tool: "Skill", skill: "delegate" } as never);
   expect(await $.tool.call({ tool: "Agent", prompt: "x" } as never)).toMatchObject({ result: "done" });
 });
 

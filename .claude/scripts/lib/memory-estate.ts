@@ -182,7 +182,7 @@ export function globalIndexOver(report: Pick<EstateReport, "entries" | "indexByt
 
 /** Index ceilings of repository estates, keyed by the folder name the estate slug ends with;
  *  every index loads at each session start, so growth past these goes into existing files. */
-export const REPO_INDEX_MAX_BYTES: Readonly<Record<string, number>> = { "agentic-os": 6144, poneglyph: 3584 };
+export const REPO_INDEX_MAX_BYTES: Readonly<Record<string, number>> = { "agentic-os": 10240, poneglyph: 3584 };
 export const REPO_INDEX_DEFAULT_BYTES = 4096;
 
 export function repoIndexCap(estateDir: string): number {

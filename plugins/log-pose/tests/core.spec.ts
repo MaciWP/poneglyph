@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { extractRouter } from "../hooks/core.ts";
 import {
-  MATRIX, appendCapped, buildNote, cacheBroke, classifierPrompt, clipDescription, decide, effortNote, floorOf, isContinuation,
-  extraGlossary, logLine, mergeGlossaries, parseAgentFile, parseMemory, parseReply, pastFor, phaseHint, purposeOf, routable, settingsEffort, typedText, skillFrontmatter, skillsInHistory, soundsLike,
+  MATRIX, appendCapped, buildNote, classifierPrompt, clipDescription, decide, effortNote, floorOf, fromPeer, isContinuation, isManaged, isVariant,
+  extraGlossary, logLine, mergeGlossaries, parseAgentFile, parseMemory, parseReply, pastFor, phaseHint, prose, purposeOf, tierBlock, headlessBlock, routable, settingsEffort, typedText, skillFrontmatter, skillsInHistory, soundsLike,
 } from "../hooks/core.ts";
 
 const AGENT = `---
@@ -24,13 +24,15 @@ const reply = (o: object) => `Here you go:\n\`\`\`json\n${JSON.stringify(o)}\n\`
 const LABELS = { difficulty: "hard", uncertainty: "some-doubt", continuity: "new" };
 
 describe("decide", () => {
-  test("difficulty sets the effort and uncertainty the gauge", () => {
-    expect(decide({ difficulty: "easy", uncertainty: "clear", continuity: "new" }, null, null)).toMatchObject({ effort: "low", gauge: 0 });
-    expect(decide({ difficulty: "hard", uncertainty: "unclear", continuity: "new" }, null, null)).toMatchObject({ effort: "high", gauge: 1 });
+  test("only an easy and clear prompt drops to medium; every other one runs at high", () => {
+    for (const continuity of ["new", "same"] as const) for (const [difficulty, row] of Object.entries(MATRIX)) for (const uncertainty of Object.keys(row)) {
+      const labels = { difficulty, uncertainty, continuity } as Parameters<typeof decide>[0];
+      expect(decide(labels, null, null).effort).toBe(difficulty === "easy" && uncertainty === "clear" ? "medium" : "high");
+    }
   });
 
   test("no cell gives xhigh: only a same-task follow-up of a turn that ran high or xhigh escalates", () => {
-    for (const row of Object.values(MATRIX)) for (const cell of Object.values(row)) expect(cell.effort).not.toBe("xhigh");
+    for (const row of Object.values(MATRIX)) for (const cell of Object.values(row)) expect(cell).not.toBe("xhigh");
     const hard = { difficulty: "hard", uncertainty: "unclear" } as const;
     expect(decide({ ...hard, continuity: "same" }, null, null, "high").effort).toBe("xhigh");
     expect(decide({ ...hard, continuity: "same" }, null, null, "xhigh").effort).toBe("xhigh");
@@ -39,37 +41,36 @@ describe("decide", () => {
     expect(decide({ difficulty: "hard", uncertainty: "some-doubt", continuity: "same" }, null, null, "xhigh").effort).not.toBe("xhigh");
   });
 
-  test("an easy follow-up with some doubt drops to low; a new one stays medium", () => {
-    expect(decide({ difficulty: "easy", uncertainty: "some-doubt", continuity: "same" }, null, null).effort).toBe("low");
-    expect(decide({ difficulty: "easy", uncertainty: "some-doubt", continuity: "new" }, null, null).effort).toBe("medium");
-  });
-
   test("the mod never goes past xhigh, but a max floor stays max", () => {
-    for (const row of Object.values(MATRIX)) for (const cell of Object.values(row)) expect(cell.effort).not.toBe("max");
+    for (const row of Object.values(MATRIX)) for (const cell of Object.values(row)) expect(cell).not.toBe("max");
     expect(decide({ difficulty: "hard", uncertainty: "unclear", continuity: "new" }, null, "max").effort).toBe("max");
     expect(decide({ difficulty: "easy", uncertainty: "clear", continuity: "new" }, null, "high").effort).toBe("high");
   });
 
   test("an override holds on the same task and clears on a new one", () => {
     expect(decide({ difficulty: "easy", uncertainty: "clear", continuity: "same" }, "high", null)).toMatchObject({ effort: "high", override: "high" });
-    expect(decide({ difficulty: "easy", uncertainty: "clear", continuity: "new" }, "high", null)).toMatchObject({ effort: "low", override: null });
+    expect(decide({ difficulty: "easy", uncertainty: "clear", continuity: "new" }, "high", null)).toMatchObject({ effort: "medium", override: null });
   });
 
-  test("the default medium is not a floor", () => {
-    expect(floorOf("medium")).toBeNull();
-    expect(floorOf("high")).toBe("high");
-    expect(floorOf(3)).toBeNull();
+  test("a model's default and medium are not a floor; any other level is", () => {
+    expect(floorOf("medium", "claude-fable-5-2")).toBeNull();
+    expect(floorOf("high", "claude-fable-5-2")).toBeNull();
+    expect(floorOf("low", "claude-fable-5-2")).toBe("low");
+    expect(floorOf("high", "claude-opus-5-6")).toBeNull();
+    expect(floorOf("medium", "claude-opus-5-6")).toBeNull();
+    expect(floorOf("xhigh", "claude-opus-5-6")).toBe("xhigh");
+    expect(floorOf(3, "claude-opus-5-6")).toBeNull();
   });
 
   test("a follow-up's level comes from its own labels, which the classifier gives with the last turn in view", () => {
-    expect(decide({ difficulty: "easy", uncertainty: "clear", continuity: "same" }, null, null)).toMatchObject({ effort: "low", task: "low" });
+    expect(decide({ difficulty: "easy", uncertainty: "clear", continuity: "same" }, null, null)).toMatchObject({ effort: "medium", task: "medium" });
     expect(decide({ difficulty: "hard", uncertainty: "unclear", continuity: "same" }, null, null)).toMatchObject({ effort: "high", task: "high" });
   });
 
   test("before a step names it, the session's level comes from the model's settings, then the global one", () => {
-    expect(settingsEffort({ effortLevel: "high", modelSettings: { "claude-opus-5-5": { effortLevel: "xhigh" } } }, "claude-opus-5-5")).toBe("xhigh");
-    expect(settingsEffort({ effortLevel: "high", modelSettings: { "claude-haiku-5-5": { effortLevel: "low" } } }, "claude-opus-5-5")).toBe("high");
-    expect(settingsEffort({}, "claude-opus-5-5")).toBeNull();
+    expect(settingsEffort({ effortLevel: "high", modelSettings: { "claude-fable-5-2": { effortLevel: "xhigh" } } }, "claude-fable-5-2")).toBe("xhigh");
+    expect(settingsEffort({ effortLevel: "high", modelSettings: { "claude-haiku-5-5": { effortLevel: "low" } } }, "claude-fable-5-2")).toBe("high");
+    expect(settingsEffort({}, "claude-fable-5-2")).toBeNull();
   });
 });
 
@@ -242,8 +243,9 @@ describe("note", () => {
     const note = buildNote({ fixes: [], skills: [{ name: "dev-workflow", why: "build it" }], labels: null }, "diseña el \"mod\" nuevo con todos sus tests y docs ya", effortNote(d));
     expect(note.startsWith('<prompt-router re="diseña el &quot;mod&quot; nuevo con todos sus tests …">')).toBe(true);
     expect(note).toContain("- Skill(dev-workflow): build it");
-    expect(note).toContain("go much deeper");
-    expect(note).toContain("Effort: high for this prompt (hard, some doubt). Advisor gauge 1:");
+    expect(note).toContain("Say nothing about the rest.");
+    expect(note).not.toContain("go much deeper");
+    expect(note).toContain("Effort: high for this prompt (hard, some doubt). Wrong level?");
     expect(note.endsWith("</prompt-router>")).toBe(true);
   });
 
@@ -280,16 +282,25 @@ describe("note", () => {
 });
 
 describe("memory, cache and logs", () => {
+  test("a fix that only drops the version is a respelling; a real one with a version stays", () => {
+    for (const [heard, meant] of [["haiku 5.5", "Haiku"], ["opus 5,6", "Opus"], ["Sonnet-5", "Sonnet"], ["repos", "repo"]] as const) expect(isVariant(heard, meant)).toBe(true);
+    for (const [heard, meant] of [["jaicu 5.5", "Haiku"], ["report", "repo"], ["emergear", "merge"]] as const) expect(isVariant(heard, meant)).toBe(false);
+  });
+
+  test("a path or a longer command does not name a skill; an order does, with or without its prefix", () => {
+    const known = new Set(["handoff", "poneglyph-work:commit-message"]);
+    const names = (prompt: string, loaded: string[] = []) => parseReply(JSON.stringify({ skills: [...known].map((name) => ({ name, why: "x" })) }), prompt, known, null, new Set(loaded))!.skills.map((s) => s.name);
+    for (const prompt of ["lee docs/handoff.md y sigue", "mira .claude/skills/handoff/SKILL.md", "abre /handoff-old y compara", "abre ~/handoff y compara"]) expect(names(prompt)).toContain("handoff");
+    for (const prompt of ["/handoff", "haz el /handoff.", "usa $handoff ahora", "(/handoff)"]) expect(names(prompt)).not.toContain("handoff");
+    expect(names("haz /commit-message de esto")).toEqual(["handoff"]);
+    expect(names("prepara el ticket", ["commit-message"])).toEqual(["handoff"]);
+    expect(names("prepara el ticket", ["poneglyph-work:commit-message"])).toEqual(["handoff"]);
+  });
+
   test("past prompts keep only known skills", () => {
     const memory = parseMemory('{"at":1,"prompt":"revisa la PR del router de skills","skills":["pr-review","gone"]}\nbroken\n{"at":2,"prompt":"otra cosa distinta","skills":["gone"]}');
     expect(memory).toHaveLength(2);
     expect(pastFor("revisa la PR del router", new Set(["pr-review"]), memory).map((e) => e.skills)).toEqual([["pr-review"]]);
-  });
-
-  test("a break is a step-0 read under 90 % of the previous prefix", () => {
-    expect(cacheBroke({ input: 10, read: 90_000, write: 1_000 }, { input: 10, read: 85_000, write: 500 })).toBe(false);
-    expect(cacheBroke({ input: 10, read: 90_000, write: 1_000 }, { input: 9_000, read: 2_000, write: 80_000 })).toBe(true);
-    expect(cacheBroke({ input: 0, read: 0, write: 0 }, { input: 1, read: 0, write: 0 })).toBe(false);
   });
 
   test("the router log line matches the hook's fields", () => {
@@ -326,23 +337,90 @@ describe("catalog", () => {
 });
 
 describe("phase hints", () => {
-  const known = new Set(["prompt-design", "natural-writing"]);
+  const known = new Set(["delegate", "natural-writing"]);
   const none = new Set<string>();
-  test("an agent launch or a published page without its skill gets the hint once a session", () => {
-    expect(phaseHint("Agent", {}, none, known, none)).toEqual({ skill: "prompt-design", text: "Log Pose: Skill(prompt-design) is not loaded; load it and brief the agent with it, then repeat this call; the repeat is not blocked." });
-    expect(phaseHint("Artifact", { file_path: "page.html" }, none, known, none)?.skill).toBe("natural-writing");
-    expect(phaseHint("Artifact", { action: "publish" }, none, known, none)?.skill).toBe("natural-writing");
+  test("an agent launch without its skill gets the hint once a session", () => {
+    expect(phaseHint("Agent", {}, none, known, none)).toEqual({ skill: "delegate", text: "Log Pose: Skill(delegate) is not loaded; load it and brief the agent with it, then repeat this call; the repeat is not blocked." });
   });
 
-  test("no hint once loaded or hinted, off the catalog, for a read or for another tool", () => {
-    expect(phaseHint("Agent", {}, new Set(["prompt-design"]), known, none)).toBeNull();
-    expect(phaseHint("Agent", {}, new Set(["poneglyph:prompt-design"]), known, none)).toBeNull();
-    expect(phaseHint("Agent", {}, none, known, new Set(["prompt-design"]))).toBeNull();
+  test("no hint once loaded or hinted, off the catalog or for another tool", () => {
+    expect(phaseHint("Agent", {}, new Set(["delegate"]), known, none)).toBeNull();
+    expect(phaseHint("Agent", {}, new Set(["poneglyph:delegate"]), known, none)).toBeNull();
+    expect(phaseHint("Agent", {}, none, known, new Set(["delegate"]))).toBeNull();
     expect(phaseHint("Agent", {}, none, none, none)).toBeNull();
-    expect(phaseHint("Artifact", { action: "read" }, none, known, none)).toBeNull();
     expect(phaseHint("Bash", {}, none, known, none)).toBeNull();
+    expect(phaseHint("Artifact", {}, none, known, none)).toBeNull();
     expect(phaseHint("Agent", { subagent_type: "prompt-router" }, none, known, none)).toBeNull();
-    expect(phaseHint("Agent", { subagent_type: "Explore" }, none, known, none)?.skill).toBe("prompt-design");
+    expect(phaseHint("Agent", { subagent_type: "Explore" }, none, known, none)?.skill).toBe("delegate");
+  });
+});
+
+describe("what the user did not type or say", () => {
+  const message = "[Agentic OS message a10d0766 from a2a244c7]\nUse Opus for the review.";
+  test("another agent's message is not the user's prompt, bare, from the courier or pasted whole", () => {
+    for (const text of [
+      message,
+      `The courier plugin sent a message:\n${message}`,
+      '[Agentic OS room "Front" from lead]\nhola a todos',
+      `<pasted_content id="1456">\n${message}\n</pasted_content>`,
+      `\n\n<pasted_content id="1456">\nThe courier plugin sent a message:\n${message}\n</pasted_content id="1456">\n`,
+      `<system-reminder>desktop</system-reminder>\n${message}`,
+      `<pasted_content id="1">\n${message}\n</pasted_content id="1">\n\n<pasted_content id="1">\n${message}\n</pasted_content id="1">`,
+    ]) expect(fromPeer(text)).toBe(true);
+  });
+
+  test("with words of the user's around the paste, or the header further down, it is the user's", () => {
+    const paste = `<pasted_content id="1">\n${message}\n</pasted_content>`;
+    for (const text of [`contéstale tú\n${paste}`, `${paste}\ncontéstale tú`, `${paste}\ny esto otro\n${paste}`, `qué significa "[Agentic OS message" en este log`, "revisa la PR de esta rama", "", '<pasted_content id="1">\nTypeError: x\n</pasted_content>']) {
+      expect(fromPeer(text)).toBe(false);
+    }
+  });
+
+  test("a model the mod does not manage is a full id outside MAIN_MODELS or a cheaper alias", () => {
+    for (const m of ["claude-opus-5-6", "claude-fable-5-2", "opus", ""]) expect(isManaged(m)).toBe(true);
+    for (const m of ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-5", "haiku", "sonnet"]) expect(isManaged(m)).toBe(false);
+  });
+});
+
+describe("agent guards", () => {
+  test("refusing a top model does not name it; naming one beside a refusal does", () => {
+    for (const asked of ["No uses Opus, hazlo con Haiku", "sin opus", "no lances agentes en Opus", "no quiero que uses opus ni fable", "don't use opus for this", "nada de Opus aquí"]) {
+      expect(tierBlock({ model: "opus" }, asked)).not.toBeNull();
+    }
+    for (const asked of ["no uses haiku, usa opus", "no, lánzalo con opus", "no uses fable sino opus", "esto no funciona: revísalo con opus"]) {
+      expect(tierBlock({ model: "opus" }, asked)).toBeNull();
+    }
+  });
+
+  test("the top tier needs the user to name it, as an alias or a full id", () => {
+    expect(tierBlock({ model: "opus" }, "revisa el diff")).toContain("only when the user names that model");
+    expect(tierBlock({ model: "claude-opus-5-6" }, "revisa el diff")).not.toBeNull();
+    expect(tierBlock({ model: "fable" }, "")).not.toBeNull();
+    expect(tierBlock({ model: "opus" }, "lanza un agente Opus que lo revise")).toBeNull();
+    expect(tierBlock({ model: "haiku" }, "")).toBeNull();
+    expect(tierBlock({ model: "sonnet", subagent_type: "Explore" }, "")).toBeNull();
+  });
+
+  test("Explore and Plan without a model count as the top tier; other types take the cheap default", () => {
+    expect(tierBlock({ subagent_type: "Explore" }, "")).toContain("Explore without a model");
+    expect(tierBlock({ subagent_type: "Plan" }, "")).toContain("Plan without a model");
+    // delegate sends security reads to the mid tier: the refusal must not push them to haiku.
+    expect(tierBlock({ subagent_type: "Explore" }, "")).toContain("haiku, or sonnet for security work");
+    expect(tierBlock({ subagent_type: "general-purpose" }, "")).toBeNull();
+    expect(tierBlock({ subagent_type: "fork" }, "")).toBeNull();
+  });
+
+  test("headless in the prompt stops in-process agents, not the router", () => {
+    expect(headlessBlock({ subagent_type: "Explore" }, "usa headless para esto")).toContain("delegate.ts");
+    expect(headlessBlock({ subagent_type: "Explore" }, "usa agentes para esto")).toBeNull();
+    expect(headlessBlock({ subagent_type: "prompt-router" }, "usa headless")).toBeNull();
+    // A negation or a headless browser is not an ask; one beside a real ask does not cancel it.
+    for (const asked of ["usa headless mode con agentes baratos", "usa headless, no headless chrome", "Use HEADLESS workers"]) {
+      expect(headlessBlock({ subagent_type: "Explore" }, asked)).toContain("delegate.ts");
+    }
+    for (const asked of ["hazlo sin headless", "no uses headless", "no uses agentes headless", "no quiero headless", "no lances agentes en modo headless", "no quiero que uses agentes headless", "don't use headless agents", "nunca headless", "abre un headless browser", "prueba con headless chrome", "abre Chrome en modo headless", "con chrome headless"]) {
+      expect(headlessBlock({ subagent_type: "Explore" }, asked)).toBeNull();
+    }
   });
 });
 
@@ -363,5 +441,10 @@ describe("extractRouter", () => {
     expect(extractRouter("    Router: a sí (x)")).toBeNull();
     expect(extractRouter("> Router: a sí (x)")).toBeNull();
     expect(extractRouter("Router:")).toBeNull();
+  });
+
+  test("a fence closes only on its own character and at least its own length; one left open covers the rest", () => {
+    const lines = ["a", "```ts", "x", "~~~", "y", "```", "b", "````", "```", "c"];
+    expect(prose(lines)).toEqual([true, false, false, false, false, false, true, false, false, false]);
   });
 });

@@ -10,7 +10,7 @@ disable-model-invocation: false
 
 {{Brief overview of what this skill provides}}
 
-Instantiate: `{{SKILL_NAME}}` kebab 1–64 matching the directory; `description` 1–1024. This repo: follow the description contract in `references/t01-skill.md` (Spanish, `Úsala para` / `No es para`, no `when_to_use`). Foreign repo: portable description.
+Instantiate: `{{SKILL_NAME}}` kebab 1–64 matching the directory; `description` 1–1024. This repo: follow the description contract in `harness-config/references/skill.md` (Spanish, `Úsala para` / `No es para`, no `when_to_use`). Foreign repo: portable description.
 
 ## Definition of Done
 

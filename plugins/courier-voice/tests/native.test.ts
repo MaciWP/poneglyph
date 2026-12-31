@@ -1,23 +1,22 @@
-import { test, expect, mock } from "claude-code/testing";
+import { expect, mock, test } from "claude-code/testing";
 import type { On } from "claude-code";
 
-const start = { cwd: "/work/project", surface: "terminal" as const, isInteractive: true };
-const courier = { kind: "plugin", name: "courier" };
-const delivered = (id: string, from = "codex-1") => `[Agentic OS message ${id} from ${from}]\nhello ${id}\nsecond line\n\nReply only if the message asks for one: aos message reply ${id}`;
-const reply = (body: unknown, status = 200) => ({ value: { status, ok: status < 400, headers: {}, text: JSON.stringify(body) } });
+const COURIER = { kind: "plugin", name: "courier" };
+const message = (from: string) => `[Agentic OS message m1 from ${from}]\nhello\nsecond line\n\nReply only if the message asks for one: aos message reply m1`;
 
-// Agentic OS's agents list; `failures` answers 500 that many times first, and `hold` keeps each
-// read open until the test calls `w.release()`.
-function world(on: On, failures = 0, hold = false) {
-  const clock = mock.clock(on, { now: Date.parse("2026-11-15T10:00:00Z") });
-  mock.env(on, { AOS_URL: "http://localhost:4317", AOS_AGENT_ID: "agent-1" });
-  let open: () => void = () => {};
-  const w = { clock, reads: 0, release: () => open() };
-  on("session.start", (_, e) => ({ cwd: e.cwd }));
-  on("http.fetch", async () => {
-    w.reads++;
+// Agentic OS's log; `failures` answers 500 that many times first, and `hold` keeps each read open
+// until the test calls `w.release()`.
+function world(on: On, { failures = 0, hold = false, url = "http://localhost:4317" } = {}) {
+  const clock = mock.clock(on, { now: Date.parse("2026-12-29T10:00:00Z") });
+  mock.env(on, { AOS_URL: url, AOS_AGENT_ID: "agent-1" });
+  let open = () => {};
+  const w = { clock, reads: [] as string[], release: () => open() };
+  on("http.fetch", async (_, e) => {
+    w.reads.push(e.url);
     if (hold) await new Promise<void>((r) => (open = r));
-    return failures-- > 0 ? reply({}, 500) : reply({ agents: [{ id: "codex-1", name: "Revisor" }] });
+    const failed = failures-- > 0;
+    const people = [{ id: "agent-codex-1", harness: "codex", title: "Mod courier" }];
+    return { value: { status: failed ? 500 : 200, ok: !failed, headers: {}, text: JSON.stringify({ people }) } };
   });
   // The engine's own drawing of a prompt row: its text.
   on("ui.render", ($, e) => $.ui.resolve(e).Text({ children: `ROW:${(e.props as { text: string }).text}` }));
@@ -25,56 +24,66 @@ function world(on: On, failures = 0, hold = false) {
 }
 
 let rows = 0;
-const row = (text: string, origin: object, isExpanded = false) =>
+const row = (text: string, origin: object = COURIER, isExpanded = false) =>
   ({ plugin: "courier-voice", surface: "terminal" as const, component: "UserMessage" as const, requestId: `u-${++rows}`, viewport: { columns: 100, rows: 40, isFullscreen: true }, props: { text, origin, isExpanded, onScreen: null } }) as never;
 
-test("a courier row is folded into one violet line that names its sender", async ($, on) => {
+test("folded, the sender and the first line; expanded, the whole message as markdown", async ($, on) => {
   const w = world(on);
-  await $.session.start(start);
+  const folded = await $.ui.mount(row(message("user")));
+  expect(await folded.find({ text: "Agentic OS · tú" })).toBeDefined();
+  expect(await folded.find({ type: "Text", text: "hello" })).toBeDefined();
+  expect(await folded.find({ text: "second line" })).toBeUndefined();
+  const open = await $.ui.mount(row(message("user"), COURIER, true));
+  expect(await open.find({ type: "Markdown", text: "hello\nsecond line" })).toBeDefined();
   await w.clock.settle();
-  const chat = await $.ui.mount(row(`The courier plugin sent a message:\n${delivered("m1")}`, courier));
-  expect(await chat.find({ text: "Agentic OS · Revisor" })).toBeDefined();
-  expect(await chat.find({ type: "Text", text: " · hello m1" })).toBeDefined();
-  expect(await chat.find({ text: "ROW:" })).toBeUndefined();
+  expect(w.reads).toEqual([]);
 });
 
-test("expanded, the box holds the whole message without the reply line; other origins keep the engine's row", async ($, on) => {
-  world(on);
-  const open = await $.ui.mount(row(delivered("m1", "user"), courier, true));
-  expect(await open.find({ text: "Agentic OS · tú" })).toBeDefined();
-  // Markdown, as a reply draws it, so a link in the message opens on a click.
-  expect(await open.find({ type: "Markdown", text: "hello m1\nsecond line" })).toBeDefined();
-  expect(await open.find({ text: "Reply only" })).toBeUndefined();
+test("a row of any other origin keeps the engine's drawing, whatever its text says", async ($, on) => {
+  const w = world(on);
   for (const origin of [{ kind: "composer" }, { kind: "task-notification" }, { kind: "plugin", name: "other" }]) {
-    const other = await $.ui.mount(row(delivered("m1"), origin));
-    expect(await other.find({ text: `ROW:${delivered("m1")}` })).toBeDefined();
-    expect(await other.find({ text: "Agentic OS · " })).toBeUndefined();
+    const other = await $.ui.mount(row(message("agent-codex-1"), origin));
+    expect(await other.find({ text: `ROW:${message("agent-codex-1")}` })).toBeDefined();
   }
+  await w.clock.settle();
+  expect(w.reads).toEqual([]);
 });
 
-test("a failed names read leaves the id and is tried again after 30 s by the next row", async ($, on) => {
-  const w = world(on, 1);
-  await $.session.start(start);
+test("senders drawn while a read is open share it; a titled one gets its title, the other keeps its id", async ($, on) => {
+  const w = world(on, { hold: true });
+  const before = await $.ui.mount(row(message("agent-codex-1")));
+  expect(await before.find({ text: "Agentic OS · agent-co" })).toBeDefined();
+  await $.ui.mount(row(message("untitled-agent")));
   await w.clock.settle();
-  const before = await $.ui.mount(row(delivered("m1"), courier));
-  expect(await before.find({ text: "Agentic OS · codex-1" })).toBeDefined();
-  await w.clock.settle();
-  expect(w.reads).toBe(1);
-  await w.clock.advance(30_000);
-  await $.ui.mount(row(delivered("m2"), courier));
-  await w.clock.settle();
-  expect(w.reads).toBe(2);
-  const after = await $.ui.mount(row(delivered("m3"), courier));
-  expect(await after.find({ text: "Agentic OS · Revisor" })).toBeDefined();
-});
-
-test("rows from two unknown senders while a read is open make one read", async ($, on) => {
-  const w = world(on, 0, true);
-  await $.session.start({ ...start, isInteractive: false });
-  await $.ui.mount(row(delivered("m1", "codex-2"), courier));
-  await $.ui.mount(row(delivered("m2", "codex-3"), courier));
-  expect(w.reads).toBe(1);
   w.release();
   await w.clock.settle();
-  expect(w.reads).toBe(1);
+  const after = await $.ui.mount(row(message("agent-codex-1")));
+  expect(await after.find({ text: "Agentic OS · Mod courier" })).toBeDefined();
+  const untitled = await $.ui.mount(row(message("untitled-agent")));
+  expect(await untitled.find({ text: "Agentic OS · untitled" })).toBeDefined();
+  await w.clock.settle();
+  expect(w.reads).toEqual(["http://localhost:4317/api/coordination/log?day=2026-12-29"]);
+});
+
+test("a failed read keeps the id and is tried again by a row drawn 30 s later", async ($, on) => {
+  const w = world(on, { failures: 1 });
+  for (const reads of [1, 1]) {
+    const failed = await $.ui.mount(row(message("agent-codex-1")));
+    expect(await failed.find({ text: "Agentic OS · agent-co" })).toBeDefined();
+    await w.clock.settle();
+    expect(w.reads.length).toBe(reads);
+  }
+  await w.clock.advance(30_000);
+  await $.ui.mount(row(message("agent-codex-1")));
+  await w.clock.settle();
+  expect(w.reads.length).toBe(2);
+  const after = await $.ui.mount(row(message("agent-codex-1")));
+  expect(await after.find({ text: "Agentic OS · Mod courier" })).toBeDefined();
+});
+
+test("an address that is not this machine is never asked", async ($, on) => {
+  const w = world(on, { url: "http://example.com" });
+  await $.ui.mount(row(message("agent-codex-1")));
+  await w.clock.settle();
+  expect(w.reads).toEqual([]);
 });

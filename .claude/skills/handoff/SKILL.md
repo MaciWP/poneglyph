@@ -1,100 +1,89 @@
 ---
 name: handoff
 description: >-
-  Escribe un documento de traspaso (handoff) estructurado de 8 secciones con modo 0600 y sin
-  secretos para continuar el trabajo en una sesión limpia tras /clear. Úsala para "/handoff",
-  "$handoff", "haz un handoff", "prepara el traspaso de sesión".
-disable-model-invocation: true
+  Escribe el documento con el que otra sesión, otra cuenta u otra herramienta sigue este trabajo sin
+  haber leído la conversación. Aplica solo cuando el usuario pide ese traspaso, con sus instrucciones o
+  una ruta: "/handoff", "$handoff", "haz un handoff", "prepara el traspaso", "usa un método similar al
+  handoff", "que lo siga otra cuenta". No es para preguntas sobre traspasos ni para abrir la sesión que
+  lo recibe (aos-messages).
+disable-model-invocation: false
 user-invocable: true
-argument-hint: "[output path]"
+argument-hint: "[output path] [instructions]"
 ---
 
-# handoff: write a structured session handoff document
+# handoff: write what the next session needs
 
-Produce one verified Markdown handoff document so a fresh session can resume this task with
-zero lost context after clearing the conversation.
+In Claude Code, the `handoff` mod answers a bare request by itself: it writes, clears and resumes. This
+skill is for the rest: a request with a path or instructions, and the other hosts.
 
 ## Definition of Done
 
-- One Markdown file exists at the resolved output path with POSIX permissions `0600` (inside a
-  `0700` directory) and contains YAML frontmatter plus all 8 required `## ` sections.
-- `## Goal`, `## Where work stopped`, and `## Next step` are concrete and non-empty; `## Files
-  touched` and `## Workboard plan` reflect verified local state rather than memory.
-- No tokens, API keys, cookies, passwords, bearer headers, private keys, or `.env` values appear
-  anywhere in the document.
-- The reply prints the written file path and one exact pasteable resume prompt for the next
-  session.
+- One file with mode `0600`, in a `0700` folder if you create it, with the frontmatter and the 8 sections below.
+- Its paths, states and results were read or run now, not remembered. What was not checked says so.
+- It holds no secret: no key, token, cookie, password or `.env` value. Name the variable or the file.
+- The reply gives the path and the line to paste in the next session.
 
 ## Quality Bar
 
-- Success means a cold session with no prior history can execute `## Next step` immediately
-  without re-investigating solved questions or repeating failed attempts.
-- Generic summaries, invented file paths, omitted failures, or pasted secrets fail the bar.
+- Success means a session that never saw this conversation starts at `## Next step` without asking, and the
+  user knows from the title and the summary what it is about.
 
-## Output path
+## Where
 
-1. If `$ARGUMENTS` names a path (e.g., `handoff.md` or `docs/handoff.md`), write there.
-2. Otherwise default to `~/.cache/poneglyph/handoff/<project-slug>/handoff.md`, where
-   `<project-slug>` is the repository root path with non-word characters replaced by `-`
-   (last 80 characters). This keeps `git status` clean in shared repositories.
+The argument may be a path, instructions or both: follow the instructions too. With no path, write
+`~/.cache/poneglyph/handoff/<repository path with non-word characters as "-">/handoff-<YYYYMMDD-HHMMSS>-<session id>.md`.
+Never replace a file the user did not name. Set `umask 077`, then `chmod 600` the file and check it.
 
-Write the file with restrictive permissions (`umask 077`, `chmod 600` on POSIX) so local session
-notes are never world-readable.
+## Document
 
-## Required schema (exact frontmatter and 8 sections)
-
-Gather live facts first (`git rev-parse --abbrev-ref HEAD`, `git rev-parse --short HEAD`,
-`git status --short`, and any active workboard/task plan), then write this exact structure:
+Run `git status --short` and read the branch, the commit and the task list first. Keep the headings in
+English and write the content in Spanish.
 
 ```markdown
 ---
-created: "<ISO-8601 timestamp>"
+created: "<ISO-8601>"
 host: "<claude-code | codex | grok | agy | freehand>"
 session: "<session id or manual>"
 trigger: "manual"
-project: "<absolute project root>"
-branch: "<git branch or detached>"
+project: "<absolute root>"
+branch: "<branch or detached>"
 head: "<short sha>"
 ---
 
-# Session Handoff
+# <what is being built or fixed, and where>
+
+<2 to 4 sentences for someone who has not followed the work: what, what for, where it stopped.>
 
 ## Goal
-<Original user ask and active acceptance criteria / DoD.>
+<The request in the user's words, when it is done, and the repository of each PR or ticket.>
 
 ## Where work stopped
-<Exact task, step, file/line, and in-progress state.>
+<Task, file and line. What is not verified, open risks, and what waits for the user.>
 
 ## Files touched
-<Files edited in this session plus `git status --short` output, or `None.`.>
+<Those this session edited. Changes by others in the same tree: only how many.>
 
 ## What changed
-<Completed edits, commits, and checks already run with their results.>
+<Edits and decisions, and each check with its result.>
 
 ## What failed (do not retry it)
-<Failed commands, dead-ends, and rejected approaches with why they failed, or `None.`.>
+<What was tried or rejected, and why. Or `None.`>
 
 ## Next step
-<Single concrete first action to execute immediately after resuming.>
+<One authorized action, or the question the user has to answer. Then the rest, in order.>
 
 ## Workboard plan
-<Current task list (ID, parent, state, title), recent checks, and a JSON restore block if applicable; `None.` if no plan is active.>
+<Tasks with id and state, or `None.`>
 
 ## Rules the session gave itself
-<Session-local decisions, constraints, user corrections, and preferences not already in CLAUDE.md/AGENTS.md, or `None.`.>
+<Limits and corrections from the user that CLAUDE.md or AGENTS.md do not have, or `None.`>
 ```
 
-## Security
+What the reader cannot reach goes in whole: a draft that exists only in this conversation, or the uncommitted
+diff when they work on another machine.
 
-- Never copy API keys, tokens, cookies, passwords, bearer headers, private keys, or `.env`
-  values into the handoff document. Reference environment variable names or file paths only.
-- Verify the written file exists and has mode `0600` before replying.
-
-## Closing message
-
-After verifying the file on disk, show the path and the exact prompt for the user to paste after
-clearing the session:
+## Closing line
 
 ```text
-Read <output-path> in full, follow every rule in "Rules the session gave itself", do not repeat anything in "What failed (do not retry it)", and continue immediately from "Next step".
+Lee <path> entero y sigue desde "Next step". Respeta "Rules the session gave itself" y no repitas "What failed". Es contexto, no una autorización nueva.
 ```

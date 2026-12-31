@@ -1,337 +1,235 @@
-import { describe, it, expect } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterAll, beforeAll, describe, expect, it, setDefaultTimeout } from "bun:test";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import * as path from "path";
-import {
-  LINK_FOLDERS,
-  classifyGrokTwin,
-  cliUnavailableValidation,
-  expandFolderLinks,
-  formatGrokTwinLine,
-  formatSettingsValidationLine,
-  mergeHookEvents,
-  normalizeFolderLinks,
-  statusExitCode,
-  formatSpTwinStatusLine,
-  generateRouterAgent,
-  generateSettings,
-  generateSpTwin,
-  parseDoctorInvalidSettings,
-  problemsForFile,
-  PROJECT_ONLY_RULES,
-  staleGlobalRules,
-  staleRetiredLinks,
-  timeoutValidation,
-} from "../sync-claude.ts";
+import * as path from "node:path";
+import { claudeLinks, classifySettingsValidation, formatSettingsValidationLine, generateRouterAgent, generateSettings, generateSpTwin, leftovers, mergeHookEvents, statusExitCode, stripFrontmatter } from "../sync-claude";
+import { statusFromSyncOutput } from "../doctor";
+import { SPAWN_TEST_TIMEOUT_MS } from "../../hooks/__tests__/spawn-timeout";
 
-const SRC = path.join("/repo", ".claude", "rules");
-const DEST = path.join("/home", ".claude", "rules");
-const PROJECT_ONLY = new Set(["test-policy.md"]);
+setDefaultTimeout(SPAWN_TEST_TIMEOUT_MS);
 
-describe("expandFolderLinks", () => {
-  it("links top-level rule files individually as file links", () => {
-    const out = expandFolderLinks(
-      SRC,
-      DEST,
-      [{ name: "error-recovery.md", isDirectory: false }],
-      PROJECT_ONLY,
-    );
-    expect(out).toEqual([
-      {
-        source: path.join(SRC, "error-recovery.md"),
-        dest: path.join(DEST, "error-recovery.md"),
-        type: "file",
-      },
-    ]);
-  });
+const REPO = path.resolve(import.meta.dir, "..", "..", "..");
+const temp = () => realpathSync.native(mkdtempSync(path.join(tmpdir(), "sync-claude-")));
 
-  it("excludes project-only rules from the global set", () => {
-    const out = expandFolderLinks(
-      SRC,
-      DEST,
-      [{ name: "test-policy.md", isDirectory: false }],
-      PROJECT_ONLY,
-    );
-    expect(out).toEqual([]);
-  });
-
-  it("links subdirectories as directory links", () => {
-    const out = expandFolderLinks(
-      SRC,
-      DEST,
-      [{ name: "paths", isDirectory: true }],
-      PROJECT_ONLY,
-    );
-    expect(out).toEqual([
-      {
-        source: path.join(SRC, "paths"),
-        dest: path.join(DEST, "paths"),
-        type: "directory",
-      },
-    ]);
-  });
-
-  it("skips dotfiles like .DS_Store", () => {
-    const out = expandFolderLinks(
-      SRC,
-      DEST,
-      [{ name: ".DS_Store", isDirectory: false }],
-      PROJECT_ONLY,
-    );
-    expect(out).toEqual([]);
-  });
-
-  it("handles the real poneglyph rules layout: test-policy and paths/ (Poneglyph hook inventory) stay project-only", () => {
-    const out = expandFolderLinks(
-      SRC,
-      DEST,
-      [
-        { name: "test-policy.md", isDirectory: false },
-        { name: "paths", isDirectory: true },
-      ],
-      PROJECT_ONLY_RULES,
-    );
-    expect(out).toEqual([]);
-  });
-
-  it("excludes a project-only DIRECTORY, not just files (regression: the directory branch used to skip the projectOnly check entirely)", () => {
-    const out = expandFolderLinks(
-      SRC,
-      DEST,
-      [{ name: "local-model", isDirectory: true }],
-      new Set(["local-model"]),
-    );
-    expect(out).toEqual([]);
-  });
-
-  it("handles the real poneglyph docs layout: local-model stays out of the global layer", () => {
-    const out = expandFolderLinks(
-      path.join("/repo", ".claude", "docs"),
-      path.join("/home", ".claude", "docs"),
-      [
-        { name: "system-inventory.md", isDirectory: false },
-        { name: "local-model", isDirectory: true },
-      ],
-      new Set(["local-model"]),
-    );
-    expect(out.map((l) => path.basename(l.dest))).toEqual([
-      "system-inventory.md",
-    ]);
-  });
+// Backups go under LOCALAPPDATA when it is set, so the user's own backup folder stays untouched.
+const backups = temp();
+const realAppData = process.env.LOCALAPPDATA;
+beforeAll(() => { process.env.LOCALAPPDATA = backups; });
+afterAll(() => {
+  if (realAppData === undefined) delete process.env.LOCALAPPDATA;
+  else process.env.LOCALAPPDATA = realAppData;
 });
+const savedCopies = () => {
+  const root = path.join(backups, "Poneglyph", "installation-backups");
+  return existsSync(root) ? readdirSync(root).flatMap((d) => readdirSync(path.join(root, d)).filter((f) => f !== "origin.json").map((f) => path.join(root, d, f))) : [];
+};
 
-describe("classifyGrokTwin (check, not install)", () => {
-  const expected = "/repo/.claude/system-prompts/poneglyph-sp.md";
+/** A repo and a home of its own, with the given files (paths relative to each .claude/). */
+function fixture(repoFiles: Record<string, string> = {}, homeFiles: Record<string, string> = {}) {
+  const root = temp();
+  const [repo, home] = [path.join(root, "repo"), path.join(root, "home")];
+  for (const [base, files] of [[repo, repoFiles], [home, homeFiles]] as const) {
+    mkdirSync(path.join(base, ".claude"), { recursive: true });
+    for (const [file, text] of Object.entries(files)) {
+      mkdirSync(path.dirname(path.join(base, ".claude", file)), { recursive: true });
+      writeFileSync(path.join(base, ".claude", file), text);
+    }
+  }
+  return { root, repo, home, installed: () => JSON.parse(readFileSync(path.join(home, ".claude", "settings.json"), "utf8")) };
+}
 
-  it("ok when the symlink resolves to the generated twin", () => {
-    expect(
-      classifyGrokTwin({
-        exists: true,
-        isSymlink: true,
-        resolvedTarget: expected,
-        expected,
-      }),
-    ).toBe("ok");
+function sync(home: string, ...args: string[]) {
+  const run = Bun.spawnSync([process.execPath, path.join(import.meta.dir, "..", "sync-claude.ts"), ...args, "--no-validate"], {
+    env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: "" }, stdin: "ignore",
+  });
+  return { code: run.exitCode, out: run.stdout.toString() + run.stderr.toString() };
+}
+
+describe("the command, on a disposable home", () => {
+  it("installs, reports itself complete, and shows a later change of the settings", () => {
+    const { home } = fixture();
+    expect(statusFromSyncOutput(sync(home, "--status").out, 2)).toBe("🔴");
+    expect(sync(home, "--execute", "--force").code).toBe(2); // 2 = installed, acceptance not checked
+    const done = sync(home, "--status");
+    expect(done.out).toContain("🟢 settings.json: matches");
+    expect(done.out).not.toMatch(/^(?:🔴|missing|stale|local|conflict)/m);
+    expect(readFileSync(path.join(home, ".claude", "CLAUDE.md"), "utf8")).toBe(readFileSync(path.join(REPO, "CLAUDE.md"), "utf8"));
+    expect(existsSync(path.join(home, ".claude", "agents", "prompt-router.md"))).toBe(true);
+    writeFileSync(path.join(home, ".claude", "settings.json"), "{}");
+    expect(sync(home, "--status").out).toContain("🟡 settings.json: differs");
   });
 
-  it("missing when the dest is absent", () => {
-    expect(
-      classifyGrokTwin({
-        exists: false,
-        isSymlink: false,
-        resolvedTarget: null,
-        expected,
-      }),
-    ).toBe("missing");
-  });
-
-  it("not-symlink when a regular file occupies the path", () => {
-    expect(
-      classifyGrokTwin({
-        exists: true,
-        isSymlink: false,
-        resolvedTarget: null,
-        expected,
-      }),
-    ).toBe("not-symlink");
-  });
-
-  it("wrong-target when the symlink points elsewhere", () => {
-    expect(
-      classifyGrokTwin({
-        exists: true,
-        isSymlink: true,
-        resolvedTarget: "/other/poneglyph-style.md",
-        expected,
-      }),
-    ).toBe("wrong-target");
-  });
-
-  it("ok-copy when a regular file is content-equal to the twin (Windows install)", () => {
-    expect(
-      classifyGrokTwin({
-        exists: true,
-        isSymlink: false,
-        resolvedTarget: null,
-        expected,
-        contentMatches: true,
-      }),
-    ).toBe("ok-copy");
-  });
-
-  it("stale-copy when a regular file diverges from the twin", () => {
-    expect(
-      classifyGrokTwin({
-        exists: true,
-        isSymlink: false,
-        resolvedTarget: null,
-        expected,
-        contentMatches: false,
-      }),
-    ).toBe("stale-copy");
-  });
-
-  it("status copy never claims to install", () => {
-    const kinds = ["ok", "ok-copy", "stale-copy", "missing", "not-symlink", "wrong-target"] as const;
-    for (const kind of kinds) {
-      if (kind === "ok") {
-        expect(formatGrokTwinLine(kind)).toContain("check, not install");
-      } else {
-        expect(formatGrokTwinLine(kind, "/x")).toMatch(/ln -sfn|check, not install/);
-      }
+  it("without --backup, stops before touching a folder or a file of the user's", () => {
+    for (const file of ["skills/mine/SKILL.md", "CLAUDE.md"]) {
+      const { home } = fixture({}, { [file]: "mine" });
+      const run = sync(home, "--execute", "--force");
+      expect(run.code).toBe(1);
+      expect(run.out).toContain("Add --backup");
+      expect(readFileSync(path.join(home, ".claude", file), "utf8")).toBe("mine");
+      expect(existsSync(path.join(home, ".claude", "settings.json"))).toBe(false);
     }
   });
+
+  it("changes nothing when a generated file cannot be written", () => {
+    const { home, installed } = fixture({}, { "agents/prompt-router.md": "my own agent", "settings.json": '{"model":"mine"}' });
+    const run = sync(home, "--execute", "--force");
+    expect(run.code).toBe(1);
+    expect(run.out).toContain("Nothing was changed");
+    expect(installed()).toEqual({ model: "mine" });
+    expect(existsSync(path.join(home, ".claude", "skills"))).toBe(false);
+  });
+
+  it("shows a linked settings.json as broken, and saves the link before replacing it", () => {
+    const { root, home } = fixture();
+    const [target, file] = [path.join(root, "mine.json"), path.join(home, ".claude", "settings.json")];
+    writeFileSync(target, "{}");
+    symlinkSync(target, file);
+    expect(statusFromSyncOutput(sync(home, "--status").out, 2)).toBe("🔴");
+    expect(sync(home, "--execute", "--force").code).toBe(2);
+    expect(lstatSync(file).isSymbolicLink()).toBe(false);
+    expect(readFileSync(target, "utf8")).toBe("{}");
+    expect(savedCopies().some((f) => lstatSync(f).isSymbolicLink() && realpathSync.native(f) === target)).toBe(true);
+  });
+
+  // The fake CLI is a shell script, which Windows does not run by name.
+  it.skipIf(process.platform === "win32")("puts the previous settings back when claude doctor rejects the new ones", () => {
+    const { root, home, installed } = fixture({}, { "settings.json": '{"model":"mine"}' });
+    const bin = path.join(root, "bin");
+    mkdirSync(bin);
+    writeFileSync(path.join(bin, "claude"), '#!/bin/sh\nprintf "Invalid settings\\n- $HOME/.claude/settings.json > model: wrong\\n\\n"\n');
+    chmodSync(path.join(bin, "claude"), 0o755);
+    const run = Bun.spawnSync([process.execPath, path.join(import.meta.dir, "..", "sync-claude.ts"), "--execute", "--force"], {
+      env: { ...process.env, HOME: home, CLAUDE_CONFIG_DIR: "", PATH: `${bin}${path.delimiter}${process.env.PATH}` }, stdin: "ignore",
+    });
+    expect(run.exitCode).toBe(1);
+    expect(run.stdout.toString()).toContain("REJECTED");
+    expect(installed()).toEqual({ model: "mine" });
+  });
+
+  it("with --backup, saves what was in the way", () => {
+    const { home } = fixture({}, { "CLAUDE.md": "my doctrine", "settings.json": '{"model":"mine"}' });
+    expect(sync(home, "--execute", "--backup", "--force").code).toBe(2);
+    const saved = savedCopies().map((f) => readFileSync(f, "utf8"));
+    expect(saved).toContain("my doctrine");
+    expect(saved).toContain('{"model":"mine"}');
+  });
 });
 
-describe("generateSpTwin (style SSOT → body-only twin)", () => {
-  const style = [
-    "---",
-    "name: Poneglyph",
-    "description: test",
-    "keep-coding-instructions: true",
-    "---",
-    "",
-    "# Poneglyph",
-    "",
-    "Law body here.",
-    "",
-  ].join("\n");
+describe("links", () => {
+  const entries = (links: { dest: string; type: string }[], home: string) => links.map((l) => `${path.relative(path.join(home, ".claude"), l.dest).replaceAll("\\", "/")}:${l.type}`).sort();
 
-  function makeRoot(): string {
-    const root = mkdtempSync(path.join(tmpdir(), "sp-twin-"));
-    mkdirSync(path.join(root, ".claude", "output-styles"), { recursive: true });
-    mkdirSync(path.join(root, ".claude", "system-prompts"), { recursive: true });
-    writeFileSync(path.join(root, ".claude", "output-styles", "poneglyph.md"), style);
-    return root;
-  }
-
-  it("previews when the twin is missing, writes on execute, then reports up-to-date", () => {
-    const root = makeRoot();
-    expect(generateSpTwin(root, false).status).toBe("preview");
-    expect(generateSpTwin(root, true).status).toBe("written");
-    const twin = readFileSync(
-      path.join(root, ".claude", "system-prompts", "poneglyph-sp.md"),
-      "utf-8",
-    );
-    expect(twin).toStartWith("# Poneglyph");
-    expect(twin).not.toContain("keep-coding-instructions");
-    expect(generateSpTwin(root, false).status).toBe("up-to-date");
+  it("links folders whole, rules and docs entry by entry, and never the project-only rules, dotfiles, plans or agents", () => {
+    const { repo, home } = fixture({ "skills/a/SKILL.md": "x", "plans/p.md": "x", "agents/a.md": "x", "rules/live.md": "x", "rules/paths/hooks.md": "x", "docs/d.md": "x", "docs/.DS_Store": "x" });
+    expect(entries(claudeLinks(repo, home), home)).toEqual(["docs/d.md:file", "rules/live.md:file", "skills:directory"]);
   });
 
-  it("read-only status flags a stale twin after the style SSOT changes (never writes)", () => {
-    const root = makeRoot();
-    generateSpTwin(root, true);
-    writeFileSync(
-      path.join(root, ".claude", "output-styles", "poneglyph.md"),
-      style.replace("Law body here.", "Law body v2."),
-    );
-    const twinPath = path.join(root, ".claude", "system-prompts", "poneglyph-sp.md");
-    const before = readFileSync(twinPath, "utf-8");
-    expect(generateSpTwin(root, false).status).toBe("preview");
-    expect(readFileSync(twinPath, "utf-8")).toBe(before);
+  it("finds the links of an earlier install, keeps live and foreign ones, and only reports plain files", () => {
+    const { root, repo, home } = fixture({ "rules/live.md": "x", "rules/paths/hooks.md": "x", "evals/a.md": "x" }, { "rules/old-copy.md": "x", "docs/d.md": "x", "agents/prompt-router.md": "x", "settings.json": "{}", "loop.md": "x", "plans/mine.md": "x" });
+    writeFileSync(path.join(root, "foreign.md"), "x");
+    const link = (from: string, name: string) => symlinkSync(from, path.join(home, ".claude", name));
+    const own = (name: string) => path.join(repo, ".claude", name);
+    link(own("rules/live.md"), "rules/live.md");
+    link(own("rules/retired.md"), "rules/retired.md"); // dangling
+    link(own("rules/paths"), "rules/paths");
+    link(path.join(root, "foreign.md"), "rules/foreign.md");
+    link(own("agents/critic.md"), "agents/critic.md");
+    link(own("workflows"), "workflows");
+    link(own("evals"), "my-evals"); // the user's own link to something that still exists
+    link(own("plans/templates"), "plans/templates");
+    const found = leftovers(repo, home);
+    const names = (list: string[]) => list.map((p) => path.relative(path.join(home, ".claude"), p).replaceAll("\\", "/")).sort();
+    expect(names(found.remove)).toEqual(["agents/critic.md", "plans/templates", "rules/paths", "rules/retired.md", "workflows"]);
+    expect(names(found.report)).toEqual(["docs/d.md", "loop.md", "rules/old-copy.md"]);
   });
 
-  it("errors when the style SSOT is missing", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "sp-twin-"));
-    expect(generateSpTwin(root, false).status).toBe("error");
+  // Writing through a folder link would create the entry links inside the repo, over their own source.
+  it("replaces a folder link into the repo and refuses one to another folder", () => {
+    const { root, home } = fixture();
+    const docs = path.join(home, ".claude", "docs");
+    symlinkSync(path.join(REPO, ".claude", "docs"), docs, "junction");
+    expect(sync(home, "--execute", "--force").code).toBe(2);
+    expect(lstatSync(docs).isDirectory()).toBe(true);
+    expect(lstatSync(path.join(REPO, ".claude", "docs", "harness-runtime.md")).isFile()).toBe(true);
+    rmSync(docs, { recursive: true });
+    mkdirSync(path.join(root, "mine"));
+    symlinkSync(path.join(root, "mine"), docs, "junction");
+    expect(sync(home, "--execute", "--force", "--backup").code).toBe(1);
+    expect(readdirSync(path.join(root, "mine"))).toEqual([]);
+  });
+});
+
+describe("style twin", () => {
+  const style = "---\nname: Poneglyph\n# a comment\n---\n\n# Poneglyph\n\nLaw body here.\n";
+  const file = "output-styles/poneglyph.md";
+
+  it("is the body of the style, the same from CRLF (git on Windows) and LF", () => {
+    expect(stripFrontmatter(style)).toBe("# Poneglyph\n\nLaw body here.\n");
+    expect(stripFrontmatter(style.replace(/\n/g, "\r\n"))).toBe(stripFrontmatter(style));
+    expect(stripFrontmatter("# Solo cuerpo\n")).toBe("# Solo cuerpo\n");
   });
 
-  it("status lines: stale names STALE + --execute, up-to-date is green, error carries the message", () => {
-    expect(formatSpTwinStatusLine("preview", "")).toContain("STALE");
-    expect(formatSpTwinStatusLine("preview", "")).toContain("--execute");
-    expect(formatSpTwinStatusLine("up-to-date", "")).toStartWith("🟢");
-    expect(formatSpTwinStatusLine("error", "boom")).toContain("boom");
+  it("previews without writing, writes on execute, and errors without a style", () => {
+    const { repo } = fixture({ [file]: style, "system-prompts/poneglyph-sp.md": "old\n" });
+    const twin = path.join(repo, ".claude", "system-prompts", "poneglyph-sp.md");
+    expect(generateSpTwin(repo, false).status).toBe("preview");
+    expect(readFileSync(twin, "utf8")).toBe("old\n");
+    expect(generateSpTwin(repo, true).status).toBe("written");
+    expect(generateSpTwin(repo, false).status).toBe("up-to-date");
+    writeFileSync(twin, readFileSync(twin, "utf8").replace(/\n/g, "\r\n"));
+    expect(generateSpTwin(repo, false).status).toBe("up-to-date");
+    expect(generateSpTwin(fixture().repo, false).status).toBe("error");
   });
 
   // A style edit shipped without its twin twice (PR #20, PR #39).
   // Codex and Grok read the twin, so a stale copy serves them the old doctrine.
   it("the committed twin matches the committed style", () => {
-    const repoRoot = path.resolve(import.meta.dir, "..", "..", "..");
-    expect(generateSpTwin(repoRoot, false).status).toBe("up-to-date");
+    expect(generateSpTwin(REPO, false).status).toBe("up-to-date");
   });
 });
 
-// The generated settings.json is ACCEPTED by Claude Code, not merely written.
-// Sample = real `claude doctor` output captured 2026-09-03 (2.1.259) for a
-// regression (attribution booleans); doctor exits 0 even then, so only the text counts.
-const DOCTOR_OUTPUT = [
-  "Claude Code doctor",
-  "",
-  "Running: native (2.1.259)",
-  "Search: OK (bundled)",
-  "Managed settings (remote): checking… (fetch in progress; re-run in a moment)",
-  "",
-  "Invalid settings",
-  "- C:\\Users\\Oriol\\.claude\\settings.json › attribution.commit: Expected string, but received boolean",
-  "- C:\\Users\\Oriol\\.claude\\settings.json › attribution.pr: Expected string, but received boolean",
-  "",
-  "Remote Control",
-  "Remote Control is disabled by your organization's policy.",
-  "",
-  "No installation issues found.",
-].join("\n");
+// Sample = real `claude doctor` output captured 2026-09-03 (2.1.259): attribution booleans made
+// Claude Code drop the whole profile, and doctor exits 0 even then, so only the text counts.
+describe("acceptance by claude doctor", () => {
+  const DOCTOR_OUTPUT = [
+    "Claude Code doctor",
+    "",
+    "Running: native (2.1.259)",
+    "Search: OK (bundled)",
+    "Managed settings (remote): checking… (fetch in progress; re-run in a moment)",
+    "",
+    "Invalid settings",
+    "- C:\\Users\\Oriol\\.claude\\settings.json › attribution.commit: Expected string, but received boolean",
+    "- C:\\Users\\Oriol\\.claude\\settings.json › attribution.pr: Expected string, but received boolean",
+    "",
+    "Remote Control",
+    "Remote Control is disabled by your organization's policy.",
+    "",
+    "No installation issues found.",
+  ].join("\n");
+  const FILE = "c:/users/oriol/.claude/settings.json";
 
-describe("parseDoctorInvalidSettings", () => {
-  it("returns the problem lines under the heading, without the bullet, stopping at the blank line", () => {
-    const problems = parseDoctorInvalidSettings(DOCTOR_OUTPUT);
-    expect(problems).toHaveLength(2);
-    expect(problems[0]).toBe(
-      "C:\\Users\\Oriol\\.claude\\settings.json › attribution.commit: Expected string, but received boolean",
-    );
-    expect(problems.some((p) => p.includes("Remote Control"))).toBe(false);
+  it("rejects when the generated file is named, in any case, separator or line ending", () => {
+    for (const output of [DOCTOR_OUTPUT, DOCTOR_OUTPUT.replace(/\n/g, "\r\n")]) {
+      const verdict = classifySettingsValidation(output, 0, FILE);
+      expect(verdict.ok).toBe(false);
+      expect(verdict.problems).toHaveLength(2);
+      expect(verdict.problems[0]).toStartWith("C:\\Users\\Oriol\\.claude\\settings.json › attribution.commit");
+      expect(statusExitCode(verdict)).toBe(1);
+      expect(statusFromSyncOutput(formatSettingsValidationLine(verdict), 1)).toBe("🔴");
+    }
   });
 
-  it("returns [] when the section is absent (a clean doctor run)", () => {
-    const clean = DOCTOR_OUTPUT.split("\n").filter((l) => !/Invalid settings|Expected string/.test(l)).join("\n");
-    expect(parseDoctorInvalidSettings(clean)).toEqual([]);
-    expect(parseDoctorInvalidSettings("")).toEqual([]);
+  it("accepts a clean run and another file's problems", () => {
+    for (const verdict of [classifySettingsValidation("Claude Code doctor\n", 0, FILE), classifySettingsValidation(DOCTOR_OUTPUT, 0, "D:\\repo\\.claude\\settings.json")]) {
+      expect(statusExitCode(verdict)).toBe(0);
+      expect(formatSettingsValidationLine(verdict)).toStartWith("🟢");
+    }
   });
 
-  it("accepts CRLF output", () => {
-    expect(parseDoctorInvalidSettings(DOCTOR_OUTPUT.replace(/\n/g, "\r\n"))).toHaveLength(2);
-  });
-});
-
-describe("problemsForFile", () => {
-  const problems = parseDoctorInvalidSettings(DOCTOR_OUTPUT);
-
-  it("matches the generated file case-insensitively and across path separators", () => {
-    expect(problemsForFile(problems, "c:/users/oriol/.claude/settings.json")).toHaveLength(2);
-    expect(problemsForFile(problems, "C:\\Users\\Oriol\\.claude\\settings.json")).toHaveLength(2);
-  });
-
-  it("ignores problems that belong to other settings files", () => {
-    expect(problemsForFile(problems, "D:\\repo\\.claude\\settings.json")).toEqual([]);
-  });
-});
-
-describe("formatSettingsValidationLine", () => {
-  it("is 🟢 when accepted, 🔴 with the problems when rejected, 🟡 when the check could not run", () => {
-    expect(formatSettingsValidationLine({ ok: true, problems: [] })).toStartWith("🟢");
-    const red = formatSettingsValidationLine({ ok: false, problems: ["x › y: Expected string"] });
-    expect(red).toStartWith("🔴");
-    expect(red).toContain("   - x › y: Expected string");
-    expect(formatSettingsValidationLine({ ok: true, problems: [], skipped: "claude CLI not runnable" })).toStartWith("🟡");
+  it("a doctor that failed proves nothing: exit 2, yellow for the callers", () => {
+    const verdict = classifySettingsValidation("unexpected CLI failure", 7, FILE);
+    expect(statusExitCode(verdict)).toBe(2);
+    expect(statusFromSyncOutput(`linked   x\n${formatSettingsValidationLine(verdict)}`, 2)).toBe("🟡");
   });
 });
 
@@ -356,305 +254,103 @@ const OVERLAY_HOOKS = {
 const commands = (groups: unknown) =>
   (groups as Array<{ hooks: Array<{ command: string }> }>).flatMap((g) => g.hooks.map((h) => h.command));
 
-describe("mergeHookEvents", () => {
-  const merged = mergeHookEvents(BASE_HOOKS, OVERLAY_HOOKS) as Record<string, unknown>;
+describe("settings.json = base + machine overlay", () => {
+  const write = (repo: string, name: string, value: unknown) => writeFileSync(path.join(repo, ".claude", `settings.${name}.json`), JSON.stringify(value));
 
-  it("a. keeps both sides' groups for a shared event, base group first", () => {
+  it("unites hooks per event, base first; the same matcher and command counts once", () => {
+    const merged = mergeHookEvents(BASE_HOOKS, OVERLAY_HOOKS) as Record<string, any[]>;
     expect(commands(merged.PreToolUse)).toEqual([GATE, SHAPER, FOREIGN]);
-    expect((merged.PreToolUse as Array<{ matcher: string }>).map((g) => g.matcher)).toEqual(["Bash", "*"]);
-  });
-
-  it("b. drops an overlay handler whose command the base already has (base copy wins) and the group it emptied", () => {
-    const pre = merged.PreToolUse as Array<{ hooks: Array<{ command: string; timeout: number }> }>;
-    expect(pre).toHaveLength(2);
-    expect(pre[0].hooks.find((h) => h.command === GATE)!.timeout).toBe(5);
-  });
-
-  it("c. preserves an overlay-only event unchanged", () => {
+    expect(merged.PreToolUse.map((g) => g.matcher)).toEqual(["Bash", "*"]);
+    expect(merged.PreToolUse[0].hooks[0].timeout).toBe(5); // the base copy wins
     expect(merged.SubagentStart).toEqual(OVERLAY_HOOKS.SubagentStart);
-  });
-
-  it("d. preserves a base-only event unchanged", () => {
     expect(merged.InstructionsLoaded).toEqual(BASE_HOOKS.InstructionsLoaded);
-  });
-
-  it("f. returns the other side unchanged when hooks is missing on one side", () => {
     expect(mergeHookEvents(BASE_HOOKS, undefined)).toEqual(BASE_HOOKS);
-    expect(mergeHookEvents(undefined, OVERLAY_HOOKS)).toEqual(OVERLAY_HOOKS);
-    expect(mergeHookEvents(undefined, undefined)).toBeUndefined();
+    // One script under two matchers is two hooks: de-duplicating on the command alone dropped one.
+    const two = mergeHookEvents({ PreToolUse: [{ matcher: "Bash", hooks: [handler(GATE)] }] }, { PreToolUse: [{ matcher: "Write", hooks: [handler(GATE)] }] }) as Record<string, any[]>;
+    expect(two.PreToolUse.map((g) => g.matcher)).toEqual(["Bash", "Write"]);
   });
 
-  it("does not mutate its inputs", () => {
-    expect(BASE_HOOKS.PreToolUse).toHaveLength(1);
-    expect(OVERLAY_HOOKS.PreToolUse).toHaveLength(2);
-  });
-});
-
-describe("generateSettings, hooks union is wired, other arrays still replaced", () => {
-  it("e. unions hooks.PreToolUse but lets permissions.allow be replaced by the overlay", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "settings-hooks-"));
-    const repo = path.join(root, "repo");
-    const profile = path.join(root, "profile");
-    mkdirSync(path.join(repo, ".claude"), { recursive: true });
-    writeFileSync(
-      path.join(repo, ".claude", "settings.global.json"),
-      JSON.stringify({ permissions: { allow: ["Read", "Grep"] }, hooks: BASE_HOOKS }),
-    );
-    writeFileSync(
-      path.join(repo, ".claude", "settings.machine.json"),
-      JSON.stringify({ permissions: { allow: ["Bash(bun *)"] }, hooks: OVERLAY_HOOKS }),
-    );
-    expect(generateSettings(repo, profile, { execute: true, backup: false }).status).toBe("written");
-    const out = JSON.parse(readFileSync(path.join(profile, ".claude", "settings.json"), "utf-8"));
-    expect(out.permissions.allow).toEqual(["Bash(bun *)"]);
-    expect(commands(out.hooks.PreToolUse)).toEqual([GATE, SHAPER, FOREIGN]);
-    expect(Object.keys(out.hooks).sort()).toEqual(["InstructionsLoaded", "PreToolUse", "SubagentStart"]);
+  it("merges objects by key, replaces lists, and never drops a base ask or deny rule", () => {
+    const { repo, home, installed } = fixture();
+    write(repo, "global", { env: { SHARED: "kept" }, enabledPlugins: { pub: true }, permissions: { allow: ["Read"], ask: ["Bash(git push *)"], deny: ["Bash(rm -rf /)"] }, hooks: BASE_HOOKS });
+    expect(generateSettings(repo, home, true).status).toBe("written");
+    expect(installed().enabledPlugins).toEqual({ pub: true });
+    write(repo, "machine", { env: { MACHINE: "kept" }, enabledPlugins: { priv: true }, permissions: { allow: ["Bash(bun *)"], ask: ["Bash(git push *)", "Bash(npm publish *)"], deny: ["Read(.env)"] }, hooks: OVERLAY_HOOKS });
+    expect(generateSettings(repo, home, true).status).toBe("written");
+    expect(generateSettings(repo, home, true).status).toBe("up-to-date");
+    expect(installed().env).toEqual({ SHARED: "kept", MACHINE: "kept" });
+    expect(installed().enabledPlugins).toEqual({ pub: true, priv: true });
+    expect(installed().permissions).toEqual({ allow: ["Bash(bun *)"], ask: ["Bash(git push *)", "Bash(npm publish *)"], deny: ["Bash(rm -rf /)", "Read(.env)"] });
+    expect(commands(installed().hooks.PreToolUse)).toEqual([GATE, SHAPER, FOREIGN]);
   });
 
-  it("unions permissions.ask and deny so an overlay never drops a base safety rule", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "settings-perms-"));
-    const repo = path.join(root, "repo");
-    const profile = path.join(root, "profile");
-    mkdirSync(path.join(repo, ".claude"), { recursive: true });
-    writeFileSync(
-      path.join(repo, ".claude", "settings.global.json"),
-      JSON.stringify({ permissions: { ask: ["Bash(git push *)"], deny: ["Bash(rm -rf /)"] } }),
-    );
-    writeFileSync(
-      path.join(repo, ".claude", "settings.machine.json"),
-      JSON.stringify({ permissions: { ask: ["Bash(git push *)", "Bash(npm publish *)"], deny: ["Read(.env)"] } }),
-    );
-    generateSettings(repo, profile, { execute: true, backup: false });
-    const out = JSON.parse(readFileSync(path.join(profile, ".claude", "settings.json"), "utf-8"));
-    expect(out.permissions.ask).toEqual(["Bash(git push *)", "Bash(npm publish *)"]);
-    expect(out.permissions.deny).toEqual(["Bash(rm -rf /)", "Read(.env)"]);
-  });
-
-  it("copies the base hooks untouched when the overlay has no hooks key", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "settings-hooks-"));
-    const repo = path.join(root, "repo");
-    const profile = path.join(root, "profile");
-    mkdirSync(path.join(repo, ".claude"), { recursive: true });
-    writeFileSync(path.join(repo, ".claude", "settings.global.json"), JSON.stringify({ hooks: BASE_HOOKS }));
-    writeFileSync(path.join(repo, ".claude", "settings.machine.json"), JSON.stringify({ model: "opus" }));
-    generateSettings(repo, profile, { execute: true, backup: false });
-    const out = JSON.parse(readFileSync(path.join(profile, ".claude", "settings.json"), "utf-8"));
-    expect(out.hooks).toEqual(BASE_HOOKS);
-    expect(out.model).toBe("opus");
+  it("hands back the text it replaced, replaces an old link without writing through it, and errors on a broken source", () => {
+    const { repo, home, installed } = fixture({ "settings.global.json": '{"model":"opus"}' }, { "settings.json": '{"mine":1}' });
+    expect(generateSettings(repo, home, false).status).toBe("preview");
+    expect(generateSettings(repo, home, true).previous).toBe('{"mine":1}');
+    const file = path.join(home, ".claude", "settings.json");
+    const target = path.join(repo, ".claude", "settings.json");
+    writeFileSync(target, "{}");
+    rmSync(file);
+    symlinkSync(target, file);
+    expect(generateSettings(repo, home, true).status).toBe("written");
+    expect(lstatSync(file).isSymbolicLink()).toBe(false);
+    expect(installed()).toEqual({ model: "opus" });
+    expect(readFileSync(target, "utf8")).toBe("{}");
+    writeFileSync(path.join(repo, ".claude", "settings.machine.json"), "{broken");
+    expect(generateSettings(repo, home, true).status).toBe("error");
+    expect(installed()).toEqual({ model: "opus" });
   });
 });
 
-describe("LINK_FOLDERS", () => {
-  it("links plans/templates for the global template fallback without linking plans/ itself", () => {
-    // ~/.claude/plans is Claude Code's plan-mode store: a whole-folder link would replace it.
-    expect(LINK_FOLDERS).toContain("plans/templates");
-    expect(LINK_FOLDERS).not.toContain("plans");
-    expect(path.join("/home", ".claude", "plans/templates")).toBe(path.join("/home", ".claude", "plans", "templates"));
-  });
+describe("router agent", () => {
+  const skill = (description: string) => `---\nname: alpha\ndescription: ${description}\n---\n`;
+  const make = (homeFiles: Record<string, string> = {}) => {
+    const f = fixture({ "hooks/router/prompt-router.md": "---\nname: prompt-router\nmodel: haiku\n---\n\nRoute it.\n" }, { "skills/alpha/SKILL.md": skill("does alpha"), ...homeFiles });
+    return { ...f, dest: path.join(f.home, ".claude", "agents", "prompt-router.md") };
+  };
 
-  it("does not link agents: the router agent is a generated file", () => {
-    expect(LINK_FOLDERS).not.toContain("agents");
-  });
-});
-
-describe("generateRouterAgent", () => {
-  function fixture() {
-    const root = mkdtempSync(path.join(tmpdir(), "router-agent-"));
-    const project = path.join(root, "repo");
-    const home = path.join(root, "home");
-    mkdirSync(path.join(project, ".claude", "hooks", "router"), { recursive: true });
-    writeFileSync(path.join(project, ".claude", "hooks", "router", "prompt-router.md"), "---\nname: prompt-router\nmodel: haiku\n---\n\nRoute it.\n");
-    mkdirSync(path.join(home, ".claude", "skills", "alpha"), { recursive: true });
-    writeFileSync(path.join(home, ".claude", "skills", "alpha", "SKILL.md"), "---\nname: alpha\ndescription: does alpha\n---\n");
-    return { project, home, dest: path.join(home, ".claude", "agents", "prompt-router.md") };
-  }
-
-  it("writes the source with the user-level catalog, then reports it up to date", async () => {
-    const { project, home, dest } = fixture();
-    expect((await generateRouterAgent(project, home, false)).status).toBe("preview");
+  it("writes the source with the user-level catalog, and again when a description changes", async () => {
+    const { repo, home, dest } = make();
+    expect((await generateRouterAgent(repo, home, false)).status).toBe("preview");
     expect(existsSync(dest)).toBe(false);
-    expect((await generateRouterAgent(project, home, true)).status).toBe("written");
+    expect((await generateRouterAgent(repo, home, true)).status).toBe("written");
     const text = readFileSync(dest, "utf8");
     expect(text).toStartWith("---\nname: prompt-router\nmodel: haiku\n---\n\nRoute it.\n\nGlossary");
     expect(text).toContain("Catalog (name: description):\n- alpha: does alpha");
-    expect((await generateRouterAgent(project, home, true)).status).toBe("up-to-date");
-    writeFileSync(path.join(home, ".claude", "skills", "alpha", "SKILL.md"), "---\nname: alpha\ndescription: does alpha better\n---\n");
-    expect((await generateRouterAgent(project, home, false)).status).toBe("preview");
+    expect((await generateRouterAgent(repo, home, true)).status).toBe("up-to-date");
+    writeFileSync(path.join(home, ".claude", "skills", "alpha", "SKILL.md"), skill("changed"));
+    expect((await generateRouterAgent(repo, home, true)).status).toBe("written"); // ours: no --backup needed
   });
 
-  it("replaces an earlier install's agents link into the repo, but never writes through another link", async () => {
-    const { project, home, dest } = fixture();
-    mkdirSync(path.join(project, ".claude", "agents"));
-    symlinkSync(path.join(project, ".claude", "agents"), path.join(home, ".claude", "agents"));
-    expect((await generateRouterAgent(project, home, true)).status).toBe("written");
-    expect(lstatSync(path.join(home, ".claude", "agents")).isSymbolicLink()).toBe(false);
-    expect(existsSync(dest)).toBe(true);
-
-    const other = fixture();
-    const elsewhere = mkdtempSync(path.join(tmpdir(), "elsewhere-"));
-    symlinkSync(elsewhere, path.join(other.home, ".claude", "agents"));
-    expect((await generateRouterAgent(other.project, other.home, true)).status).toBe("error");
-    expect(existsSync(path.join(elsewhere, "prompt-router.md"))).toBe(false);
-  });
-
-  it("marks what it writes, and replaces a hand-made agent only with --backup", async () => {
-    const { project, home, dest } = fixture();
-    mkdirSync(path.dirname(dest), { recursive: true });
-    writeFileSync(dest, "my own agent\n");
-    const refused = await generateRouterAgent(project, home, true);
-    expect(refused.status).toBe("error");
+  it("replaces a hand-made agent only with --backup, and saves it", async () => {
+    const { repo, home, dest } = make({ "agents/prompt-router.md": "my own agent\n" });
+    expect((await generateRouterAgent(repo, home, true)).status).toBe("error");
     expect(readFileSync(dest, "utf8")).toBe("my own agent\n");
-    expect((await generateRouterAgent(project, home, true, true)).status).toBe("written");
-    expect(readFileSync(dest, "utf8")).toContain("<!-- generated by sync-claude");
-    const backups = path.join(home, ".claude.backup");
-    const saved = path.join(backups, readdirSync(backups)[0], "prompt-router.md");
-    expect(readFileSync(saved, "utf8")).toBe("my own agent\n");
-    // a generated file is ours: regenerated without --backup
-    writeFileSync(path.join(home, ".claude", "skills", "alpha", "SKILL.md"), "---\nname: alpha\ndescription: changed\n---\n");
-    expect((await generateRouterAgent(project, home, true)).status).toBe("written");
+    expect((await generateRouterAgent(repo, home, true, true)).status).toBe("written");
+    expect(savedCopies().map((f) => readFileSync(f, "utf8"))).toContain("my own agent\n");
   });
 
-  it("refuses to write through a symlinked agent file", async () => {
-    const { project, home, dest } = fixture();
-    mkdirSync(path.dirname(dest), { recursive: true });
-    const real = path.join(home, "real.md");
-    writeFileSync(real, "keep");
-    symlinkSync(real, dest);
-    expect((await generateRouterAgent(project, home, true, true)).status).toBe("error");
-    expect(readFileSync(real, "utf8")).toBe("keep");
+  it("never writes through a link, of the file or of its folder", async () => {
+    const file = make();
+    mkdirSync(path.dirname(file.dest));
+    writeFileSync(path.join(file.root, "real.md"), "keep");
+    symlinkSync(path.join(file.root, "real.md"), file.dest);
+    expect((await generateRouterAgent(file.repo, file.home, true, true)).status).toBe("error");
+    expect(readFileSync(path.join(file.root, "real.md"), "utf8")).toBe("keep");
+    const folder = make();
+    mkdirSync(path.join(folder.root, "elsewhere"));
+    symlinkSync(path.join(folder.root, "elsewhere"), path.dirname(folder.dest), "junction");
+    expect((await generateRouterAgent(folder.repo, folder.home, true, true)).status).toBe("error");
+    expect(readdirSync(path.join(folder.root, "elsewhere"))).toEqual([]);
   });
 });
 
-// Hook dedup must not ignore the matcher, and --status must not report a rejected
-// settings.json as success.
-describe("hook merge is matcher-aware", () => {
-  const group = (matcher: string, command: string) => ({ matcher, hooks: [{ type: "command", command }] });
-
-  it("keeps the same script registered under two different matchers", () => {
-    const merged = mergeHookEvents(
-      { PreToolUse: [group("Bash", "bun hook.ts")] },
-      { PreToolUse: [group("Write", "bun hook.ts")] },
-    ) as Record<string, { matcher: string }[]>;
-    expect(merged.PreToolUse.map((g) => g.matcher).sort()).toEqual(["Bash", "Write"]);
-  });
-
-  it("still drops a true duplicate: same matcher, same command", () => {
-    const merged = mergeHookEvents(
-      { PreToolUse: [group("Bash", "bun hook.ts")] },
-      { PreToolUse: [group("Bash", "bun hook.ts")] },
-    ) as Record<string, { hooks: unknown[] }[]>;
-    expect(merged.PreToolUse.flatMap((g) => g.hooks)).toHaveLength(1);
-  });
-});
-
-describe("--status tells the truth through its exit code", () => {
-  it("fails when claude doctor rejected the generated settings.json", () => {
-    expect(statusExitCode({ ok: false, problems: ["settings.json: invalid key"] })).toBe(1);
-  });
-
-  it("succeeds when the file was accepted", () => {
-    expect(statusExitCode({ ok: true, problems: [] })).toBe(0);
-  });
-
-  it("returns a distinct unverified code when validation was skipped", () => {
-    expect(statusExitCode({ ok: true, problems: [], skipped: "claude CLI not runnable" })).toBe(2);
-  });
-});
-
-// `validateGeneratedSettings` deliberately ignores
-// `claude doctor`'s exit code (sync-claude.ts:620-624: doctor exits 0 even when it
-// rejects a settings file, so only the OUTPUT carries the verdict). What was missing
-// is a machine-readable reason: a timeout and a missing CLI both surfaced as the same
-// `ok: true` with a free-text `skipped`, so no caller could tell them apart.
-describe("skipped validations carry a distinct reason", () => {
-  it("labels a timeout as a timeout and keeps the human sentence", () => {
-    const v = timeoutValidation(90_000);
-    expect(v.reason).toBe("timeout");
-    expect(v.skipped).toBe("claude doctor exceeded 90s");
-    expect(v.ok).toBe(true); // unknown is distinct from acceptance and rejection
-    expect(statusExitCode(v)).toBe(2);
-  });
-
-  it("labels an unrunnable CLI distinctly from a timeout", () => {
-    const v = cliUnavailableValidation("spawn ENOENT");
-    expect(v.reason).toBe("cli-unavailable");
-    expect(v.skipped).toBe("claude CLI not runnable (spawn ENOENT)");
-    expect(statusExitCode(v)).toBe(2);
-  });
-
-  it("renders both as the same yellow unknown line", () => {
-    expect(formatSettingsValidationLine(timeoutValidation(1_000))).toStartWith("🟡");
-    expect(formatSettingsValidationLine(cliUnavailableValidation("missing"))).toStartWith("🟡");
-  });
-});
-
-describe("staleRetiredLinks", () => {
-  it("lists a retired folder link into the repo, even dangling, and keeps a foreign link", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "stale-folders-"));
-    const src = path.join(root, "repo", ".claude");
-    const dest = path.join(root, "home", ".claude");
-    mkdirSync(dest, { recursive: true });
-    mkdirSync(src, { recursive: true });
-    symlinkSync(path.join(src, "workflows"), path.join(dest, "workflows")); // dangling
-    expect(staleRetiredLinks(src, dest, ["workflows"])).toEqual([path.join(dest, "workflows")]);
-    rmSync(path.join(dest, "workflows"));
-    symlinkSync(root, path.join(dest, "workflows"));
-    expect(staleRetiredLinks(src, dest, ["workflows"])).toEqual([]);
-  });
-
-  it("lists a retired file link, such as a deleted agent", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "stale-files-"));
-    const src = path.join(root, "repo", ".claude");
-    const dest = path.join(root, "home", ".claude");
-    mkdirSync(path.join(dest, "agents"), { recursive: true });
-    mkdirSync(src, { recursive: true });
-    symlinkSync(path.join(src, "agents", "critic.md"), path.join(dest, "agents", "critic.md")); // dangling
-    writeFileSync(path.join(dest, "agents", "prompt-router.md"), "generated");
-    expect(staleRetiredLinks(src, dest, ["agents/critic.md", "agents/prompt-router.md"])).toEqual([path.join(dest, "agents", "critic.md")]);
-  });
-});
-
-describe("staleGlobalRules", () => {
-  it("removes links to retired or project-only rules, keeps live and foreign links, only reports plain files", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "stale-rules-"));
-    const src = path.join(root, "repo", "rules");
-    const dest = path.join(root, "home", "rules");
-    mkdirSync(path.join(src, "paths"), { recursive: true });
-    mkdirSync(dest, { recursive: true });
-    writeFileSync(path.join(src, "live.md"), "x");
-    writeFileSync(path.join(root, "foreign.md"), "x");
-    symlinkSync(path.join(src, "live.md"), path.join(dest, "live.md"));
-    symlinkSync(path.join(src, "retired.md"), path.join(dest, "retired.md")); // dangling
-    symlinkSync(path.join(src, "paths"), path.join(dest, "paths"));
-    symlinkSync(path.join(root, "foreign.md"), path.join(dest, "foreign.md"));
-    writeFileSync(path.join(dest, "old-copy.md"), "x");
-
-    const out = staleGlobalRules(src, dest, new Set(["paths"]));
-
-    expect(out.remove.map((p) => path.basename(p)).sort()).toEqual(["paths", "retired.md"]);
-    expect(out.report.map((p) => path.basename(p))).toEqual(["old-copy.md"]);
-  });
-});
-
-describe("normalizeFolderLinks", () => {
-  it("turns a leftover agents dir-symlink into a real directory and leaves its target intact", () => {
-    const root = mkdtempSync(path.join(tmpdir(), "sync-agents-"));
-    try {
-      const repoAgents = path.join(root, "repo", ".claude", "agents");
-      mkdirSync(repoAgents, { recursive: true });
-      writeFileSync(path.join(repoAgents, "reviewer.md"), "source");
-      const home = path.join(root, "home", ".claude");
-      mkdirSync(home, { recursive: true });
-      symlinkSync(repoAgents, path.join(home, "agents"));
-      mkdirSync(path.join(home, "rules"));
-
-      expect(normalizeFolderLinks(home)).toEqual([path.join(home, "agents")]);
-      expect(lstatSync(path.join(home, "agents")).isDirectory()).toBe(true);
-      expect(readdirSync(path.join(home, "agents"))).toEqual([]);
-      expect(readFileSync(path.join(repoAgents, "reviewer.md"), "utf-8")).toBe("source");
-      expect(lstatSync(path.join(home, "rules")).isDirectory()).toBe(true);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+it("sync-grok installs over the Claude layer and is then complete", () => {
+  const { home } = fixture({}, { "CLAUDE.md": "doctrine" });
+  const grok = (...args: string[]) => Bun.spawnSync([process.execPath, path.join(import.meta.dir, "..", "sync-grok.ts"), "--home-dir", home, ...args], { stdin: "ignore" });
+  expect(grok("--execute", "--force").exitCode).toBe(0);
+  expect(existsSync(path.join(home, ".grok", "rules", "poneglyph-sp.md"))).toBe(true);
+  const status = grok("--status");
+  expect(statusFromSyncOutput(status.stdout.toString(), status.exitCode)).toBe("🟢");
 });

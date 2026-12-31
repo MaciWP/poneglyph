@@ -5,7 +5,6 @@ import { join } from "node:path";
 import {
   buildRouterNote,
   costFields,
-  DEEP_SKILLS_LINE,
   effortLine,
   buildSystemPrompt,
   enabledPluginRoots,
@@ -21,8 +20,11 @@ import {
   routerContext,
   routerNoteFile,
   runRouter,
+  failureReason,
   takeRouterNote,
 } from "../prompt-router";
+import { foldText } from "../lib/language";
+import { isNonHumanPayload } from "../lib/transcript";
 import { frontmatter } from "../../scripts/lib/skill-metadata";
 
 const attended = { CLAUDE_CODE_SESSION_ATTENDED: "1", CLAUDE_CODE_ENTRYPOINT: "cli" };
@@ -46,6 +48,18 @@ describe("prompt-router: routablePrompt (gate)", () => {
     expect(routablePrompt("not json", attended)).toBeNull();
   });
 
+  test("isNonHumanPayload knows its four prefixes, and only as prefixes", () => {
+    for (const p of ["[SYSTEM NOTIFICATION - NOT USER INPUT] x", "<task-notification>x</task-notification>", "  <system-reminder>x</system-reminder>", "Caveat: the messages below were generated..."]) {
+      expect(isNonHumanPayload(p)).toBe(true);
+    }
+    expect(isNonHumanPayload(LONG)).toBe(false);
+    expect(isNonHumanPayload("el fichero contiene <system-reminder> como texto")).toBe(false);
+  });
+
+  test("foldText strips case and accents", () => {
+    expect(foldText("Revisión TÉCNICA")).toBe("revision tecnica");
+  });
+
   test("reads the task of /goal", () => {
     expect(routablePrompt(payload(`/goal ${LONG}`), attended, "darwin")).toBe(LONG);
   });
@@ -62,8 +76,8 @@ describe("prompt-router: routablePrompt (gate)", () => {
     expect(routablePrompt(payload(LONG), { ...attended, CLAUDECODE: "1" }, "darwin", "codex")).toBeNull();
     expect(routablePrompt(payload(LONG), { ...attended, CLAUDECODE: "1" }, "darwin", "grok")).toBeNull();
     expect(routablePrompt(payload(LONG), { ...attended, CLAUDECODE: "1" }, "darwin")).toBe(LONG);
-    expect(routablePrompt(payload(`$flow ${LONG}`), attended, "darwin", "codex")).toBeNull();
-    expect(routablePrompt(payload(`$flow ${LONG}`), attended, "darwin")).toBe(`$flow ${LONG}`);
+    expect(routablePrompt(payload(`$ideas ${LONG}`), attended, "darwin", "codex")).toBeNull();
+    expect(routablePrompt(payload(`$ideas ${LONG}`), attended, "darwin")).toBe(`$ideas ${LONG}`);
   });
 
   test("does not run on Windows", () => {
@@ -81,7 +95,7 @@ describe("prompt-router: catalog", () => {
   const cwd = join(root, "project");
   skill(join(cwd, ".claude", "skills"), "dev-workflow");
   skill(join(config, "skills"), "dev-workflow", "disable-model-invocation: true\n"); // shadowed by the project copy
-  skill(join(config, "skills"), "flow", "when_to_use: plan a feature\n");
+  skill(join(config, "skills"), "ideas", "when_to_use: plan a feature\n");
   skill(join(config, "skills"), "manual", "disable-model-invocation: true\n");
   skill(join(config, "skills"), "personal");
   skill(join(config, "skills"), "gone");
@@ -90,7 +104,7 @@ describe("prompt-router: catalog", () => {
   skill(join(root, "other"), "hidden");
   skill(join(root, "elsewhere"), "foreign");
   writeFileSync(join(config, "settings.json"), JSON.stringify({
-    skillOverrides: { flow: "name-only", personal: "user-invocable-only", gone: "off" },
+    skillOverrides: { ideas: "name-only", personal: "user-invocable-only", gone: "off" },
     enabledPlugins: { "work@market": true, "other@market": false, "elsewhere@market": true },
   }));
   mkdirSync(join(config, "plugins"), { recursive: true });
@@ -110,12 +124,12 @@ describe("prompt-router: catalog", () => {
 
   test("names plugin skills plugin:skill and drops skills the model cannot load", () => {
     const names = loadCatalog(cwd, config).map((c) => c.name).sort();
-    expect(names).toEqual(["anthropic-skills:pdf", "dev-workflow", "flow", "work:team-lessons"]);
+    expect(names).toEqual(["anthropic-skills:pdf", "dev-workflow", "ideas", "work:team-lessons"]);
     expect(loadCatalog(cwd, config).find((c) => c.name === "dev-workflow")!.description).toBe("dev-workflow does things");
   });
 
   test("keeps name-only skills with description and when_to_use, since only the router reads them", () => {
-    expect(loadCatalog(cwd, config).find((c) => c.name === "flow")!.description).toBe("flow does things plan a feature");
+    expect(loadCatalog(cwd, config).find((c) => c.name === "ideas")!.description).toBe("ideas does things plan a feature");
   });
 });
 
@@ -206,7 +220,7 @@ describe("prompt-router: parseRouterOutput", () => {
   });
 
   test("reads an empty, 'none' or 'N/A' process answer as no, and a legacy true as yes", () => {
-    const answer = { fixes: [], process: { "dev-workflow": " None. ", "pr-review": true, "work:team-lessons": "N/A", "changes-verify": "  " }, skills: [] };
+    const answer = { fixes: [], process: { "dev-workflow": " None. ", "pr-review": true, "work:team-lessons": "N/A", "natural-writing": "  " }, skills: [] };
     expect(parseRouterOutput(envelope(JSON.stringify(answer)), "p", catalog)!.skills).toEqual([{ name: "pr-review", why: "" }]);
   });
 
@@ -267,15 +281,9 @@ describe("prompt-router: buildRouterNote", () => {
     expect(note).toStartWith('<prompt-router re="arregla &quot;esto&quot; &lt;ya&gt; con Jaiku antes de que …">');
     expect(note).toContain('"Jaiku" → Haiku');
     expect(note).toContain("- Skill(dev-workflow): fix plan");
-    expect(note).toContain("`Router: <skill> sí (<why>); <skill> no (<why>)`, then load the yes ones with the Skill tool.");
+    expect(note).toContain("load the ones that fit with the Skill tool and name them in one line, `Router: <skill> sí (<why>)`. Say nothing about the rest.");
     expect(note).not.toContain("Advisory");
     expect(note).toEndWith("</prompt-router>");
-  });
-
-  test("warns that the CLAUDE.md summary is no reason to decline dev-workflow or drillme-clarify", () => {
-    const prompt = "revisa la PR del login antes de mergear hoy";
-    expect(buildRouterNote({ fixes: [], skills: [{ name: "drillme-clarify", why: "" }] }, prompt)).toContain(DEEP_SKILLS_LINE);
-    expect(buildRouterNote({ fixes: [], skills: [{ name: "pr-review", why: "" }] }, prompt)).not.toContain(DEEP_SKILLS_LINE);
   });
 
   test("asks the main model to propose a higher effort, per host, even with no skills", () => {
@@ -386,5 +394,17 @@ describe.skipIf(process.platform === "win32")("prompt-router: runRouter", () => 
     process.env.PONEGLYPH_CLAUDE_BIN = join(dir, "missing");
     expect((await runRouter(agent, "p", null)).outcome).toBe("error");
     delete process.env.PONEGLYPH_CLAUDE_BIN;
+  });
+});
+
+describe("prompt-router: failureReason", () => {
+  test("names the error of the envelope on one short word, and nothing when the run did not fail", () => {
+    // The fields `claude -p --output-format json` gave with no login (2.1.x), exit code 1.
+    const envelope = { type: "result", subtype: "success", is_error: true, api_error_status: null, total_cost_usd: 0, result: "Not logged in · Please run /login" };
+    expect(failureReason(JSON.stringify(envelope))).toBe("Not-logged-in-Please-run-login");
+    expect(failureReason(JSON.stringify({ ...envelope, api_error_status: 529, result: "API Error: Overloaded" }))).toBe("529-API-Error:-Overloaded");
+    expect(failureReason(JSON.stringify({ ...envelope, result: `x y\nz=1 ${"a".repeat(300)}` }))).toMatch(/^x-y-z-1-a{1,100}$/);
+    expect(failureReason(JSON.stringify({ ...envelope, is_error: false, result: "the user's words" }))).toBe("-");
+    for (const out of ["", "not json", "null"]) expect(failureReason(out)).toBe("-");
   });
 });

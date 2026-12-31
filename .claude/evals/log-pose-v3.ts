@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// log-pose eval v3 (plans/044-effort-advisor-mod/eval-v3.md): one call, five decisions.
+// log-pose eval v3 (closed plan 044, in Git history): one call, five decisions.
 //
 // bun .claude/evals/log-pose-v3.ts --extract [--days 60]
 //   Every typed main-session prompt of the last N days, with what its turn really did (tools,
@@ -13,9 +13,6 @@
 // bun .claude/evals/log-pose-v3.ts --judge [--model m [--allow-expensive]] [--split tune|test|all] [--limit N]
 //   Hindsight gold for the five decisions to judge-<model>.jsonl (resumable). The judge never sees the
 //   skills the turn loaded nor the router note: they would favour the hook arm.
-// bun .claude/evals/log-pose-v3.ts --label [--n 60] [--port 4391]
-//   Freezes 60 test-split cases to label-set.jsonl and serves a local page that saves the user's
-//   labels to labels.jsonl. It shows what the judge sees, never the judge's answer.
 // bun .claude/evals/log-pose-v3.ts --arm h-low|h-med|h-high|s-none|s-v2|s-mem|hook [--run 1] [--split tune|test|all] [--cases f]
 //   Runs one arm over the sample to arms/<arm>-<run>.jsonl. The memory holds the sample itself, so only
 //   s-mem reads it, cut per case to the entries live had before that prompt.
@@ -31,7 +28,7 @@ import { resolveHeadlessModel } from "../scripts/lib/headless";
 import { humanPrompt } from "../scripts/skill-usage";
 import { collectTranscripts } from "../scripts/usage-profile";
 
-export const V3_DIR = join(import.meta.dir, "private", "v3");
+export const V3_DIR = process.env.LOG_POSE_V3_DIR ?? join(import.meta.dir, "private", "v3");
 const NAMED_RE = /(?:^|\s)\/([a-z][\w:-]*)/gi;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
@@ -262,7 +259,7 @@ function freezeSample(n: number, seed: number, force: boolean) {
 
 // --- Judge (hindsight gold) ---
 
-const PROCESS = ["dev-workflow", "drillme-clarify", "natural-writing", "changes-verify"];
+const PROCESS = ["dev-workflow", "drillme-clarify", "natural-writing"];
 const JUDGE_SCHEMA = {
   type: "object", additionalProperties: false,
   required: ["skills", "process", "fixes", "difficulty", "uncertainty", "continuity", "changedCourse", "why"],
@@ -335,73 +332,6 @@ async function judge(model: string, split: string, limit: number, parallel: numb
   console.log(`${lines.length} judged, ${failed} failed, ${done.size} already done, cost ${cost.toFixed(3)} US$ (${(cost / Math.max(1, lines.length)).toFixed(4)}/case) → ${out}`);
 }
 
-// --- User labels (blind: the page never shows the judge) ---
-
-const LABEL_PAGE = (cases: string, rubric: string) => `<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Etiquetas v3</title><style>
-:root{--bg:#fafaf9;--fg:#1c1917;--mut:#78716c;--card:#fff;--line:#e7e5e4;--acc:#2563eb}
-@media (prefers-color-scheme:dark){:root{--bg:#1c1917;--fg:#f5f5f4;--mut:#a8a29e;--card:#292524;--line:#44403c;--acc:#60a5fa}}
-body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui;margin:0 auto;max-width:900px;padding:16px}
-pre{white-space:pre-wrap;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;max-height:45vh;overflow:auto}
-.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}.row b{width:110px}
-button{font:inherit;padding:6px 12px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
-button.on{background:var(--acc);color:#fff;border-color:var(--acc)}input{font:inherit;flex:1;min-width:200px;padding:6px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg)}
-small,details{color:var(--mut)}</style>
-<details><summary>Definiciones (las mismas que ve el juez)</summary><pre>${rubric.replace(/</g, "&lt;")}</pre></details>
-<p><span id="pos"></span> · <small>Teclas: 1/2/3 dificultad · q/w/e incertidumbre · s/n continuidad · c cambió de rumbo · Intro guardar</small></p>
-<pre id="txt"></pre><div id="f"></div>
-<div class="row"><b>Dictado</b><input id="fx" placeholder="oído → quería decir; separa con ;"></div>
-<div class="row"><button id="save">Guardar y siguiente</button><button id="back">Anterior</button></div>
-<script>
-const C=${cases};const G=[["difficulty",["easy","normal","hard"],"123"],["uncertainty",["clear","some-doubt","unclear"],"qwe"],["continuity",["same","new"],"sn"],["changedCourse",["no","yes"],"c"]];
-let i=0,L={};fetch("labels").then(r=>r.json()).then(d=>{L=d;i=Math.max(0,C.findIndex(c=>!L[c.id]));if(i<0)i=0;show()});
-function show(){const c=C[i],l=L[c.id]||{};document.getElementById("pos").textContent=(i+1)+" / "+C.length+" · etiquetados "+Object.keys(L).length;
-document.getElementById("txt").textContent=c.input;document.getElementById("fx").value=l.fixes||"";
-document.getElementById("f").innerHTML=G.map(([k,vs])=>'<div class="row"><b>'+k+'</b>'+vs.map(v=>'<button data-k="'+k+'" data-v="'+v+'" class="'+(l[k]===v?"on":"")+'">'+v+'</button>').join("")+'</div>').join("");}
-function set(k,v){const c=C[i];L[c.id]={...(L[c.id]||{}),[k]:v};show()}
-document.addEventListener("click",e=>{const b=e.target.closest("button[data-k]");if(b)set(b.dataset.k,b.dataset.v)});
-async function save(){const c=C[i],l={...(L[c.id]||{}),fixes:document.getElementById("fx").value.trim()};if(!l.difficulty||!l.uncertainty||!l.continuity){alert("Faltan etiquetas");return}
-l.changedCourse=l.changedCourse||"no";L[c.id]=l;await fetch("label",{method:"POST",body:JSON.stringify({id:c.id,...l})});if(i<C.length-1)i++;show()}
-document.getElementById("save").onclick=save;document.getElementById("back").onclick=()=>{if(i>0)i--;show()};
-document.addEventListener("keydown",e=>{if(e.target.tagName==="INPUT"){if(e.key==="Enter")save();return}
-if(e.key==="Enter")return save();for(const [k,vs,keys] of G){const j=keys.indexOf(e.key);if(j<0)continue;
-if(k==="changedCourse")set(k,(L[C[i].id]||{}).changedCourse==="yes"?"no":"yes");else set(k,vs[j])}});
-</script></html>`;
-
-async function label(n: number, port: number) {
-  const setFile = join(V3_DIR, "label-set.jsonl");
-  const labelsFile = join(V3_DIR, "labels.jsonl");
-  let set: (V3Prompt & Facets)[];
-  try { set = readFileSync(setFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch {
-    const test = readFileSync(join(V3_DIR, "sample.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as V3Prompt & Facets & { split: string }).filter((p) => p.split === "test");
-    set = sample(test.map(({ split: _s, ...p }) => p), n, 7).map(({ split: _s, ...p }) => p);
-    writeFileSync(setFile, set.map((p) => JSON.stringify(p)).join("\n") + "\n");
-  }
-  const { RUBRIC } = await import("../../plugins/log-pose/hooks/core");
-  const cases = JSON.stringify(set.map((p) => ({ id: p.id, input: judgeInput(p) }))).replace(/</g, "\\u003c");
-  const page = LABEL_PAGE(cases, RUBRIC);
-  const read = () => {
-    const out: Record<string, unknown> = {};
-    try { for (const l of readFileSync(labelsFile, "utf8").split("\n")) if (l) { const o = JSON.parse(l); out[o.id] = o; } } catch { /* none yet */ }
-    return out;
-  };
-  Bun.serve({
-    hostname: "127.0.0.1", port,
-    async fetch(req) {
-      const path = new URL(req.url).pathname;
-      if (path === "/labels") return Response.json(read());
-      if (path === "/label" && req.method === "POST") {
-        const o = await req.json() as { id?: string };
-        if (!set.some((p) => p.id === o.id)) return new Response("unknown id", { status: 400 });
-        writeFileSync(labelsFile, (Object.keys(read()).length ? readFileSync(labelsFile, "utf8") : "") + JSON.stringify({ ...o, at: Date.now() }) + "\n");
-        return new Response("ok");
-      }
-      return new Response(page, { headers: { "content-type": "text/html; charset=utf-8" } });
-    },
-  });
-  console.log(`${set.length} cases, ${Object.keys(read()).length} labelled → http://127.0.0.1:${port}/ (Ctrl+C to stop)`);
-}
-
 // --- Arms ---
 
 // name → mod model and effort, or the live hook. Answers go to arms/<name>-<run>.jsonl.
@@ -410,6 +340,7 @@ export const ARMS: Record<string, { model: string; effort: string; prompt?: "fal
   "s-none": { model: "sonnet", effort: "low", prompt: "fallback" }, // the study arm: the agent's body plus the rubric
   "s-v2": { model: "sonnet", effort: "low" }, // the mod's own prompt
   "s-mem": { model: "sonnet", effort: "low", memory: true }, // s-v2 with `<past>` as live had it then
+  "s-5-5": { model: "claude-sonnet-5-5", effort: "low" }, "s-5-6": { model: "claude-sonnet-5-6", effort: "low" }, // s-v2 with the version pinned
   hook: "hook",
 };
 // Live rebuilds the memory every 6 h, so a case sees entries from before its prompt minus that.
@@ -521,11 +452,10 @@ if (import.meta.main) {
   if (argv.includes("--extract")) extract(Number(arg("--days", "60")));
   else if (argv.includes("--classify")) await classify(Number(arg("--batch", "25")), Number(arg("--parallel", "4")));
   else if (argv.includes("--judge")) {
-    const { model } = resolveHeadlessModel(argv, "probe");
+    const { model } = resolveHeadlessModel(argv);
     await judge(model, arg("--split", "all"), Number(arg("--limit", "1000")), Number(arg("--parallel", "4")));
   } else if (argv.includes("--arm")) await runArm(arg("--arm", ""), Number(arg("--run", "1")), Number(arg("--limit", "1000")), Number(arg("--parallel", "1")), arg("--split", "all"), arg("--cases", ""));
   else if (argv.includes("--dict-judge")) await dictJudge(Number(arg("--parallel", "4")));
-  else if (argv.includes("--label")) await label(Number(arg("--n", "60")), Number(arg("--port", "4391")));
   else if (argv.includes("--sample")) freezeSample(Number(arg("--n", "300")), Number(arg("--seed", "1")), argv.includes("--force"));
-  else console.log("usage: bun .claude/evals/log-pose-v3.ts --extract [--days 60] | --classify [--batch 25] [--parallel 4] | --sample [--n 300] [--seed 1] [--force] | --judge [--model m [--allow-expensive]] [--split tune|test|all] [--limit N] | --label [--n 60] [--port 4391] | --arm h-low|h-med|h-high|s-none|s-v2|hook [--run 1] [--limit N] [--cases f] | --dict-judge [--parallel 4]");
+  else console.log("usage: bun .claude/evals/log-pose-v3.ts --extract [--days 60] | --classify [--batch 25] [--parallel 4] | --sample [--n 300] [--seed 1] [--force] | --judge [--model m [--allow-expensive]] [--split tune|test|all] [--limit N] | --arm h-low|h-med|h-high|s-none|s-v2|hook [--run 1] [--limit N] [--cases f] | --dict-judge [--parallel 4]");
 }

@@ -4,12 +4,10 @@
 // Detects Claude Code, Codex, Grok Build, Antigravity (agy) and FreeHand (CLI on PATH or config
 // home present), shows the detected set, asks once, then runs the per-host engines in order:
 //   sync-claude → sync-codex (one run per profile) → sync-grok → sync-agy → sync-freehand
-// Engine-only flags (--check --unlink --validate-hooks --method --home-dir) stay on the
-// engines: bun .claude/scripts/sync-{claude,codex,grok,agy,freehand}.ts --help
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
-import { askConfirmation } from "../scripts/sync-claude";
 import { statusFromSyncOutput, type Status } from "../scripts/doctor";
 import { detectHosts, HOST_ORDER, realProbe, type DetectedHost, type HostName } from "../scripts/lib/hosts";
 
@@ -36,7 +34,7 @@ const ENGINES: Record<HostName, string> = {
 };
 
 // Default = every detected host. `--hosts a,b` overrides detection; `all` forces every host.
-// Grok reuses ~/.claude, so selecting it always pulls Claude in.
+// Any other host pulls Claude in.
 export function selectHosts(detected: DetectedHost[], hostsFlag?: string): { selected: DetectedHost[]; notes: string[] } {
   const byName = new Map(detected.map((h) => [h.name, h]));
   let names: HostName[];
@@ -48,16 +46,10 @@ export function selectHosts(detected: DetectedHost[], hostsFlag?: string): { sel
     if (unknown.length) throw new Error(`Unknown host(s): ${unknown.join(", ")}. Valid: ${HOST_ORDER.join(", ")}, all.`);
   }
   const notes: string[] = [];
-  if (names.includes("grok") && !names.includes("claude")) {
+  // Grok reuses ~/.claude, and the others embed the style twin that the Claude engine regenerates.
+  if (names.length && !names.includes("claude")) {
     names.push("claude");
-    notes.push("Grok reuses the shared Claude layer (~/.claude): Claude is synced first.");
-  }
-  // sync-codex, sync-agy and sync-freehand embed the style twin that the Claude engine
-  // regenerates, so a run without Claude would install whatever twin happens to be on disk.
-  for (const twin of ["codex", "agy", "freehand"] as const) {
-    if (!names.includes(twin) || names.includes("claude")) continue;
-    names.push("claude");
-    notes.push(`${twin === "codex" ? "Codex" : twin === "agy" ? "Antigravity" : "FreeHand"} embeds the style twin the Claude engine regenerates: Claude is synced first.`);
+    notes.push("The other hosts reuse what the Claude engine generates: Claude is synced first.");
   }
   const selected = HOST_ORDER.filter((n) => names.includes(n)).map((n) => byName.get(n)!);
   return { selected, notes };
@@ -103,7 +95,7 @@ Options:
   (none)          Preview: detect hosts and show what each engine would change
   --status        Show the current state of every detected host
   --execute       Apply changes (asks once; add --force to skip the prompt)
-  --backup        Save existing content before replacing (required by Codex, Grok, agy and FreeHand when a target exists)
+  --backup        Save existing content before replacing (required when a target exists)
   --force         No confirmation prompt; required without an interactive terminal
   --hosts LIST    Override detection: comma list of claude,codex,grok,agy,freehand, or "all"
   --no-validate   Skip the 'claude doctor' acceptance check of the generated settings.json (Claude only)
@@ -113,13 +105,6 @@ Detection: a host counts as installed when its CLI resolves on PATH or its confi
 (~/.claude · ~/.codex and $CODEX_HOME · ~/.grok · ~/.gemini/antigravity-cli · ~/.freehand). Codex
 runs once per existing profile, ~/.codex first. Order: claude → codex → grok → agy → freehand
 (Codex, agy and FreeHand embed the style twin Claude regenerates; Grok reuses ~/.claude).
-
-Per-host engines keep their own flags (--check, --unlink, --validate-hooks, --method, --home-dir):
-  bun .claude/scripts/sync-claude.ts --help
-  bun .claude/scripts/sync-codex.ts --help
-  bun .claude/scripts/sync-grok.ts --help
-  bun .claude/scripts/sync-agy.ts --help
-  bun .claude/scripts/sync-freehand.ts --help
 `);
 }
 
@@ -167,14 +152,17 @@ async function main(): Promise<void> {
 
   const runs = planRuns(selected, flags, projectRoot);
   if (flags.execute && !values.force) {
-    const ok = await askConfirmation(`Sync ${runs.length} target(s): ${runs.map((r) => r.label).join(", ")}?`);
-    if (!ok) {
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    const answer = await prompt.question(`\nSync ${runs.length} target(s): ${runs.map((r) => r.label).join(", ")}? (y/N): `);
+    prompt.close();
+    if (!/^y(es)?$/i.test(answer.trim())) {
       console.log("❌ Cancelled");
       return;
     }
   }
 
-  // Sequential and fail-fast: a later engine depends on the earlier one's output.
+  // Sequential and fail-fast: a later engine depends on the earlier one's output. --status only
+  // reads, so it goes on: a red host must not hide the state of the others.
   const exitCodes = new Map<string, number>();
   const statuses = new Map<string, Status>();
   for (const run of runs) {
@@ -208,7 +196,7 @@ async function main(): Promise<void> {
     exitCodes.set(run.label, finalCode);
     const status = !flags.execute && !flags.status ? (code === 0 ? "🟡" : "🔴") : statusFromSyncOutput(finalOutput, finalCode);
     statuses.set(run.label, status);
-    if (status === "🔴") break;
+    if (!flags.status && status === "🔴") break;
   }
 
   console.log("\nSummary:");

@@ -1,0 +1,6 @@
+{"id": "haiku", "text": "Usa tantos agentes Haiku como necesites para encontrar dónde se calcula el IVA en todo el proyecto", "previous": "", "expected": "delegate"}
+{"id": "headless", "text": "lanza headless para mirar las novedades de estas cinco librerías y me haces un resumen", "previous": "", "expected": "delegate"}
+{"id": "sesiones", "text": "quiero tres sesiones, una en cada repo, y que cada una actualice sus dependencias", "previous": "", "expected": "aos-messages"}
+{"id": "crew", "text": "monta un equipo de agentes con crew para hacer la API y la pantalla a la vez", "previous": "", "expected": "aos-messages"}
+{"id": "opinion", "text": "pásale el diseño a Codex a ver qué opina antes de seguir", "previous": "", "expected": "aos-messages"}
+{"id": "reparto", "text": "esto son muchos ficheros, ¿lo miras tú o merece la pena repartirlo?", "previous": "", "expected": "delegate"}

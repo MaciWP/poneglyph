@@ -1,87 +1,47 @@
 ---
 name: diagrams-interactive
 description: >-
-  Crea diagramas técnicos interactivos con Archify en JSON editable y HTML navegable con
-  temas y exportación. Para entender o explicar arquitectura, procesos, secuencia de
-  llamadas, flujo de datos, ciclo de vida y cómo encajan las piezas. "hazme un diagrama
-  interactivo", "visualiza la arquitectura", "dibuja el flujo de datos de este servicio",
-  "convierte este Mermaid en algo explorable". Para un diagrama sencillo en el chat,
-  Mermaid. Para un informe, html-report.
+  Dibuja con Archify un diagrama claro y navegable (HTML con su JSON editable) para entender o
+  explicar algo de un vistazo: un proceso de trabajo con sus pasos y decisiones, una arquitectura,
+  una secuencia de llamadas, un flujo de datos, un ciclo de vida o cómo encajan las piezas.
+  "hazme un diagrama interactivo", "usa Archify", "visualiza la arquitectura", "dibuja el flujo de
+  datos de este servicio", "convierte este Mermaid en algo explorable", "hazlo en Excalidraw".
+  No es para gráficas de números, ni para un Mermaid en el chat.
 ---
 
 # Archify
 
-Use the official Archify package unchanged. This entrypoint connects its authoring
-contract to Poneglyph's shared installation and the user's target project.
+Archify's own `SKILL.md` holds the method. This file only says where it is.
 
 ## Definition of Done
 
-- Resolve the requested system or flow, audience, relationships and task-specific quality priorities before authoring; reuse the agreed brief.
-- Deliver editable JSON and self-contained HTML through the existing engine. Validate the data and inspect the rendered diagram and applicable controls.
-- Stop after the requested relationships are clear and the artifact is verified. Missing engine or rendering evidence remains an explicit limitation.
+- The user has the HTML and its JSON, and the diagram was seen rendered or the report says it was not.
+- Every node and arrow comes from code or data that was read, or is marked as the user's description.
 
 ## Quality Bar
 
-- Success means accurate relationships, readable navigation and a usable delivered artifact.
-- More nodes, decoration or repeated visual polishing add no value once the brief and checks are satisfied.
+- Success means the question is answered at a glance. More nodes or decoration add no value.
 
-## Resolve the engine
+## Steps
 
-Resolve this skill directory to its real filesystem location before deriving paths.
-The Poneglyph root is three directories above it. The versioned engine location and
-native setup recipe are in [references/integration.md](references/integration.md).
-Reuse the installed package; install it from that recipe only when absent.
-Do not install another discoverable upstream skill or add npm dependencies.
+1. Engine: `<Poneglyph repo>/.cache/archify/v3.4.0/archify`. The repo is three folders above the real path
+   of this skill. Missing: §Install.
+2. Read the engine's `SKILL.md` and follow it. Its relative paths start at the engine folder. Never edit
+   the engine or the generated HTML: change the JSON and run it again.
+3. Open the result once and fix what does not read well: the engine's checks do not see everything.
+4. Leave the HTML and its JSON together in a folder the user can see (not one that starts with a dot), outside
+   the Poneglyph repo. If the user asked for an artifact, publish the HTML as one.
+5. Excalidraw asked for: also run `node bin/archify.mjs export-excalidraw <diagram.html> <diagram.excalidraw>`
+   and give that file. It opens in excalidraw.com with nothing to install. Say that its arrows are not attached:
+   moving a box leaves its arrow behind.
 
-Read the installed engine's `SKILL.md` in full. Treat every upstream relative path
-as relative to the engine directory, never to the target project. Run its Node CLI
-directly with quoted absolute input/output paths. Keep the user's target project
-separate from the Poneglyph installation.
+## Install
 
-## Author and deliver
+Needs Node 18. Download `https://github.com/tt-a1i/archify/releases/download/v3.4.0/archify.zip` into a new
+`v3.4.0` folder, check SHA-256
+`559015d0ad1e863ad381d6fe42c0b7362a966a5d3ac41b161681603213dfa799`, unzip it there and run
+`node archify/bin/archify.mjs doctor`. Stop on a mismatch.
 
-1. Name the technical question the diagram must answer. Follow the installed
-   `SKILL.md` fast authoring path and select its matching schema and example.
-   Use examples for structure, never for repository facts.
-   Inspect the target source; distinguish user descriptions from observed code.
-2. For exploration or presentation requests, read the installed
-   `references/viewer-runtime.md`. Select guided chapters, tracing, semantic
-   navigation, and presentation features that explain the question. Each chapter
-   must expose a useful relationship or decision; more nodes are not a quality
-   target. Use the official scenario guide and examples instead of building UI.
-3. Read the installed `references/authoring-contract.md` when source evidence or advanced
-   composition is needed. Use supported source references for verified repository
-   facts. Never claim that references or a snapshot track future code changes.
-   Preserve the original viewer and its defaults unless the request selects a
-   presentation style or motion. Follow the installed language contract and
-   disclose unsupported viewer translations; preserve technical identifiers.
-4. Keep editable JSON and HTML together in the target project's artifact location.
-   Follow the installed `references/delivery-contract.md` for validation, delivery, visual review,
-   and exports. Inspect the screenshots and exercise the selected reader features.
-   Require upstream acceptance and a readable composition.
-   Report unavailable checks and unresolved findings. Revisions edit JSON and
-   rerun the official CLI; never patch generated HTML or engine files.
-5. Follow the installed `SKILL.md` update awareness at its prescribed point.
-   Keep the pinned engine unchanged until the user requests an update. Re-read
-   the new engine's contracts after an approved update; do not maintain local
-   copies of its feature lists, schemas, templates, or acceptance rules.
-
-Return the HTML and editable JSON links, type, validation result, and actual visual
-review status. Include receipt paths when useful. Do not infer exceptional quality,
-model-token savings, or platform compatibility from a successful render alone.
-
-## Boundaries
-
-Use Mermaid for a simple inline diagram that fully answers the request. Use Archify
-when technical graph exploration or a standalone interactive diagram helps, or when
-explicitly requested. Use html-report for reports and dashboards, including dynamic
-reports.
-
-## Content map
-
-| Topic | File | Read when |
-|---|---|---|
-| Engine and environment | [references/integration.md](references/integration.md) | Resolve the cache, install the official package, or configure browser discovery. |
-
-Commandments: II (verified facts), IV (observed delivery), V and IX (upstream reuse),
-X (cached runtime and focused reference reads).
+To update, only when the user asks: same steps in a new version folder, one real diagram, then change the
+version and the SHA in this file. If you are in another repo, tell the user the pin still has to change:
+otherwise the next session goes back to the old version.

@@ -5,7 +5,6 @@
 
 export const LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type Effort = (typeof LEVELS)[number];
-export type Gauge = 0 | 1;
 
 export type Labels = {
   difficulty: "easy" | "normal" | "hard";
@@ -17,23 +16,27 @@ export type Fix = { heard: string; meant: string };
 export type Pick = { name: string; why: string };
 export type Reply = { fixes: Fix[]; skills: Pick[]; labels: Labels | null };
 // `task`: the task's level before Opus's override and the user's floor; a `same` prompt steps down from it.
-export type Decision = { effort: Effort; task: Effort; gauge: Gauge; labels: Labels | null; override: Effort | null };
+export type Decision = { effort: Effort; task: Effort; labels: Labels | null; override: Effort | null };
 
 export const MIN_WORDS = 6;
 export const MAX_PROMPT_CHARS = 3000;
 const MAX_SKILLS = 3;
 const PREVIOUS_CHARS = 300;
 const ANSWER_CHARS = 300;
-// Main-loop models whose per-step effort the mod sets. Each one needs `medium` as its default in
-// settings.global.json `modelSettings`, or `floorOf` reads its default as the user's floor.
-export const MAIN_MODELS: readonly string[] = ["claude-opus-5-5", "claude-fable-5-2"];
-const PROCESS_SKILLS = ["dev-workflow", "drillme-clarify", "natural-writing", "changes-verify"];
+// Main-loop models whose per-step effort the mod sets, with the default each one has in
+// settings.global.json `modelSettings` (host-config.test.ts keeps them equal). A step at its model's
+// default is the mod's to lower or raise (`floorOf`); turns without a decision run at it. The first
+// model is the fallback when the session's is not known.
+export const MAIN_DEFAULTS: Readonly<Record<string, Effort>> = { "claude-opus-5-6": "high", "claude-fable-5-2": "high" };
+export const MAIN_MODELS: readonly string[] = Object.keys(MAIN_DEFAULTS);
+// Whether the mod sets the effort of a session on `model`, as `$.session.model()` spells it. A name it
+// does not know (an alias, none) counts as managed: its steps say the real one.
+export const isManaged = (model: string) => MAIN_MODELS.includes(model) || !/^claude-|haiku|sonnet/i.test(model);
+const PROCESS_SKILLS = ["dev-workflow", "drillme-clarify", "natural-writing"];
 // Not suggested to a worker an orchestrator launched (Agentic OS sets AOS_PARENT_ID): its brief
 // fixes method and checks. Week of 2026-11-09: 254 worker calls, 54 % with a process skill,
 // which the Lead turned down about 9 times in 10.
-export const WORKER_SKIPS: readonly string[] = ["dev-workflow", "changes-verify"];
-const DEEP_SKILLS = ["dev-workflow", "drillme-clarify"];
-export const DEEP_SKILLS_LINE = "`dev-workflow` and `drillme-clarify` go much deeper than the summary in your instructions; that summary is never a reason for no.";
+export const WORKER_SKIPS: readonly string[] = ["dev-workflow"];
 
 // The labels, in place of the router agent's `effort` section: Sonnet without thinking follows
 // its examples, so every example carries them (eval v3 under-labelled "hard" when they lacked
@@ -43,8 +46,9 @@ export const REPLY_LINE = "Reply with one JSON object and nothing else, with its
 export const LABELS = `task: what the request asks the assistant to do and what makes it easy or hard, at most 12 words. Write it first; the three labels at the end follow from it.
 
 difficulty: how much reasoning the work this prompt asks for now needs.
-- "easy": a question, a lookup, a status check, or a one-line or mechanical edit.
-- "normal": a scoped change in one or a few files, a review, or a bug whose cause is known. Most requests are normal.
+- "easy": looking up one fact, checking a status, or a mechanical step that leaves nothing to decide, such as a rename, a version bump or a commit.
+- "normal": work that needs judgement or new content: writing code or a test, however small; explaining risks or a cause; comparing options; saying whether something is right; a review; a scoped change in one or a few files; a bug whose cause is known. Most requests are normal.
+- Between easy and normal, pick normal.
 - "hard": design or architecture choices, a new module, concurrency or race conditions, security or auth logic, data migrations or schema changes, a refactor across many files, or a bug whose cause is unknown or that already resisted fixes.
 - Between normal and hard, pick hard.
 
@@ -55,7 +59,7 @@ uncertainty: how sure the way forward is.
 
 continuity: "same" when the request continues the task of the <previous> request, "new" when it starts a different task or there is no previous request.
 
-For a "same" request, <last-turn> says how the previous turn ran and how it ended: rate difficulty and uncertainty for the work still left, not for the whole task. A check, a commit or a question about the result is easy even after a hard turn; a turn that failed, was interrupted or left the hard part open keeps the work hard.
+For a "same" request, <last-turn> says how the previous turn ran and how it ended: rate difficulty and uncertainty for the work still left, not for the whole task. A status check or a commit is easy even after a hard turn; asking why, or whether the result is right, is normal; a turn that failed, was interrupted or left the hard part open keeps the work hard.
 
 Read <previous> and <last-turn> only for these labels; decide fixes, process and skills from <prompt> alone.`;
 export const FIX_RULE = `- "heard" must sound like "meant" or one of its glossary variants. A different word that only fits the topic is not a fix.`;
@@ -64,41 +68,38 @@ export const FIX_RULE = `- "heard" must sound like "meant" or one of its glossar
 export const EXAMPLES = `Examples:
 <prompt>revisa la PR de esta rama y deja los comentarios sin publicar</prompt>
 <previous>(none)</previous>
-{"task": "review a branch's PR, comments stay as drafts", "fixes": [], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": "", "changes-verify": ""}, "skills": [{"why": "review this branch's PR, leave draft comments", "name": "pr-review"}], "difficulty": "normal", "uncertainty": "clear", "continuity": "new"}
+{"task": "review a branch's PR, comments stay as drafts", "fixes": [], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": "write the draft PR comments"}, "skills": [{"why": "review this branch's PR", "name": "pr-review"}, {"why": "write the draft PR comments", "name": "natural-writing"}], "difficulty": "normal", "uncertainty": "clear", "continuity": "new"}
 
-<prompt>implementa la exportación a CSV del listado y sus tests, pero antes aclara conmigo qué columnas hacen falta</prompt>
+<prompt>planea la migración de las fechas a UTC en la API y la web y repártela entre dos sesiones, pero antes aclara conmigo qué pasa con los datos antiguos</prompt>
 <previous>(none)</previous>
-{"task": "new CSV export with tests; the columns are still open", "fixes": [], "process": {"dev-workflow": "implement the CSV export and its tests", "drillme-clarify": "clarify the needed columns first", "natural-writing": "", "changes-verify": ""}, "skills": [{"why": "implement the CSV export and its tests", "name": "dev-workflow"}, {"why": "clarify the needed columns first", "name": "drillme-clarify"}], "difficulty": "normal", "uncertainty": "some-doubt", "continuity": "new"}
+{"task": "plan a UTC data migration for two sessions; old data still open", "fixes": [], "process": {"dev-workflow": "plan the UTC migration and split it between two sessions", "drillme-clarify": "clarify what happens to the old data first", "natural-writing": ""}, "skills": [{"why": "plan the UTC migration and split it between two sessions", "name": "dev-workflow"}, {"why": "clarify what happens to the old data first", "name": "drillme-clarify"}], "difficulty": "hard", "uncertainty": "some-doubt", "continuity": "new"}
 
 <prompt>me parece bien lo que propones, sigue con el siguiente paso del plan</prompt>
 <previous>añade la validación del formulario de alta siguiendo el plan</previous>
-{"task": "approval; do the plan's next, already agreed step", "fixes": [], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": "", "changes-verify": ""}, "skills": [], "difficulty": "normal", "uncertainty": "clear", "continuity": "same"}
+{"task": "approval; do the plan's next, already agreed step", "fixes": [], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": ""}, "skills": [], "difficulty": "normal", "uncertainty": "clear", "continuity": "same"}
 
 <prompt>haz la prueva otra vez en pone grif y mira si el jaiku contesta</prompt>
 <previous>(none)</previous>
-{"task": "rerun one check and read the answer", "fixes": [{"heard": "pone grif", "meant": "Poneglyph"}, {"heard": "jaiku", "meant": "Haiku"}], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": "", "changes-verify": ""}, "skills": [], "difficulty": "easy", "uncertainty": "clear", "continuity": "new"}
+{"task": "rerun one check and read the answer", "fixes": [{"heard": "pone grif", "meant": "Poneglyph"}, {"heard": "jaiku", "meant": "Haiku"}], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": ""}, "skills": [], "difficulty": "easy", "uncertainty": "clear", "continuity": "new"}
 
 <prompt>a veces dos peticiones refrescan el token a la vez y el login falla; encuentra la causa y arréglalo</prompt>
 <previous>(none)</previous>
-{"task": "race between concurrent token refreshes, cause unknown", "fixes": [], "process": {"dev-workflow": "find and fix the token refresh failure", "drillme-clarify": "", "natural-writing": "", "changes-verify": "fix the login failure"}, "skills": [{"why": "find and fix the token refresh failure", "name": "dev-workflow"}], "difficulty": "hard", "uncertainty": "some-doubt", "continuity": "new"}`;
+{"task": "race between concurrent token refreshes, cause unknown", "fixes": [], "process": {"dev-workflow": "", "drillme-clarify": "", "natural-writing": ""}, "skills": [], "difficulty": "hard", "uncertainty": "some-doubt", "continuity": "new"}`;
 
 // The fallback when the agent file no longer has the sections the mod rebuilds: appended to
 // the agent's prompt as it is, whose own `effort` key is then asked for and ignored.
 export const RUBRIC = `Also add three keys to the same JSON object:
-"difficulty": "easy" (a question, a lookup, a one-line or mechanical edit), "normal" (a scoped change across a few files, a bug with a known cause) or "hard" (design, architecture, a new module, a bug with an unknown cause, security, migrations, many files).
+"difficulty": "easy" (one fact, a status check, a mechanical step with nothing to decide), "normal" (any new code or test, an explanation that needs judgement, a scoped change across a few files, a bug with a known cause) or "hard" (design, architecture, a new module, a bug with an unknown cause, security, migrations, many files).
 "uncertainty": "clear" (the goal and the way are obvious), "some-doubt" (one open point, such as an unknown cause or an ambiguous detail) or "unclear" (the goal or the cause is unknown, or a wrong step is costly or hard to undo).
 "continuity": "same" (it continues the task of the <previous> request) or "new" (a different task, or there is no previous request).`;
 
-// Difficulty sets the effort, uncertainty the advisor gauge (plan 044 §Two axes). No cell gives
-// xhigh: Sonnet paired "hard" with "unclear" 11 times in 14 (10-22/23), so that cell put 19 % of
-// prompts at xhigh; `decide` raises it only when the hard part outlived a turn at high or above.
-// The gauge tops out at 1: from 10-13 to 11-14 the main model skipped a gauge-2 ask in 73 % of turns
-// (336 of 461) and fell short of a gauge-3 one in 93 % (198 of 214); the weekly judge rated the
-// asks excessive in 77 % of the turns it saw (597 of 777).
-export const MATRIX: Record<Labels["difficulty"], Record<Labels["uncertainty"], { effort: Effort; gauge: Gauge }>> = {
-  easy: { clear: { effort: "low", gauge: 0 }, "some-doubt": { effort: "medium", gauge: 1 }, unclear: { effort: "medium", gauge: 1 } },
-  normal: { clear: { effort: "medium", gauge: 1 }, "some-doubt": { effort: "medium", gauge: 1 }, unclear: { effort: "high", gauge: 1 } },
-  hard: { clear: { effort: "high", gauge: 1 }, "some-doubt": { effort: "high", gauge: 1 }, unclear: { effort: "high", gauge: 1 } },
+// The user's rule: every prompt runs at high and only one the classifier finds easy and clear drops to
+// medium. On 180 real prompts that lowers 7 %: lookups and literal orders, no code or reasoning. No cell
+// gives xhigh: `decide` raises to it only when the hard part outlived a turn at high or above.
+export const MATRIX: Record<Labels["difficulty"], Record<Labels["uncertainty"], Effort>> = {
+  easy: { clear: "medium", "some-doubt": "high", unclear: "high" },
+  normal: { clear: "high", "some-doubt": "high", unclear: "high" },
+  hard: { clear: "high", "some-doubt": "high", unclear: "high" },
 };
 
 const rank = (e: Effort) => LEVELS.indexOf(e);
@@ -111,26 +112,25 @@ const CAP: Effort = "xhigh";
 // alone, a follow-up looked easy and dropped a hard task to medium (f1a14766, 46957340), and a
 // rule that only raised held one hard question's xhigh for 8 prompts (10-23).
 // `last`: the level the previous main turn ran at. A follow-up still hard and unclear after a turn
-// at high or above escalates to xhigh; an easy one with one open point (a check, a commit) drops
-// to low. The user's target is about low 10, medium 50, high 30 and xhigh 10 %; on 57 live calls
-// these two rules gave 14 / 54 / 25 / 7 % (10-23 review).
+// at high or above escalates to xhigh.
 export function decide(labels: Labels, override: Effort | null, floor: Effort | null, last: string | null = null): Decision {
   const cell = MATRIX[labels.difficulty][labels.uncertainty];
   const same = labels.continuity === "same";
-  const level: Effort = same && labels.difficulty === "hard" && labels.uncertainty === "unclear" && (last === "high" || last === "xhigh" || last === "max") ? "xhigh"
-    : same && labels.difficulty === "easy" && labels.uncertainty === "some-doubt" ? "low" : cell.effort;
+  const level: Effort = same && labels.difficulty === "hard" && labels.uncertainty === "unclear" && (last === "high" || last === "xhigh" || last === "max") ? "xhigh" : cell;
   const task = rank(level) > rank(CAP) ? CAP : level;
   const kept = labels.continuity === "new" ? null : override;
   const chosen = kept ?? task;
-  return { effort: floor ? maxOf(chosen, floor) : chosen, task, gauge: cell.gauge, labels, override: kept };
+  return { effort: floor ? maxOf(chosen, floor) : chosen, task, labels, override: kept };
 }
 
 // The user's floor over a decision, so the note names the level the steps run at.
 export const withFloor = (d: Decision, floor: Effort | null): Decision => (floor ? { ...d, effort: maxOf(d.effort, floor) } : d);
 
-// The user's `/effort` counts as a floor unless it is the main models' default (`medium`).
-export const floorOf = (effort: unknown): Effort | null =>
-  typeof effort === "string" && effort !== "medium" && (LEVELS as readonly string[]).includes(effort) ? (effort as Effort) : null;
+// The user's `/effort` counts as a floor unless it is the model's default or `medium`, which always
+// hands the level to the mod. ponytail: a default picked on purpose (`/effort high` on Opus 5.6)
+// looks the same as the default, so it is no floor; tell them apart if the host names the source.
+export const floorOf = (effort: unknown, model: string): Effort | null =>
+  typeof effort === "string" && effort !== "medium" && effort !== MAIN_DEFAULTS[model] && (LEVELS as readonly string[]).includes(effort) ? (effort as Effort) : null;
 
 // The session's level before its first step names one: the model's own level in the settings,
 // else the global one. The effort picker writes both into the user's settings.json.
@@ -146,6 +146,16 @@ export const isContinuation = (text: string) => CONTINUATIONS.has(foldText(text)
 // What the user typed. The desktop app puts its own `<system-reminder>` blocks ahead of it in the same
 // text: 4.4 KB in a session without a folder, which filled the 3000-character cut before the question.
 export const typedText = (text: string) => text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+
+// Another agent's message that reached the composer as if the user had typed it: Agentic OS's header
+// opens it, bare or after the courier plugin's line, or the prompt is nothing but pastes that do. With
+// words of the user's around the paste it is the user's prompt.
+const PEER = /^\s*(?:The [\w-]+ plugin sent a message:\s*)?\[Agentic OS (?:message|room)\b/;
+export function fromPeer(text: string): boolean {
+  const typed = typedText(text);
+  const rest = typed.replace(/<pasted_content[^>]*>([\s\S]*?)<\/pasted_content[^>]*>/g, (paste, inner: string) => (PEER.test(inner) ? "" : paste)).trim();
+  return PEER.test(rest) || (!rest && !!typed);
+}
 
 // The person picks the turn: `+` runs it at max effort, `_` on Haiku (the use-haiku mod switches
 // the model). Either way no classifier call. A doubled mark (`++`, `__`) or a number (`+1`) is
@@ -268,26 +278,59 @@ export function skillsInHistory(messages: readonly { toolUses?: readonly { tool:
 }
 
 // Skills for a phase the prompt rarely names (plan 044 S4): over 7 days the Lead launched agents in
-// 50 sessions with prompt-design loaded first in 5, and published artifacts in 22 with
-// natural-writing loaded first in 2. A hint after the call was followed 3 times in 13 (10-23), so
-// the first call is refused once with the hint as its error; the repeated call passes.
+// 50 sessions with the briefing skill loaded first in 5. A hint after the call was followed 3 times
+// in 13 (10-23), so the first call is refused once with the hint as its error; the repeated call passes.
 export const PHASE_SKILLS: Readonly<Record<string, { skill: string; hint: string }>> = {
-  Agent: { skill: "prompt-design", hint: "load it and brief the agent with it, then repeat this call; the repeat is not blocked." },
-  Artifact: { skill: "natural-writing", hint: "load it and review this page's prose, then repeat this publish; the repeat is not blocked." },
+  Agent: { skill: "delegate", hint: "load it and brief the agent with it, then repeat this call; the repeat is not blocked." },
 };
 
 // The block for a main-loop call, once per skill and session: none when the skill is loaded,
-// already hinted or not in the catalog, or when an Artifact call only reads or lists.
+// already hinted or not in the catalog.
 export function phaseHint(tool: string, input: Readonly<Record<string, unknown>>, loaded: ReadonlySet<string>, known: ReadonlySet<string>, hinted: ReadonlySet<string>): { skill: string; text: string } | null {
   const p = PHASE_SKILLS[tool];
   if (!p || hinted.has(p.skill) || !known.has(p.skill)) return null;
   if ([...loaded].some((n) => n.split(":").pop() === p.skill)) return null;
-  if (tool === "Artifact" && (input.action ?? "publish") !== "publish") return null;
   // The router takes a one-line task that Poneglyph's .claude/hooks/router/agent-hooks.ts already
   // writes (this assumes those hooks are installed); refusing it would only cost a step.
   if (tool === "Agent" && input.subagent_type === "prompt-router") return null;
   return { skill: p.skill, text: `Log Pose: Skill(${p.skill}) is not loaded; ${p.hint}` };
 }
+
+// An agent on the top tier, which CLAUDE.md leaves to the user: 57 launches in 14 days carried it
+// against the rule. Explore and Plan without a model run on it too (sub-agents docs), whatever
+// CLAUDE_CODE_SUBAGENT_MODEL says. `asked`: what the user typed for this task.
+const TOP_TIER = /\b(?:opus|fable)\b/i;
+// "no uses", "sin lanzar agentes en": a refusal and the words that may stand between it and what it refuses.
+const REFUSES = String.raw`(?:\b(?:sin|no|nunca|jam[aá]s|evita|evitar|nada\s+de|ni|without|not|never|avoid)|\bdon'?t)\s+(?:(?:quiero|que|want|to|us(?:ar|es|e|en|ing)|lan(?:zar|ces|ce|cen)|launch|run|un|una|unos|el|la|los|a|an|the|en|con|in|with|modo|mode|modelos?|(?:sub)?agent(?:e?s|e)?|headless)\s+)*`;
+const NO_TOP_TIER = new RegExp(String.raw`${REFUSES}(?:opus|fable)\b(?:\s+(?:ni|o|y|or|nor)\s+(?:opus|fable)\b)*`, "gi");
+export function tierBlock(input: Readonly<Record<string, unknown>>, asked: string): string | null {
+  const model = typeof input.model === "string" ? input.model : "";
+  if (TOP_TIER.test(asked.replace(NO_TOP_TIER, " "))) return null;
+  if (TOP_TIER.test(model)) return "Log Pose: an agent runs on the top tier only when the user names that model. Repeat with model haiku to search or read, or sonnet to review; or do this work in this session.";
+  if (!model && (input.subagent_type === "Explore" || input.subagent_type === "Plan")) return `Log Pose: ${input.subagent_type} without a model runs on the top tier. Repeat with model haiku, or sonnet for security work.`;
+  return null;
+}
+
+// The user said "headless" and an in-process agent is about to run. Refused once per prompt: the
+// word may only be mentioned, and then the repeat passes. A negation or a headless browser is cut out first.
+const NO_HEADLESS = new RegExp(String.raw`${REFUSES}headless\b`, "gi");
+const HEADLESS_BROWSER = /\b(?:chrome|chromium|browser|navegador)\s+(?:en\s+modo\s+)?headless\b|\bheadless\s+(?:chrome|chromium|browser|navegador|cms|ui)\b/gi;
+export function headlessBlock(input: Readonly<Record<string, unknown>>, asked: string): string | null {
+  if (input.subagent_type === "prompt-router" || !/\bheadless\b/i.test(asked.replace(NO_HEADLESS, " ").replace(HEADLESS_BROWSER, " "))) return null;
+  return "Log Pose: the user said headless. Launch it with delegate.ts (Skill(delegate) §Launch). If they were not asking for headless here, repeat this call; the repeat is not blocked.";
+}
+
+// What the first presentation of a plan is refused with. In 3 weeks the user turned down 1 plan in 4,
+// and a second look then found real errors or gaps in at least 11. Asking the plan to say "checked"
+// changed nothing, so this asks for the check itself, by the author: a separate reviewer did no better.
+export const PLAN_CHECK = [
+  "Log Pose: check this plan before the user sees it. They often turn plans down because a second look finds an error or a gap.",
+  "1. Open the code, logs, history and PRs that each step rests on, and correct what does not hold.",
+  "2. Look for what the plan would break or lose, and for anything the user asked that it leaves out. If the project has its own requirements for a plan, meet them now.",
+  "3. If the plan has a high blast radius, also get a second opinion from Codex or agy with Skill(aos-messages); the user has approved that use. Do not send them an employer's or a client's code, tickets or names: there, ask a fresh read-only Claude agent instead.",
+  "4. Rewrite the plan so that it opens with one screen, about 250 words: the decision, the risks, and what this check corrected or that it found nothing. The detail goes below.",
+  "Then present it again; the repeat is not blocked.",
+].join("\n");
 
 // A skill the model can load, as the hook's loadCatalog reads it: a folded (`>-`) or wrapped value
 // read whole, `when_to_use` after the description, `disable-model-invocation: true` left out.
@@ -327,10 +370,13 @@ const CONTINUITY = new Set(["same", "new"]);
 const isNo = (v: string) => /^(?:|no|none|false|n\/a|not needed|-|—)$/i.test(v.trim().replace(/^["'`]+|["'`]+$/g, "").trim().replace(/\.$/, ""));
 
 // A fix that only respells a right word (plural, case, space or hyphen: "repos" → repo,
-// "agentic-os" → Agentic OS) tells the reader nothing; eval v3 counted them as noise.
+// "agentic-os" → Agentic OS) tells the reader nothing; eval v3 counted them as noise. Nor does one that
+// only drops the version ("haiku 5.5" → Haiku).
+const VERSION = /[\s-]*\d+(?:[.,]\d+)*\s*$/;
 export function isVariant(heard: string, meant: string): boolean {
-  const a = foldText(heard).replace(/[^a-z0-9]/g, ""), b = foldText(meant).replace(/[^a-z0-9]/g, "");
-  return a === b || a === `${b}s` || a === `${b}es` || b === `${a}s` || b === `${a}es`;
+  const key = (text: string) => foldText(text).replace(/[^a-z0-9]/g, "");
+  const b = key(meant);
+  return [key(heard), key(heard.replace(VERSION, ""))].some((a) => a === b || a === `${b}s` || a === `${b}es` || b === `${a}s` || b === `${a}es`);
 }
 
 // How a word sounds to Spanish speech-to-text: folded, then one spelling per sound.
@@ -384,6 +430,13 @@ export function jsonObject(text: string): Record<string, unknown> | null {
   return null;
 }
 
+// A skill counts as loaded under its bare name too: `commit-message` is `poneglyph-work:commit-message`.
+export const isLoaded = (loaded: ReadonlySet<string> | undefined, name: string) => !!loaded && (loaded.has(name) || loaded.has(name.split(":").pop()!));
+
+// The prompt gives the skill as an order (`/handoff`, `$handoff`); a path (`docs/handoff.md`) does not.
+// `folded` is the prompt through `foldText`.
+export const ordersSkill = (folded: string, name: string) => new RegExp(`(?<![\\w./~-])[/$](?:${name}|${name.split(":").pop()})(?![\\w/-]|\\.\\w)`).test(folded);
+
 // Mirrors `parseRouterOutput` from the JSON object on: unknown skills, skills the prompt
 // already names or the session already loaded, and fixes that miss the prompt, the glossary
 // or the sound of their term are dropped. Null when the reply holds no JSON object.
@@ -408,7 +461,7 @@ export function parseReply(text: string, prompt: string, known: Set<string>, ter
   const seen = new Set<string>();
   const skills = [...(Array.isArray(answer.skills) ? answer.skills : []), ...companions]
     .filter((s): s is { name: string; why?: unknown } => typeof s?.name === "string")
-    .filter((s) => known.has(s.name) && !folded.includes(`/${s.name}`) && !folded.includes(`$${s.name}`) && !loaded.has(s.name) && !seen.has(s.name) && seen.add(s.name))
+    .filter((s) => known.has(s.name) && !ordersSkill(folded, s.name) && !isLoaded(loaded, s.name) && !seen.has(s.name) && seen.add(s.name))
     .slice(0, MAX_SKILLS)
     .map((s) => ({ name: s.name, why: typeof s.why === "string" ? s.why.replace(/\s+/g, " ").trim().slice(0, 100) : "" }));
   const word = (k: string) => (typeof answer[k] === "string" ? (answer[k] as string).trim().toLowerCase() : "");
@@ -420,10 +473,6 @@ export function parseReply(text: string, prompt: string, known: Set<string>, ter
 
 // --- The note ---
 
-const GAUGE: Record<Gauge, string> = {
-  0: "Better not to call the advisor on this task.",
-  1: "Call the advisor only if you get stuck or are about to take a risky, hard-to-undo step.",
-};
 const DOUBT: Record<Labels["uncertainty"], string> = { clear: "clear", "some-doubt": "some doubt", unclear: "unclear" };
 const escapeAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
@@ -432,7 +481,7 @@ export function effortNote(d: Decision, reason?: string, floor: Effort | null = 
   const why = d.override ? `your override${reason ? `: ${reason}` : ""}` : d.labels ? `${d.labels.difficulty}, ${DOUBT[d.labels.uncertainty]}` : "kept from the previous prompt";
   const level = floor && rank(floor) > rank(d.effort) ? `${floor} for this prompt (the session's own level, a floor over Log Pose's ${d.effort}: ${why})` : `${d.effort} for this prompt (${why})`;
   const after = d.override ? " Send auto when the task changes." : "";
-  return `Effort: ${level}. Advisor gauge ${d.gauge}: ${GAUGE[d.gauge]} Wrong level? Call mcp__log-pose__set; it applies from the next step.${after}`;
+  return `Effort: ${level}. Wrong level? Call mcp__log-pose__set; it applies from the next step.${after}`;
 }
 
 const candidateTail = (why: string, purpose = "") => {
@@ -441,7 +490,7 @@ const candidateTail = (why: string, purpose = "") => {
 };
 
 // The router note as the hook writes it (`buildRouterNote`), with the effort line in place of
-// the hook's "propose /effort high". `turn-nudges.ts` and `skill-usage.ts` read this shape.
+// the hook's "propose /effort high". `skill-usage.ts` reads this shape.
 export function buildNote(reply: Pick[] | Reply, prompt: string, effort: string, purposes: ReadonlyMap<string, string> = new Map()): string {
   const r = Array.isArray(reply) ? { fixes: [], skills: reply } : reply;
   if (!r.fixes.length && !r.skills.length && !effort) return "";
@@ -450,9 +499,8 @@ export function buildNote(reply: Pick[] | Reply, prompt: string, effort: string,
   const lines = [`<prompt-router re="${re}">`, "A cheap model read the user's prompt before you started."];
   if (r.fixes.length) lines.push(`Probable dictation fixes: ${r.fixes.map((f) => `"${f.heard}" → ${f.meant}`).join("; ")}.`);
   if (r.skills.length) {
-    lines.push("Candidate skills: answer each one now in one progress line, `Router: <skill> sí (<why>); <skill> no (<why>)`, then load the yes ones with the Skill tool.");
+    lines.push("Candidate skills: load the ones that fit with the Skill tool and name them in one line, `Router: <skill> sí (<why>)`. Say nothing about the rest.");
     lines.push(...r.skills.map((s) => `- Skill(${s.name})${candidateTail(s.why, purposes.get(s.name))}`));
-    if (r.skills.some((s) => DEEP_SKILLS.includes(s.name))) lines.push(DEEP_SKILLS_LINE);
   }
   if (effort) lines.push(effort);
   lines.push("</prompt-router>");
@@ -512,16 +560,6 @@ export function formatPast(entries: MemoryEntry[]): string {
   return ["<past>", ...entries.map((e) => `- "${e.prompt.replace(/"/g, "'")}" → ${outcome(e)}`), "</past>"].join("\n");
 }
 
-// --- Cache guard ---
-
-export type StepUsage = { input: number; read: number; write: number };
-
-// A level change broke the cache when step 0 read under 90 % of the previous main step's prefix.
-export function cacheBroke(prev: StepUsage, now: StepUsage): boolean {
-  const prefix = prev.read + prev.write + prev.input;
-  return prefix > 0 && now.read < 0.9 * prefix;
-}
-
 // --- Logs ---
 
 export type Outcome = "ok" | "empty" | "bad-output" | "error" | "timeout" | "superseded";
@@ -554,7 +592,6 @@ export function appendCapped(text: string, line: string, maxBytes = 2 * 1024 * 1
 // --- The `Router:` lines Claude writes to answer the router note (drawn as a box by register) ---
 
 // Which lines sit outside code fences; a fence left open marks everything after it.
-// A copy of robin's `prose()` (a mod cannot import another); the parity test keeps them equal.
 export function prose(lines: string[]): boolean[] {
   let fence: string | null = null;
   return lines.map((line) => {

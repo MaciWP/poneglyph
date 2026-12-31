@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { cells, hasBlocks, parse, plain } from "../hooks/markdown.ts";
 
-test("a reply without tables, callouts or task lists is left alone", () => {
+test("a reply without tables is left alone", () => {
   const md = "Hola.\n\n- uno\n- dos\n\n> una cita\n\n| no es tabla |";
   expect(hasBlocks(parse(md))).toBe(false);
   expect(parse(md)).toEqual([{ kind: "text", text: md }]);
@@ -35,22 +35,8 @@ test("a cell with a link keeps its markdown for the engine to draw; the others l
   ]);
 });
 
-test("callouts keep their body as markdown and need one", () => {
-  expect(parse("> [!WARNING]\n> Haz copia de `data/`.\n> Luego arranca.")).toEqual([
-    { kind: "callout", type: "warning", text: "Haz copia de `data/`.\nLuego arranca." },
-  ]);
-  expect(hasBlocks(parse("> [!NOTE]\n\nnada"))).toBe(false);
-});
-
-test("a flat task list becomes a checklist; a nested one stays text", () => {
-  expect(parse("- [x] **Tests**\n- [ ] Docs")).toEqual([
-    { kind: "tasks", items: [{ done: true, text: "Tests" }, { done: false, text: "Docs" }] },
-  ]);
-  expect(hasBlocks(parse("- [x] Tests\n  - detalle\n- [ ] Docs"))).toBe(false);
-});
-
 test("nothing inside a code fence is touched", () => {
-  const md = "```md\n| a | b |\n|---|---|\n| 1 | 2 |\n> [!NOTE]\n> x\n- [ ] t\n```";
+  const md = "```ts\n| a | b |\n|---|---|\n| 1 | 2 |\n```";
   expect(parse(md)).toEqual([{ kind: "text", text: md }]);
   // An unclosed fence keeps everything after it as text.
   expect(hasBlocks(parse("~~~\n| a | b |\n|---|---|\n| 1 | 2 |"))).toBe(false);
@@ -63,7 +49,7 @@ test("cells and inline marks", () => {
 });
 
 test("a table inside a list item or indented as a code block stays text", () => {
-  for (const md of ["- | a | b |\n  |---|---|\n  | 1 | 2 |", "1. | a | b |\n|---|---|\n| 1 | 2 |", "    | a | b |\n    |---|---|\n    | 1 | 2 |"]) {
+  for (const md of ["- [ ] Todo\n  | a | b |\n  |---|---|\n  | 1 | 2 |", "- | a | b |\n  |---|---|\n  | 1 | 2 |", "1. | a | b |\n|---|---|\n| 1 | 2 |", "    | a | b |\n    |---|---|\n    | 1 | 2 |"]) {
     expect(hasBlocks(parse(md))).toBe(false);
   }
 });

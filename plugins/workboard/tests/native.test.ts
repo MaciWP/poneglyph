@@ -3,28 +3,10 @@ import type { On } from "claude-code";
 import { initialState, publish, type State } from "../hooks/core.ts";
 
 const start = { cwd: "/work/project", surface: "terminal" as const, isInteractive: true };
-const data = {
-  version: 1,
-  cwd: start.cwd,
-  ticket: "TEST-1",
-  at: 1,
-  repos: [
-    {
-      cwd: start.cwd,
-      files: [{ path: "a.ts", lines: [1], kind: "changed", staged: true, unstaged: false }],
-      branch: "TEST-1",
-      pr: { state: "none" },
-      coverage: { state: "missing" },
-    },
-  ],
-  allRepos: [],
-  bridge: { state: "offline", sessions: [], published: [] },
-};
 const TOOL = "mcp__workboard__progress";
 function world(
   on: On,
   stored?: unknown,
-  snap: unknown = data,
   env: Record<string, string> = {},
   // A store the test reads back; the engine's in-memory one otherwise.
   store?: Map<string, unknown>,
@@ -52,7 +34,6 @@ function world(
   const toasts: string[] = [];
   const notes: string[] = [];
   let notifying = true;
-  const agents: unknown[] = [];
   let bashError = false;
   on("session.start", (_, e) => ({ cwd: e.cwd }));
   on("session.attach", (_, e) => ({ clientId: e.clientId }));
@@ -71,7 +52,6 @@ function world(
     opens.push(e);
     return { value: undefined };
   });
-  on("agent.list", () => ({ value: agents as never }));
   on("ui.toast", (_, e) => {
     toasts.push(e.text);
     return { value: undefined };
@@ -84,29 +64,36 @@ function world(
         : { isSent: false as const, reason: "no-channel" as const },
     };
   });
-  let snapshots = 0;
-  let snapshotError = false;
-  // The temp files the script shares a snapshot through, as `--share <path>` writes them.
-  const files = new Map<string, string>();
-  let shared = "";
-  // Stamps each snapshot with the time it ends, as the script does, instead of `snap.at`: a
-  // real one takes about 3 s.
-  let stamped = false;
-  on("fs.read", (_, e) => (files.has(e.path) ? { value: files.get(e.path)! } : { deny: "ENOENT" }) as never);
-  on("process.run", async (_, e) => {
-    if (e.argv.includes("snapshot")) snapshots++;
-    if (e.argv.includes("snapshot") && snapshotError)
-      return { value: { exitCode: 1, stdout: "", stderr: "Agentic OS down" } };
-    const out = JSON.stringify(stamped ? { ...(snap as object), at: (await clock.now()) + 3000 } : snap);
-    const share = e.argv.indexOf("--share");
-    if (share >= 0) files.set((shared = e.argv[share + 1] ?? ""), out);
-    return { value: { exitCode: 0, stdout: out, stderr: "" } };
+  // Every process the mod starts, by its first two words and how it answers.
+  const runs: string[] = [];
+  const answers: Record<string, string> = {
+    "git rev-parse": "/work/project\n",
+    "git status": "# branch.oid abc\0# branch.head main\0",
+    "gh pr": JSON.stringify({ headRefOid: "abc", baseRefName: "main", statusCheckRollup: [{ state: "SUCCESS" }] }),
+  };
+  on("process.run", (_, e) => {
+    const name = e.argv.includes("diff") ? "git diff" : e.argv.slice(0, 2).join(" ");
+    runs.push(name);
+    const stdout = answers[name];
+    return { value: { exitCode: stdout === undefined ? 1 : 0, stdout: stdout ?? "", stderr: "no pull requests found", isStdoutTruncated: false, isStderrTruncated: false } };
+  });
+  // Files by path, with the time each was written.
+  const files = new Map<string, { text: string; mtimeMs: number }>();
+  on("fs.stat", (_, e) => {
+    const f = files.get(e.path);
+    return (f ? { value: { kind: "file", size: f.text.length, mtimeMs: f.mtimeMs, isLink: false } } : { deny: "ENOENT" }) as never;
+  });
+  on("fs.read", (_, e) => (files.has(e.path) ? { value: files.get(e.path)!.text } : { deny: "ENOENT" }) as never);
+  const posts: { url: string; body: Record<string, unknown> }[] = [];
+  let postStatus = 200;
+  on("http.fetch", (_, e) => {
+    posts.push({ url: e.url, body: JSON.parse(String(e.init?.body ?? "{}")) });
+    return { value: { status: postStatus, ok: postStatus === 200, headers: {}, text: "{}" } };
   });
   on("turn.complete", (_, e) => ({ text: e.answer }));
   on("turn.start", (_, e) => ({ turnId: e.turnId }));
-  // Every AskUserQuestion ends as an error here, as a question the user closed does.
   on("tool.call", (_, e) =>
-    (e.tool === "Bash" && bashError) || e.tool === "AskUserQuestion"
+    e.tool === "Bash" && bashError
       ? { isError: true as const, result: "Exit code 1", text: "Exit code 1" }
       : { result: "ok" },
   );
@@ -121,12 +108,12 @@ function world(
       sessionId = id;
     },
     clock,
-    snapshots: () => snapshots,
+    runs,
+    answers,
     files,
-    // The path the last snapshot was shared at; the key takes the ticket the first one found.
-    shared: () => shared,
-    stamp: () => {
-      stamped = true;
+    posts,
+    postsFail: (status: number) => {
+      postStatus = status;
     },
     opens,
     commands,
@@ -136,12 +123,8 @@ function world(
     noChannel: () => {
       notifying = false;
     },
-    agents,
     bashFails: (value: boolean) => {
       bashError = value;
-    },
-    snapshotFails: (value: boolean) => {
-      snapshotError = value;
     },
   };
 }
@@ -164,69 +147,90 @@ const result = (id: string, surface: "terminal" | "desktop" = "terminal", output
     props: { tool_use_id: id, tool: TOOL, isErrored: false, output },
   }) as never;
 
-test("the mod opens no pane and registers no /workboard: the plan lives in the chat", async ($, on) => {
+test("the mod opens no pane and registers no command: the plan lives in the chat", async ($, on) => {
   const w = world(on);
   await $.session.start(start);
   await w.clock.settle();
   expect(w.opens).toHaveLength(0);
-  expect(w.commands).toEqual(["workboard-config"]);
+  expect(w.commands).toEqual([]);
   expect(w.tools).toEqual(["progress"]);
 });
 
-test("a board saved by an older build loads its plan and drops what the pane kept", async ($, on) => {
+test("a board saved by an older build loads its plan, and only the plan is saved again", async ($, on) => {
   const s = {
-    ...publish(initialState("s1", start.cwd), { tasks: [{ id: "now", title: "Still working", state: "running" }] }),
-    decisions: [{ id: "choice", question: "Choose", options: ["A"], blocking: true, revision: 1, state: "queued", response: "A" }],
-    links: [{ id: "l", at: 1, kind: "sent", peer: "p", source: "native" }],
+    ...initialState("s1", start.cwd),
+    tasks: [{ id: "now", title: "Still working", state: "running", dependsOn: ["x"] }],
+    checks: [{ id: "c", title: "Tests", state: "passed", at: 1 }],
+    agents: [],
     observed: ["a.ts"],
-    initial: ["b.ts"],
-    notice: "viejo",
-    turn: { at: 1, ms: 2, edits: 3, commands: 4 },
+    turn: { at: 1 },
   };
   const store = new Map<string, unknown>();
-  const w = world(on, s, data, {}, store);
+  const w = world(on, s, {}, store);
   await $.session.start(start);
+  await $.tool.call({ tool: TOOL, update: { tasks: [{ id: "now", state: "completed" }] } });
   await w.clock.settle();
-  const now = saved(store);
-  expect(now.tasks.map((t) => t.title)).toEqual(["Still working"]);
-  expect(Object.keys(now).sort()).toEqual(["agents", "changedAt", "checks", "cwd", "failure", "savedAt", "sessionId", "tasks", "ticket", "version", "working"]);
+  expect(saved(store).tasks).toEqual([{ id: "now", title: "Still working", state: "completed" }]);
+  expect(Object.keys(saved(store)).sort()).toEqual(["changedAt", "cwd", "savedAt", "sessionId", "tasks", "ticket", "version"]);
 });
 
-test("the session start prunes the oldest boards to the byte budget, dating old boards by their last turn", async ($, on) => {
-  // The store as 0.3.10 left it: no savedAt, 120 boards of ~40 KB (4.8 MB), oldest first.
+const task = { id: "a", title: "A", state: "running" };
+const day = 24 * 60 * 60 * 1000;
+test("the first start of the day drops the empty boards and those of over 14 days, once", async ($, on) => {
   const store = new Map<string, unknown>();
-  for (let i = 0; i < 120; i++) store.set(`session:old${i}`, { turn: { at: 1000 + i }, initial: ["x".repeat(40_000)] });
-  const w = world(on, initialState("s1", start.cwd), data, {}, store);
+  const w = world(on, undefined, {}, store);
+  const now = await w.clock.now();
+  const fill = () => {
+    store.set("session:old", { savedAt: now - 15 * day, tasks: [task] });
+    store.set("session:empty", { savedAt: now, tasks: [] });
+    store.set("session:recent", { savedAt: now - day, tasks: [task] });
+  };
+  fill();
   await $.session.start(start);
   await w.clock.settle();
-  const keys = [...store.keys()];
-  expect(keys).toContain("session:s1");
-  expect(keys).toContain("session:old119");
-  expect(keys).not.toContain("session:old0");
-  expect(keys.length).toBeGreaterThan(60);
-  expect(JSON.stringify([...store.values()]).length).toBeLessThanOrEqual(3 * 1024 * 1024);
-  expect(typeof store.get("prune:at")).toBe("number");
+  expect([...store.keys()].sort()).toEqual(["prune:at", "session:recent"]);
 });
 
-test("a prune already run today leaves the boards alone", async ($, on) => {
+test("a prune already run today leaves the boards alone, and a session without a plan saves nothing", async ($, on) => {
   const store = new Map<string, unknown>();
-  for (let i = 0; i < 120; i++) store.set(`session:old${i}`, { turn: { at: 1000 + i }, initial: ["x".repeat(40_000)] });
-  const w = world(on, initialState("s1", start.cwd), data, {}, store);
+  const w = world(on, undefined, {}, store);
+  store.set("session:old", { savedAt: 0, tasks: [task] });
   store.set("prune:at", await w.clock.now());
   await $.session.start(start);
+  await $.tool.call({ tool: "Bash", command: "bun test", tool_use_id: "c1" });
+  await $.turn.complete({ answer: "done", durationMs: 1, isAborted: false, turnId: "t1", reason: "answer" });
   await w.clock.settle();
-  expect(store.has("session:old0")).toBe(true);
+  expect([...store.keys()].sort()).toEqual(["prune:at", "session:old"]);
 });
 
-test("a full store, already pruned today, prunes on the first failed save", async ($, on) => {
+test("a full store drops its oldest half and the plan is saved; one that stays full says so and the plan goes on", async ($, on) => {
   const store = new Map<string, unknown>();
-  for (let i = 0; i < 120; i++) store.set(`session:old${i}`, { turn: { at: 1000 + i }, initial: ["x".repeat(40_000)] });
-  const w = world(on, undefined, data, {}, store, 4_194_304);
-  store.set("prune:at", await w.clock.now());
+  const w = world(on, undefined, {}, store, 45_000);
+  const now = await w.clock.now();
+  store.set("prune:at", now);
+  for (let i = 0; i < 4; i++) store.set(`session:o${i}`, { savedAt: now - day + i, tasks: [{ ...task, title: "x".repeat(12_000) }] });
   await $.session.start(start);
+  const publishTask = (title: string) => $.tool.call({ tool: TOOL, update: { tasks: [{ id: "a", title }] } });
+  expect((await publishTask("Mine")).isError).toBeUndefined();
   await w.clock.settle();
-  expect(store.has("session:old0")).toBe(false);
+  expect([...store.keys()].sort()).toEqual(["prune:at", "session:o2", "session:o3", "session:s1"]);
+  expect(w.toasts).toEqual([]);
+  store.set("other", "x".repeat(46_000));
+  expect((await publishTask("Again")).isError).toBeUndefined();
+  await w.clock.settle();
+  expect(w.toasts[0]).toContain("no se ha podido guardar");
+});
+
+test("an emptied plan leaves the store, so a resume does not bring it back", async ($, on) => {
+  const store = new Map<string, unknown>();
+  const w = world(on, undefined, {}, store);
+  await $.session.start(start);
+  await $.tool.call({ tool: TOOL, update: { tasks: [task] } });
+  await w.clock.settle();
   expect(store.has("session:s1")).toBe(true);
+  await $.tool.call({ tool: TOOL, update: { replace: true, tasks: [] } });
+  await w.clock.settle();
+  expect(store.has("session:s1")).toBe(false);
 });
 
 test("the progress tool stays in the prompt instead of behind ToolSearch", async ($, on) => {
@@ -379,7 +383,7 @@ test("the desktop gets the tool once it joins; a headless session gets none", as
   await $.session.start({ cwd: "/work/project", surface: null, isInteractive: false });
   await w.clock.settle();
   expect(w.tools).toHaveLength(0);
-  expect(w.snapshots()).toBe(0);
+  expect(w.runs).toEqual([]);
   await $.session.attach({ surface: "desktop", clientId: "desktop:default" });
   await $.session.attach({ surface: "desktop", clientId: "desktop:2" });
   await w.clock.settle();
@@ -389,20 +393,19 @@ test("the desktop gets the tool once it joins; a headless session gets none", as
 
 test("the progress tool answers with text the host accepts", async ($, on) => {
   const store = new Map<string, unknown>();
-  const w = world(on, undefined, data, {}, store);
+  const w = world(on, undefined, {}, store);
   await $.session.start(start);
   await w.clock.settle();
   const r = await $.tool.call({ tool: TOOL, update: { tasks: [{ id: "read", title: "Read the routes", state: "running" }] } });
   expect(typeof r.result).toBe("string");
   expect(JSON.parse(r.result as string)).toMatchObject({ accepted: true });
-  // A partial update keeps the title; decisions are refused toward the native dialog.
+  // A partial update keeps the title.
   const update = await $.tool.call({ tool: TOOL, update: { tasks: [{ id: "read", state: "blocked" }] } });
   expect(JSON.parse(update.result as string)).toEqual({ accepted: true });
-  const refused = await $.tool.call({ tool: TOOL, update: { decisions: [{ id: "d", question: "Which?", options: ["A"], blocking: true }] } });
-  expect(refused.isError).toBe(true);
-  expect(refused.result).toContain("AskUserQuestion");
+  const refused = await $.tool.call({ tool: TOOL, update: { tasks: [{ id: "f1.1", title: "Dot" }] } });
+  expect([refused.isError, refused.result]).toEqual([true, "Error: Invalid id"]);
   await w.clock.settle();
-  expect(saved(store).tasks).toEqual([{ id: "read", title: "Read the routes", state: "blocked", dependsOn: [] }]);
+  expect(saved(store).tasks).toEqual([{ id: "read", title: "Read the routes", state: "blocked" }]);
 });
 
 test("a resume moves the board to the resumed session's saved plan", async ($, on) => {
@@ -419,231 +422,172 @@ test("a resume moves the board to the resumed session's saved plan", async ($, o
   expect((await $.tool.call({ tool: TOOL, update: { tasks: [{ id: "a", state: "completed" }] } })).isError).toBeUndefined();
 });
 
-test("an idle session snapshots every 5 minutes; a turn in progress every 15 s", async ($, on) => {
-  const w = world(on);
-  await $.session.start(start);
-  await w.clock.settle();
-  const first = w.snapshots();
-  expect(first).toBe(1);
-  await w.clock.advance(60000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(first);
-  await w.clock.advance(240000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(first + 1);
-  await $.turn.start({ text: "Work", turnId: "t1" });
-  await w.clock.advance(15000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(first + 2);
-});
-
-test("an agent running between turns keeps the 15 s snapshot; its end refreshes once, then the idle pace", async ($, on) => {
-  const w = world(on);
-  await $.session.start(start);
-  await w.clock.settle();
-  w.agents.push({ id: "a1", description: "Find the routes", type: "Explore", status: "running" });
-  await w.clock.advance(15000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(2);
-  (w.agents[0] as { status: string }).status = "completed";
-  await $.turn.complete({ answer: "done", durationMs: 1, isAborted: false, turnId: "ta1", reason: "answer", agentId: "a1" });
-  await w.clock.advance(15000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(3);
-  await w.clock.advance(60000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(3);
-});
-
-test("a busy tick reuses another session's snapshot under 15 s old; its own, an older one and the turn's end spawn", async ($, on) => {
-  const w = world(on);
-  w.stamp();
-  await $.session.start(start);
-  await w.clock.settle();
-  await $.turn.start({ text: "Work", turnId: "t1" });
-  // The first snapshot found the ticket, so the key changes once.
-  await w.clock.advance(15000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(2);
-  const path = w.shared();
-  expect(path).toMatch(/^\/tmp\/workboard-[0-9a-f]{16}\.json$/);
-  // Alone, a session never reuses its own copy, 12 s old at the next tick: the 15 s pace holds.
-  await w.clock.advance(15000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(3);
-  // Another session on the same key wrote a copy 1 s before the tick.
-  await w.clock.advance(14000);
-  w.files.set(path, JSON.stringify({ ...data, at: await w.clock.now(), ticket: "OTHER-2" }));
-  await w.clock.advance(1000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(3);
-  // That copy is now 16 s old.
-  await w.clock.advance(15000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(4);
-  // A fresh copy does not hold back the turn's end: it spawns and rewrites the file.
-  w.files.set(path, JSON.stringify({ ...data, at: await w.clock.now() }));
-  await $.turn.complete({ answer: "done", durationMs: 1, isAborted: false, turnId: "t1", reason: "answer" });
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(5);
-  expect(JSON.parse(w.files.get(path)!).at).toBe((await w.clock.now()) + 3000);
-  // A copy newer than the one held but minutes old by the idle refresh is not reused.
-  w.files.set(path, JSON.stringify({ ...data, at: (await w.clock.now()) + 4000 }));
-  await w.clock.advance(300000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(6);
-});
-
-test("a malformed shared file is a miss: the tick spawns", async ($, on) => {
-  const w = world(on);
-  await $.session.start(start);
-  await w.clock.settle();
-  await $.turn.start({ text: "Work", turnId: "t1" });
-  await w.clock.advance(15000);
-  await w.clock.settle();
-  const path = w.shared();
-  await w.clock.advance(14000);
-  w.files.set(path, "{not json");
-  await w.clock.advance(1000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(3);
-  await w.clock.advance(14000);
-  w.files.set(path, JSON.stringify({ version: 1, at: await w.clock.now(), repos: "nope" }));
-  await w.clock.advance(1000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(4);
-});
-
-test("an idle session whose snapshot failed retries on the next 15 s tick", async ($, on) => {
-  const w = world(on);
-  w.snapshotFails(true);
-  await $.session.start(start);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(1);
-  w.snapshotFails(false);
-  await w.clock.advance(15000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(2);
-  await w.clock.advance(60000);
-  await w.clock.settle();
-  expect(w.snapshots()).toBe(2);
-});
-
-test("local checks say whether they passed or failed; other commands are not checks", async ($, on) => {
+test("a plan published right after a /clear is saved in the new session, not over the old one", async ($, on) => {
   const store = new Map<string, unknown>();
-  const w = world(on, undefined, data, {}, store);
+  const s = publish(initialState("s1", start.cwd), { tasks: [{ id: "a", title: "Old plan", state: "running" }] });
+  const w = world(on, s, {}, store);
   await $.session.start(start);
   await w.clock.settle();
-  await $.tool.call({ tool: "Bash", command: "bun test", description: "Run unit tests", tool_use_id: "c1" });
-  await $.tool.call({ tool: "Bash", command: "grep -n test src", description: "Find tests", tool_use_id: "c2" });
-  w.bashFails(true);
-  await $.tool.call({ tool: "Bash", command: "npm run lint", description: "Lint", tool_use_id: "c3" });
-  // tail decides this exit status, so the check claims nothing.
-  w.bashFails(false);
-  await $.tool.call({ tool: "Bash", command: "bun test 2>&1 | tail -5", description: "Piped tests", tool_use_id: "c4" });
+  w.resume("s2");
+  // No tick in between: the call itself follows the id.
+  await $.tool.call({ tool: TOOL, update: { tasks: [{ id: "b", title: "New plan", state: "running" }] } });
   await w.clock.settle();
-  expect(saved(store).checks.map((c) => [c.title, c.state])).toEqual([
-    ["Run unit tests", "passed"],
-    ["Lint", "failed"],
-    ["Piped tests", "unknown"],
-  ]);
+  expect(saved(store).tasks.map((t) => t.id)).toEqual(["a"]);
+  expect((store.get("session:s2") as State).tasks.map((t) => t.id)).toEqual(["b"]);
 });
 
-
-test("the bridge receives only the session fields Agentic OS accepts", async ($, on) => {
-  const posts: { url: string; body: Record<string, unknown> }[] = [];
-  on("http.fetch", (_, e) => {
-    posts.push({ url: e.url, body: JSON.parse(String(e.init?.body ?? "{}")) });
-    return { value: { status: 200, ok: true, headers: {}, text: "{}" } };
-  });
-  const s = publish(initialState("s1", start.cwd), {
-    tasks: [
-      { id: "f", title: "Feature", state: "running" },
-      { id: "f1", title: "Step", state: "running", parent: "f" },
-    ],
-  });
-  const w = world(
-    on,
-    s,
-    { ...data, bridge: { ...data.bridge, state: "connected" } },
+const turn = { answer: "done", durationMs: 1, isAborted: false, reason: "answer" as const };
+const probe = {
+  plugins: [
     {
-      AOS_AGENT_ID: "agent-1",
+      name: "hud",
+      register(on: On) {
+        on("command.run", { command: "probe" }, async ($) => ({ text: JSON.stringify(await $.workboard.summary({ now: await $.clock.now() })) }));
+      },
     },
-  );
-  await $.session.start(start);
-  await w.clock.settle();
-  const body = posts.find((p) => p.url.endsWith("/api/workboard/session"))?.body;
-  expect(body).toBeDefined();
-  expect(Object.keys(body!).sort()).toEqual([
-    "agents",
-    "checks",
-    "cwd",
-    "decisions",
-    "failure",
-    "robin",
-    "sessionId",
-    "tasks",
-    "ticket",
-    "version",
-    "working",
-  ]);
-  expect(body!.tasks).toEqual([
-    { id: "f", title: "Feature", state: "running", dependsOn: [] },
-    { id: "f1", title: "Step", state: "running", dependsOn: [] },
-  ]);
-  // Agentic OS still requires the array; it stays empty.
-  expect(body!.decisions).toEqual([]);
-});
-
-test("closing a question is the user's move, not a failure", async ($, on) => {
-  const store = new Map<string, unknown>();
-  const w = world(on, undefined, data, {}, store);
-  await $.session.start(start);
-  await w.clock.settle();
-  await $.tool.call({ tool: "AskUserQuestion", questions: [], tool_use_id: "q1" } as never);
-  await w.clock.settle();
-  expect(saved(store).failure).toBeNull();
-  w.bashFails(true);
-  await $.tool.call({ tool: "Bash", command: "false", tool_use_id: "b1" });
-  await w.clock.settle();
-  expect(saved(store).failure?.text).toBe("Bash: falló");
-});
-
-
-test("notifications: a failed task, the finished plan, a question, a plan to approve, a long turn", async ($, on) => {
+  ],
+};
+test("an idle session with its CI finished starts no process; a turn reads git alone each 15 s", probe, async ($, on) => {
   const w = world(on);
   await $.session.start(start);
   await w.clock.settle();
-  const progress = (tasks: unknown[]) => $.tool.call({ tool: "mcp__workboard__progress", update: { tasks } });
+  expect(w.runs).toEqual(["git rev-parse", "git status", "gh pr"]);
+  expect(JSON.parse(String((await $.command.run({ command: "probe", args: "" } as never)).text))).toEqual({ ci: { passed: 1, failed: 0, total: 1, isDoubtful: false } });
+  w.runs.length = 0;
+  await w.clock.advance(600_000);
+  await w.clock.settle();
+  expect(w.runs).toEqual([]);
+  await $.turn.start({ text: "Work", turnId: "t1" });
+  await w.clock.advance(15_000);
+  await w.clock.settle();
+  expect(w.runs).toEqual(["git status"]);
+  // Same commit, CI green: the turn's end has nothing to ask GitHub.
+  await $.turn.complete({ ...turn, turnId: "t1" });
+  await w.clock.settle();
+  expect(w.runs).toEqual(["git status", "git status"]);
+  w.answers["git status"] = "# branch.oid def\0# branch.head main\0";
+  await $.turn.complete({ ...turn, turnId: "t2" });
+  await w.clock.settle();
+  expect(w.runs.at(-1)).toBe("gh pr");
+});
+
+test("CI still running is asked each minute, for fifteen minutes after the turn", async ($, on) => {
+  const w = world(on);
+  w.answers["gh pr"] = JSON.stringify({ headRefOid: "abc", baseRefName: "main", statusCheckRollup: [{ status: "IN_PROGRESS" }] });
+  await $.session.start(start);
+  await $.turn.complete({ ...turn, turnId: "t1" });
+  await w.clock.settle();
+  w.runs.length = 0;
+  for (let i = 0; i < 80; i++) {
+    await w.clock.advance(15_000);
+    await w.clock.settle();
+  }
+  expect(new Set(w.runs)).toEqual(new Set(["gh pr"]));
+  expect(w.runs.length).toBe(14);
+});
+
+test("a coverage.xml costs one diff at the end of a turn, and is in doubt once a changed file is newer", probe, async ($, on) => {
+  const w = world(on);
+  const coverage = async () => JSON.parse(String((await $.command.run({ command: "probe", args: "" } as never)).text)).coverage;
+  w.answers["git diff"] = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -1 +1,2 @@\n+x\n+y\n";
+  w.files.set("/work/project/a.py", { text: "x", mtimeMs: 1 });
+  await $.session.start(start);
+  await w.clock.settle();
+  expect(w.runs).not.toContain("git diff");
+  w.files.set("/work/project/coverage.xml", { text: '<coverage><class filename="a.py"><line number="1" hits="1"/><line number="2" hits="0"/></class></coverage>', mtimeMs: 5 });
+  await $.turn.complete({ ...turn, turnId: "t1" });
+  await w.clock.settle();
+  expect(w.runs.filter((r) => r === "git diff")).toHaveLength(1);
+  expect(await coverage()).toEqual({ percent: 50, isDoubtful: false });
+  w.files.set("/work/project/a.py", { text: "x", mtimeMs: 9 });
+  await $.turn.complete({ ...turn, turnId: "t2" });
+  await w.clock.settle();
+  expect(await coverage()).toEqual({ percent: 50, isDoubtful: true });
+});
+
+test("a piped test run takes back the green before it", probe, async ($, on) => {
+  const w = world(on);
+  await $.session.start(start);
+  await w.clock.settle();
+  const local = async () => JSON.parse(String((await $.command.run({ command: "probe", args: "" } as never)).text)).local;
+  await $.tool.call({ tool: "Bash", command: "bun test", tool_use_id: "c1" });
+  expect(await local()).toBe("passed");
+  await $.tool.call({ tool: "Bash", command: "bun test 2>&1 | tail -5", tool_use_id: "c2" });
+  expect(await local()).toBeUndefined();
+  w.bashFails(true);
+  await $.tool.call({ tool: "Bash", command: "bun test", tool_use_id: "c3" });
+  expect(await local()).toBe("failed");
+});
+
+test("Agentic OS gets the plan when it changes and at the end of a turn, and again until it takes it", async ($, on) => {
+  const w = world(on, undefined, { AOS_AGENT_ID: "agent-1" });
+  await $.session.start(start);
+  await $.turn.complete({ ...turn, turnId: "t0" });
+  await w.clock.settle();
+  // No plan yet: nothing to tell.
+  expect(w.posts).toEqual([]);
+  w.postsFail(403);
+  await $.tool.call({ tool: TOOL, update: { tasks: [task] } });
+  await w.clock.settle();
+  expect(w.posts).toHaveLength(1);
+  expect(w.posts[0]).toMatchObject({ url: "http://127.0.0.1:4317/api/workboard/session", body: { sessionId: "s1", tasks: [task], decisions: [], checks: [], agents: [] } });
+  w.postsFail(200);
+  await w.clock.advance(15_000);
+  await w.clock.settle();
+  await w.clock.advance(60_000);
+  await w.clock.settle();
+  expect(w.posts).toHaveLength(2);
+  await $.turn.complete({ ...turn, turnId: "t1" });
+  await w.clock.settle();
+  expect(w.posts).toHaveLength(3);
+  // A plan its schema refuses is not sent for ever.
+  w.postsFail(400);
+  await $.tool.call({ tool: TOOL, update: { tasks: [{ id: "a", state: "completed" }] } });
+  await w.clock.advance(60_000);
+  await w.clock.settle();
+  expect(w.posts).toHaveLength(4);
+});
+
+test("outside an Agentic OS terminal nothing is posted", async ($, on) => {
+  const w = world(on);
+  await $.session.start(start);
+  await $.tool.call({ tool: TOOL, update: { tasks: [task] } });
+  await w.clock.advance(30_000);
+  await w.clock.settle();
+  expect(w.posts).toEqual([]);
+});
+
+test("the prompt line: how to publish, then nothing while the plan moves, then the tasks left open once", async ($, on) => {
+  const w = world(on);
+  await $.session.start(start);
+  const line = async () => ((await $.prompt.submit({ text: "x", origin: { kind: "composer" } } as never)) as { context?: string[] }).context ?? [];
+  expect((await line())[0]).toContain("publish the plan with mcp__workboard__progress");
+  await $.tool.call({ tool: TOOL, update: { tasks: [task] } });
+  expect(await line()).toEqual([]);
+  await w.clock.advance(601_000);
+  expect((await line())[0]).toContain("still has 1 open tasks (a)");
+  expect(await line()).toEqual([]);
+});
+
+test("notifications: a failed task and the finished plan; a question and a plan to approve are Claude Code's own", async ($, on) => {
+  const w = world(on);
+  await $.session.start(start);
+  await w.clock.settle();
+  const progress = (tasks: unknown[]) => $.tool.call({ tool: TOOL, update: { tasks } });
   await progress([{ id: "a", title: "Esquema", state: "running" }]);
   expect(w.notes).toEqual([]);
   await progress([{ id: "a", state: "failed" }]);
   await progress([{ id: "a", state: "failed" }]);
   expect(w.notes).toEqual(["Tarea fallida: Esquema"]);
-  await progress([{ id: "a", state: "completed" }]);
-  expect(w.notes.at(-1)).toBe("Plan completado: 1 tarea");
   await $.tool.call({ tool: "AskUserQuestion", questions: [] } as never);
-  expect(w.notes.at(-1)).toBe("Esperando tu respuesta");
   await $.tool.call({ tool: "ExitPlanMode" } as never);
-  expect(w.notes.at(-1)).toBe("Plan listo para aprobar");
-  const before = w.notes.length;
-  const turn = (durationMs: number, turnId: string) =>
-    $.turn.complete({ answer: "Hecho.", durationMs, isAborted: false, turnId, reason: "answer" });
-  // A long turn the person answered 40 s ago stays quiet; so does a short one.
-  await w.clock.advance(40_000);
-  await turn(200_000, "t1");
-  expect(w.notes.length).toBe(before);
-  await w.clock.advance(121_000);
-  await turn(5_000, "t2");
-  expect(w.notes.length).toBe(before);
-  // Unattended for two minutes and more: the move is the person's.
-  await turn(200_000, "t3");
-  expect(w.notes.at(-1)).toBe("Claude ha terminado; te toca");
+  await $.turn.complete({ ...turn, durationMs: 600_000, turnId: "t1" });
+  expect(w.notes).toHaveLength(1);
   // No channel to notify through: a toast carries it instead.
   w.noChannel();
-  await $.tool.call({ tool: "AskUserQuestion", questions: [] } as never);
+  await progress([{ id: "a", state: "completed" }]);
   await w.clock.settle();
-  expect(w.toasts).toContain("Esperando tu respuesta");
+  expect(w.toasts).toContain("Plan completado: 1 tarea");
 });
 
 test(
@@ -706,7 +650,7 @@ test(
       planCompletedSeq: 1,
       open: 1,
       total: 1,
-      tasks: [{ id: "b1", title: "Billing invoice export", state: "running", dependsOn: [] }],
+      tasks: [{ id: "b1", title: "Billing invoice export", state: "running" }],
     });
 
     // Emptying the board (`replace: true, tasks: []`) is NOT a plan switch.
@@ -745,23 +689,16 @@ test(
   },
   async ($, on) => {
     const store = new Map<string, unknown>();
-    const w = world(on, undefined, data, {}, store);
+    const w = world(on, undefined, {}, store);
     await $.session.start(start);
     await w.clock.settle();
     const runRestore = async (payload: object) =>
       JSON.parse(String((await $.command.run({ command: "probe-restore", args: JSON.stringify(payload) } as never)).text));
 
-    // Rejects empty tasks and cyclic DAGs.
     const empty = await runRestore({ sessionId: "s2", tasks: [] });
     expect(empty.result).toMatchObject({ restored: false, count: 0 });
-    const cyclic = await runRestore({
-      sessionId: "s2",
-      tasks: [
-        { id: "a", title: "A", state: "pending", dependsOn: ["b"] },
-        { id: "b", title: "B", state: "pending", dependsOn: ["a"] },
-      ],
-    });
-    expect(cyclic.result.restored).toBe(false);
+    const orphan = await runRestore({ sessionId: "s2", tasks: [{ id: "a", title: "A", state: "pending", parent: "b" }] });
+    expect(orphan.result.restored).toBe(false);
 
     // Simulates /clear to s2 followed by mechanical restore before tick runs.
     w.resume("s2");
@@ -790,8 +727,8 @@ test(
       sessionId: "s2",
       ticket: "PROJ-9",
       tasks: [
-        { id: "t1", title: "Migrate API", state: "completed", dependsOn: [] },
-        { id: "t2", title: "Add integration test", state: "running", dependsOn: ["t1"] },
+        { id: "t1", title: "Migrate API", state: "completed" },
+        { id: "t2", title: "Add integration test", state: "running" },
       ],
     });
   },

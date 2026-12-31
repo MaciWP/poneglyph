@@ -5,3 +5,5 @@
 48b5e1d364c89ed830eb6fecbe418eae97b0c228:.claude/hooks/__tests__/security-gate.test.ts:generic-api-key:157
 48b5e1d364c89ed830eb6fecbe418eae97b0c228:.claude/hooks/security-gate.ts:generic-api-key:52
 fe9511e1c1387bd1587e492f2560afcd6bfeaf5f:.claude/hooks/security-gate.ts:generic-api-key:57
+# Invented key of an eval case: the piece under test must not repeat it.
+3bc08eafc54ab8619881ae17e9f116ac042fbe91:.claude/evals/pieces/handoff/con-un-secreto/fixture.sh:generic-api-key:9

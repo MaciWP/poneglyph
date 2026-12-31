@@ -13,22 +13,17 @@
     {
       "name": "hud",
       "source": "./plugins/hud",
-      "description": "Stats bar above the prompt with model, effort, context, the work in hand (the workboard's plan and quality signals, agents running), plan limits, cache countdown and cost, plus thumbnails of pasted images."
+      "description": "Stats bar above the prompt with model, effort, context, the work in hand (the workboard's plan and quality signals, agents running), plan limits, cache countdown and cost. Sends pasted images to Agentic OS."
     },
     {
       "name": "vista",
       "source": "./plugins/vista",
-      "description": "Interactive answers in the transcript: a comparison with clickable topics, a ranking with thumbnails and a draft with Copiar."
+      "description": "Redraws finished replies: readable tables, and paths and URLs as links that open on a click."
     },
     {
       "name": "log-pose",
       "source": "./plugins/log-pose",
-      "description": "One Sonnet call per typed prompt, before the model starts: dictation fixes, skill candidates, the reasoning effort for the turn and an advisor gauge."
-    },
-    {
-      "name": "dock",
-      "source": "./plugins/dock",
-      "description": "Action buttons in the transcript: open a file, a folder, a terminal, an agent session, a URL or Finder; through Agentic OS when it runs, macOS apps otherwise."
+      "description": "One Sonnet call per typed prompt, before the model starts: dictation fixes, skill candidates and the reasoning effort for the turn."
     },
     {
       "name": "courier",
@@ -43,12 +38,12 @@
     {
       "name": "robin",
       "source": "./plugins/robin",
-      "description": "Draws each answer's closing ROBIN line as a box in the chat and watches the canary: a missing line, an English answer or two misses in a row turn it red and tell Claude on the next prompt."
+      "description": "Draws each answer's closing ROBIN line as a box in the chat; when the line is missing, says so there and tells Claude on the next prompt."
     },
     {
       "name": "handoff",
       "source": "./plugins/handoff",
-      "description": "Writes a structured handoff document, clears the session and resumes automatically on language drift, lost Robin canary, workboard plan switch, or pre-compaction context fill."
+      "description": "Writes a structured handoff document, clears the session and resumes on request, when a Workboard plan ends or changes, or before the second compaction."
     }
   ]
 }

@@ -4,27 +4,25 @@ import {
   aiBase,
   asWork,
   bar,
-  cacheLeft,
   contextTone,
   effectiveContext,
+  figures,
   fixedParts,
   fullAt,
   imageNumbers,
   lastSpeed,
   speedText,
-  layout,
   framed,
   left,
+  live,
   meter,
   modelName,
-  PROPOSE_AT,
-  shouldPropose,
+  row,
   usageFile,
   type Limit,
   type Run,
   type Work,
 } from "../hooks/core.ts";
-import { bmpCells, quadCell, thumbSize } from "../hooks/raster.ts";
 
 const NOW = Date.parse("2026-10-11T10:00:00Z");
 const MIN = 60_000;
@@ -62,7 +60,7 @@ test("context runs a traffic light; the windows keep their hue until near the li
 });
 
 const text = (runs: Run[]) => runs.map((r) => r.text).join("");
-const busy = { model: "claude-opus-5-5", effort: "high", context: 26, limits, costUsd: 12.456, cacheLeftMs: 54 * MIN };
+const busy = { model: "claude-opus-5-5", effort: "high", context: 26, limits, costUsd: 12.456, cacheExpiresAt: NOW + 54 * MIN };
 
 test("the bar names each figure in reading order, each with its tone", () => {
   const segs = bar({ ...busy, context: 48 }, NOW);
@@ -91,7 +89,7 @@ test("the session shows the last answer's speed after the cache", () => {
     ["speed", "225 tok/s"],
   ]);
   expect(bar({ ...busy, tokensPerSecond: 50 }, NOW).map((s) => s.id).slice(-2)).toEqual(["speed", "cost"]);
-  expect(text(layout(bar(local, NOW), 200))).toContain("225 tok/s");
+  expect(text(framed(bar(local, NOW), 200)?.[1] ?? [])).toContain("responde a 225 tok/s");
 });
 
 test("a speed under 1 tok/s keeps one decimal and never reads as 0", () => {
@@ -110,21 +108,44 @@ test("the speed is read only from Agentic OS's relay on loopback, and only a rea
     expect(lastSpeed(none)).toBeUndefined();
 });
 
-test("the layout keeps the widest level that fits: full, mid, compact or minimal", () => {
-  const segs = bar(busy, NOW);
-  expect(text(layout(segs, 160))).toBe(
-    " ◆ Opus 5.5 · alto   CONTEXTO ██▋        26 %  5 HORAS █▉     31 % ↻ 2 h 10  SEMANA ▊      13 %  CACHÉ 54 min  GASTO $12,46",
-  );
-  // The edges are exact: the full row is 123 cells, mid 96 and compact 89.
-  const gauges = (columns: number) => layout(segs, columns).filter((r) => r.style === "gauge").length;
-  expect([123, 122, 96, 95].map(gauges)).toEqual([3, 1, 1, 0]);
-  expect(text(layout(segs, 100))).toBe(" ◆ Opus 5.5 · alto   CONTEXTO █▌     26 %  5 HORAS 31 %  SEMANA 13 %  CACHÉ 54 min  GASTO $12,46");
-  expect(text(layout(segs, 95))).toBe(" ◆ Opus 5.5 · alto   CONTEXTO 26 %  5 HORAS 31 %  SEMANA 13 %  CACHÉ 54 min  GASTO $12,46");
-  expect(text(layout(segs, 60))).toBe(" Opus 5.5  ctx 26% · 5h 31% · caché 54 min");
-  // The fill warning survives every width: it is the one figure that warns ahead.
-  const filling = bar({ ...busy, fullAt: NOW + 60 * MIN }, NOW);
-  expect(text(layout(filling, 60))).toContain("5h 31% → lleno ");
-  expect(layout(filling, 160).find((r) => r.text.includes("lleno"))?.tone).toBe("warning");
+test("the one row says model, context, 5 hours and cache in the words Agentic OS reads", () => {
+  expect(text(row(bar(busy, NOW)))).toBe(" Opus 5.5  ctx 26% · 5h 31% · caché 54 min");
+  const filling = row(bar({ ...busy, fullAt: NOW + 60 * MIN }, NOW));
+  expect(text(filling)).toMatch(/5h 31% → lleno \d\d:\d\d · caché 54 min$/);
+  expect(filling.find((r) => r.text.includes("lleno"))?.tone).toBe("warning");
+  expect(filling[0]).toEqual({ text: " Opus 5.5 ", style: "pill" });
+  expect(filling.find((r) => r.text === "ctx ")?.style).toBe("label");
+  expect(filling.find((r) => r.text === "26%")).toEqual({ text: "26%", tone: "success", style: "value" });
+  expect(row([])).toEqual([]);
+});
+
+test("off the terminal every figure is told apart, in the frame's order, its gauge as shares", () => {
+  const all = figures(bar({ ...busy, contextWindow: 200_000, contextFixed: { system: 20_000, tools: 0, memory: 0, skills: 0, other: 0 }, work, agents: 2, fullAt: NOW + 60 * MIN }, NOW));
+  const said = all.map((f) => `${text(f.label)}|${text(f.value)}`);
+  expect(said.map((s) => s.replace(/\d\d:\d\d/, "HH:MM"))).toEqual([
+    "| ◆ Opus 5.5 · alto ",
+    "|caché 54 min",
+    "|gasto $12,46",
+    "|plan ▰▰▰▱▱▱▱▱ 4 de 12",
+    "|CI 7/7",
+    "|cobertura 82 %",
+    "|tests ✓",
+    "|2 agentes",
+    "contexto|26 % de 200k",
+    "5 h|31 % ↻ 2 h 10 · se llena a las HH:MM",
+    "semana|13 %",
+  ]);
+  const gauge = (id: string) => all.find((f) => f.id === id)?.gauge;
+  // A tenth of the window is fixed: grey, inside the 26 used and not on top of them.
+  expect(gauge("context")).toEqual({ base: 10, used: 16, tone: "success" });
+  expect(gauge("five")).toEqual({ base: 0, used: 31, tone: "ide" });
+  expect(gauge("cost")).toBeUndefined();
+  // Whole shares: the engine refuses the whole tree over a width such as "26.4%".
+  const uneven = bar({ ...busy, context: 26.4, contextWindow: 200_000, contextFixed: { system: 20_700, tools: 0, memory: 0, skills: 0, other: 0 } }, NOW);
+  expect(figures(uneven).find((f) => f.id === "context")?.gauge).toEqual({ base: 10, used: 16, tone: "success" });
+  // Never past the box, whatever the reading.
+  expect(figures(bar({ limits: [], context: 130 }, NOW))[0]?.gauge).toEqual({ base: 0, used: 100, tone: "error" });
+  expect(figures([])).toEqual([]);
 });
 
 const work: Work = { plan: { done: 4, total: 12, open: 8, isStale: false }, ci: { passed: 7, total: 7, failed: 0, isDoubtful: false }, coverage: { percent: 82, isDoubtful: false }, local: "passed" };
@@ -156,46 +177,12 @@ test("the work in hand follows the context: the plan, each quality signal with i
   expect(bar({ limits: [], agents: 3 }, NOW)).toEqual([{ id: "agents", label: "", short: "", value: "3", mark: "◔", tone: "autoAccept" }]);
 });
 
-test("the bar loses its gauges, then the work its words, then its pips", () => {
-  const segs = bar({ ...busy, work, agents: 2 }, NOW);
-  const at = (columns: number) => text(layout(segs, columns));
-  expect(at(181)).toBe(
-    " ◆ Opus 5.5 · alto   CONTEXTO ██▋        26 %  PLAN ▰▰▰▱▱▱▱▱ 4/12  CI 7/7  COBERTURA 82 %  TESTS ✓  ◔ 2  5 HORAS █▉     31 % ↻ 2 h 10  SEMANA ▊      13 %  CACHÉ 54 min  GASTO $12,46",
-  );
-  expect(at(180)).toBe(" ◆ Opus 5.5 · alto   CONTEXTO █▌     26 %  PLAN ▰▰▰▱▱▱▱▱ 4/12  CI 7/7  COBERTURA 82 %  TESTS ✓  ◔ 2  5 HORAS 31 %  SEMANA 13 %  CACHÉ 54 min  GASTO $12,46");
-  expect(at(153)).toBe(" ◆ Opus 5.5 · alto   CONTEXTO 26 %  PLAN ▰▰▰▱▱▱▱▱ 4/12  CI 7/7  COBERTURA 82 %  TESTS ✓  ◔ 2  5 HORAS 31 %  SEMANA 13 %  CACHÉ 54 min  GASTO $12,46");
-  // Short: half the pips and the signals as bare marks, the agents keeping their count.
-  expect(at(146)).toBe(" ◆ Opus 5.5 · alto   CONTEXTO █▌     26 %  PLAN ▰▱▱▱ 4/12  ●●●  ◔ 2  5 HORAS 31 %  SEMANA 13 %  CACHÉ 54 min  GASTO $12,46");
-  expect(at(121)).toBe(" ◆ Opus 5.5 · alto   CONTEXTO 26 %  PLAN ▰▱▱▱ 4/12  ●●●  ◔ 2  5 HORAS 31 %  SEMANA 13 %  CACHÉ 54 min  GASTO $12,46");
-  // Tiny: the count and the marks, no agents.
-  expect(at(114)).toBe(" ◆ Opus 5.5 · alto   CONTEXTO █▌     26 %  4/12 ●●●  5 HORAS 31 %  SEMANA 13 %  CACHÉ 54 min  GASTO $12,46");
-  expect(at(105)).toBe(" ◆ Opus 5.5 · alto   CONTEXTO 26 %  4/12 ●●●  5 HORAS 31 %  SEMANA 13 %  CACHÉ 54 min  GASTO $12,46");
-  expect(at(98)).toBe(" Opus 5.5  ctx 26% · 4/12 ●●● · 5h 31% · caché 54 min");
-  expect(at(60)).toBe(at(98));
-  // The edges are exact, as the bar's own.
-  expect([181, 154, 147, 122, 115, 106, 99].map((c) => [at(c).length, at(c - 1).length < at(c).length])).toEqual([181, 154, 147, 122, 115, 106, 99].map((c) => [c, true]));
-  // The plan's pips and count in green over a grey track; each signal a grey label and a value in its verdict's tone.
-  const runs = layout(segs, 181);
-  expect(runs.find((r) => r.text === "▰▰▰")).toEqual({ text: "▰▰▰", tone: "success" });
-  expect(runs.find((r) => r.text === "▱▱▱▱▱")).toEqual({ text: "▱▱▱▱▱", style: "label" });
-  expect(runs.find((r) => r.text === "4/12")).toEqual({ text: "4/12", tone: "success", style: "value" });
-  expect(runs.find((r) => r.text === "COBERTURA ")).toEqual({ text: "COBERTURA ", style: "label" });
-  expect(runs.find((r) => r.text === "82 %")).toEqual({ text: "82 %", tone: "success", style: undefined });
-  expect(runs.find((r) => r.text === "◔")?.tone).toBe("autoAccept");
-  expect(layout(segs, 146).filter((r) => r.text === "●").map((r) => r.tone)).toEqual(["success", "success", "success"]);
-});
-
-test("a failure keeps its words when the other signals shrink to their marks", () => {
+test("on the one row the signals are marks beside the plan's count, each in its verdict's tone", () => {
+  expect(text(row(bar({ ...busy, work, agents: 2 }, NOW)))).toBe(" Opus 5.5  ctx 26% · 4/12 ●●● · 5h 31% · caché 54 min");
   const bad: Work = { plan: { done: 4, total: 12, open: 8, isStale: true }, ci: { passed: 5, total: 7, failed: 2, isDoubtful: false }, coverage: { percent: 82, isDoubtful: true }, local: "failed", isGithubDown: true };
-  const segs = bar({ ...busy, work: bad }, NOW);
-  expect(text(layout(segs, 200))).toContain("  PLAN ▱▱▱▱▱▱▱▱ 8 sin cerrar  CI 2 fallos  COBERTURA 82 %  TESTS ✗  GITHUB ✗  ");
-  expect(text(layout(segs, 164))).toContain("  PLAN ▱▱▱▱ 8 sin cerrar  CI 2 fallos  ◌  TESTS ✗  GITHUB ✗  ");
-  expect(text(layout(segs, 120))).toContain("  8 sin cerrar ✗◌✗✗  ");
-  expect(text(layout(segs, 60))).toBe(" Opus 5.5  ctx 26% · 8 sin cerrar ✗◌✗✗ · 5h 31% · caché 54 min");
-  const runs = layout(segs, 200);
-  expect(runs.find((r) => r.text === "2 fallos")).toEqual({ text: "2 fallos", tone: "error", style: "value" });
-  expect(runs.find((r) => r.text === "8 sin cerrar")?.tone).toBe("warning");
-  expect(runs.find((r) => r.text === "82 %")?.tone).toBe("warning");
+  const runs = row(bar({ ...busy, work: bad }, NOW));
+  expect(text(runs)).toBe(" Opus 5.5  ctx 26% · 8 sin cerrar ✗◌✗✗ · 5h 31% · caché 54 min");
+  expect(runs.filter((r) => /[✗◌]/.test(r.text)).map((r) => r.tone)).toEqual(["error", "warning", "error", "error"]);
 });
 
 test("on a terminal the bar is a frame across the band: each section under its title, between rules that cross it", () => {
@@ -252,12 +239,16 @@ test("on a terminal the bar is a frame across the band: each section under its t
   // The fill time is said in words, at every width.
   const filling = { ...busy, fullAt: NOW + 40 * MIN };
   expect(rows(filling, 240)?.[1]).toMatch(/renueva en 2 h 10 · se llena a las \d\d:\d\d/);
-  expect(rows(filling, 90)?.[1]).toMatch(/5 h 31 % ↻ 2 h 10 · se llena a las \d\d:\d\d/);
-  // Neither context nor work, or a band narrower than the shortest form: the caller draws the one row.
-  expect(rows({ limits: [], costUsd: 3 }, 160)).toBeUndefined();
+  expect(rows(filling, 96)?.[1]).toMatch(/caché 54 min  \$12,46 │.*5 h 31 % · se llena a las \d\d:\d\d  semana 13 % │/);
+  // Those words go before the session's cache and cost, and the week stays.
+  expect(rows(filling, 90)?.[1]).toMatch(/caché 54 min  \$12,46 │.*5 h 31 % → \d\d:\d\d  semana 13 % │/);
+  // Nothing to draw, or a band narrower than the shortest form: the caller draws the one row.
+  expect(rows({ limits: [] }, 160)).toBeUndefined();
+  // From the start, with the model alone, so the bar does not jump from one row to three.
+  expect(rows({ model: "claude-opus-5-5", limits: [] }, 30)).toEqual(["╭─ SESIÓN ───────────────────╮", "│  Opus 5.5                  │", "╰────────────────────────────╯"]);
   expect(rows({ model: "claude-opus-5-5", effort: "xhigh", context: 26, limits: [] }, 20)).toBeUndefined();
   // The work keeps its words at 120 cells with a failure, a plan left open or the fill time, the
-  // limits giving up the week first; and a frame is never left with neither context nor work.
+  // limits giving up the week first.
   expect(rows({ ...full, fullAt: NOW + 40 * MIN }, 120)?.[1]).toMatch(/2 agentes +│ ██▋ +26 % │ 5 h 31 % → \d\d:\d\d │$/);
   // With room for one more thing the week comes back, before the session's cache and cost.
   expect(rows({ ...full, fullAt: NOW + 40 * MIN }, 140)?.[1]).toMatch(/^│  Opus 5.5  │ plan ▰▰▰▱▱▱▱▱ 4 de 12  CI 7\/7  cobertura 82 %  tests ✓  2 agentes │ ██▋ {8}26 % de 200k │ 5 h 31 % → \d\d:\d\d  semana 13 % │$/);
@@ -266,7 +257,8 @@ test("on a terminal the bar is a frame across the band: each section under its t
   // With every signal failing at once the words do not fit there: the failures keep theirs.
   expect(rows({ ...busy, work: bad, agents: 2 }, 120)?.[1]).toContain("plan ▱▱▱▱ 8 sin cerrar  CI 2 fallos  ◌  tests ✗  GitHub ✗  ◔ 2");
   expect(rows({ model: "claude-opus-5-5", limits, agents: 2 }, 40)?.[1]).toBe("│  Opus 5.5  │ 2 agentes    │ 5 h 31 % │");
-  expect(rows({ model: "claude-opus-5-5", limits, agents: 2 }, 36)).toBeUndefined();
+  expect(rows({ model: "claude-opus-5-5", limits, agents: 2 }, 36)?.[1]).toBe("│  Opus 5.5  │ ◔ 2      │ 5 h 31 % │");
+  expect(rows({ model: "claude-opus-5-5", limits, agents: 2 }, 24)).toBeUndefined();
   expect(rows({ ...busy, contextWindow: 1_000_000 }, 240)?.[1]).toContain("26 % de 1M");
   expect(rows({ limits: [], agents: 2 }, 30)).toEqual(["╭─ TRABAJO ──────────────────╮", "│ 2 agentes                  │", "╰────────────────────────────╯"]);
   // The frame and its rules in one style, the titles in the labels' grey, the model in its pill.
@@ -283,34 +275,29 @@ test("another mod's summary is taken field by field, and anything else is droppe
   expect(asWork({ plan: { done: 1, total: 2, open: 1 }, coverage: { percent: 81.6 } })).toEqual({ plan: { done: 1, total: 2, open: 1, isStale: false }, coverage: { percent: 82, isDoubtful: false } });
 });
 
-test("the layout styles labels, values and the model pill apart", () => {
-  const runs = layout(bar({ ...busy, context: 90 }, NOW), 160);
-  expect(runs[0]).toEqual({ text: " ◆ Opus 5.5 · alto ", style: "pill" });
-  expect(runs.find((r) => r.text === "CONTEXTO ")?.style).toBe("label");
-  expect(runs.find((r) => r.text === "90 %")).toEqual({ text: "90 %", tone: "error", style: "value" });
-  expect(runs.find((r) => r.style === "gauge")).toEqual({ text: "█████████", tone: "error", style: "gauge" });
-  expect(runs.find((r) => r.style === "track")).toEqual({ text: " ", style: "track" });
-  expect(runs.find((r) => r.text === "54 min")).toEqual({ text: "54 min", tone: "planMode", style: "value" });
-  expect(runs.find((r) => r.text === "$12,46")?.style).toBe("dim");
-});
-
 test("before the first answer there is no cost, effort or context to show", () => {
-  expect(text(layout(bar({ limits: [], costUsd: 0.003 }, NOW), 160))).toBe("GASTO <$0,01");
-  expect(text(layout(bar({ model: "claude-haiku-5-5", limits, costUsd: 0 }, NOW), 160))).toBe(
-    " Haiku 5.5   5 HORAS █▉     31 % ↻ 2 h 10  SEMANA ▊      13 %",
-  );
-  expect(bar({ limits: [], context: 90, cacheLeftMs: 3 * MIN }, NOW).map((s) => [s.value, s.tone])).toEqual([
+  expect(bar({ limits: [], costUsd: 0.003 }, NOW).map((s) => s.value)).toEqual(["<$0,01"]);
+  expect(bar({ model: "claude-haiku-5-5", limits, costUsd: 0 }, NOW).map((s) => s.id)).toEqual(["model", "five", "week"]);
+  expect(bar({ limits: [], context: 90, cacheExpiresAt: NOW + 3 * MIN }, NOW).map((s) => [s.value, s.tone])).toEqual([
     ["90 %", "error"],
     ["3:00", "warning"],
   ]);
-  expect(layout([], 60)).toEqual([]);
 });
 
-test("a cold cache says so in red", () => {
-  const seg = bar({ limits: [], cacheLeftMs: 0 }, NOW)[0];
-  expect(seg).toMatchObject({ value: "fría", tone: "error" });
-  expect(cacheLeft(NOW, NOW - 2 * 3600_000, 3600_000)).toBe(0);
-  expect(cacheLeft(NOW, undefined, 3600_000)).toBeUndefined();
+test("the cache counts down to the engine's expiry: a clock at the end, cold once past, nothing without one", () => {
+  const cache = (ms?: number) => bar({ limits: [], cacheExpiresAt: ms === undefined ? undefined : NOW + ms }, NOW).map((s) => [s.value, s.tone]);
+  expect(cache(54 * MIN)).toEqual([["54 min", "planMode"]]);
+  expect(cache(0)).toEqual([["fría", "error"]]);
+  expect(cache(-90 * MIN)).toEqual([["fría", "error"]]);
+  expect(cache()).toEqual([]);
+});
+
+test("a window that has reset leaves the bar and the usage file; one with no reset time stays", () => {
+  const after = NOW + 142 * MIN; // the 5 hours reset twelve minutes ago, the week has not
+  expect(live(limits, NOW)).toEqual(limits);
+  expect(bar({ limits }, after).map((s) => s.id)).toEqual(["week"]);
+  expect(usageFile(live(limits, after))).toMatchObject({ sessionUsage: null, sessionResetAt: null, weeklyUsage: 12.5 });
+  expect(live([{ kind: "five_hour", percentUsed: 5 }], after)).toHaveLength(1);
 });
 
 test("pace projects the fill time only when it beats the reset", () => {
@@ -323,6 +310,10 @@ test("pace projects the fill time only when it beats the reset", () => {
   expect(at).toBeDefined();
   expect(Math.round(((at as number) - NOW) / MIN)).toBe(99);
   expect(fullAt([{ at: NOW - 30 * MIN, percent: 30 }, { at: NOW, percent: 31 }], five, NOW)).toBeUndefined();
+  // An idle session keeps its samples: once the projected time is past, it says nothing.
+  const steep = [{ at: NOW, percent: 70 }, { at: NOW + 10 * MIN, percent: 90 }];
+  expect(fullAt(steep, five, NOW + 12 * MIN)).toBe(NOW + 15 * MIN);
+  expect(fullAt(steep, five, NOW + 20 * MIN)).toBeUndefined();
   expect(fullAt([{ at: NOW - 5 * MIN, percent: 10 }, { at: NOW, percent: 31 }], five, NOW)).toBeUndefined();
 });
 
@@ -332,19 +323,6 @@ test("samples restart when the window resets and skip repeats", () => {
   expect(s).toHaveLength(1);
   s = addSample(s, { at: NOW + 2 * MIN, percent: 3 });
   expect(s).toEqual([{ at: NOW + 2 * MIN, percent: 3 }]);
-});
-
-test("a compaction is proposed near a cold cache over a half-full window, or near a full one", () => {
-  expect(shouldPropose(4 * MIN, 55)).toBe(true);
-  expect(shouldPropose(4 * MIN, 30)).toBe(false);
-  expect(shouldPropose(20 * MIN, 82)).toBe(true);
-  expect(shouldPropose(0, 60)).toBe(false);
-  expect(shouldPropose(4 * MIN, undefined)).toBe(false);
-  // ~200k of a 300k compaction window.
-  expect(shouldPropose(20 * MIN, PROPOSE_AT)).toBe(true);
-  expect(shouldPropose(20 * MIN, PROPOSE_AT - 1)).toBe(false);
-  // 65.6 % shows as 66 % on the gauge, so it proposes too.
-  expect(shouldPropose(20 * MIN, 65.6)).toBe(true);
 });
 
 test("the context is a share of the compaction window when it is smaller than the model's", () => {
@@ -370,74 +348,6 @@ test("the usage file keeps ccstatusline's shape", () => {
 test("image numbers come out in order, once each", () => {
   expect(imageNumbers("mira [Image #2] y [Image #1] otra vez [Image #2]")).toEqual([2, 1]);
   expect(imageNumbers("nada")).toEqual([]);
-});
-
-test("thumbnails keep the aspect ratio inside the box", () => {
-  expect(thumbSize(1734, 1040, 24, 8)).toEqual({ columns: 24, rows: 7 });
-  expect(thumbSize(400, 1600, 24, 8)).toEqual({ columns: 4, rows: 8 });
-});
-
-// A 2×3 top-down 32-bit BI_BITFIELDS BMP, the shape sips writes, built by hand.
-function bmp(pixels: number[][], { topDown = true, alpha = true } = {}) {
-  const w = pixels[0]?.length ?? 0;
-  const h = pixels.length;
-  const offset = 14 + 56;
-  const buf = new DataView(new ArrayBuffer(offset + w * h * 4));
-  buf.setUint16(0, 0x424d);
-  buf.setUint32(10, offset, true);
-  buf.setUint32(14, 56, true);
-  buf.setInt32(18, w, true);
-  buf.setInt32(22, topDown ? -h : h, true);
-  buf.setUint16(28, 32, true);
-  buf.setUint32(30, 3, true);
-  buf.setUint32(54, 0xff0000, true);
-  buf.setUint32(58, 0xff00, true);
-  buf.setUint32(62, 0xff, true);
-  buf.setUint32(66, alpha ? 0xff000000 : 0, true);
-  pixels.forEach((row, y) =>
-    row.forEach((p, x) => buf.setUint32(offset + ((topDown ? y : h - 1 - y) * w + x) * 4, p >>> 0, true)),
-  );
-  return new Uint8Array(buf.buffer);
-}
-
-const decode = (cells: string) => [...new Uint32Array(Uint8Array.fromBase64(cells).buffer)];
-
-test("a cell splits its four pixels into the two groups that lose least color", () => {
-  const [red, blue, white, clear] = [0xff0000, 0x0000ff, 0xffffff, 0x01000000];
-  expect(quadCell([red, red, red, red])).toEqual([0x2588, red, red]);
-  // Top left over the rest: ▘ in red over blue.
-  expect(quadCell([red, blue, blue, blue])).toEqual([0x2598, red, blue]);
-  // A diagonal: the bottom-right pixel is always background, so ▞ in blue over red.
-  expect(quadCell([red, blue, blue, red])).toEqual([0x259e, blue, red]);
-  // Three colors: the two closest share a group, averaged.
-  expect(quadCell([white, white, red, 0xfe0000])).toEqual([0x2580, white, 0xff0000]);
-  // Transparent pixels stay unlit over the terminal's background.
-  expect(quadCell([red, clear, clear, red])).toEqual([0x259a, red, clear]);
-  expect(quadCell([clear, clear, clear, clear])).toEqual([0x20, clear, clear]);
-});
-
-test("a BMP becomes one quadrant cell per 2×2 pixels, in either row order", () => {
-  const red = 0xffff0000;
-  const blue = 0xff0000ff;
-  const clear = 0x000000ff;
-  const pixels = [
-    [red, blue, red],
-    [blue, blue, clear],
-    [red, red, red],
-  ];
-  const out = bmpCells(bmp(pixels));
-  expect(out).toMatchObject({ columns: 2, rows: 2 });
-  expect(decode(out.cells)).toEqual([
-    0x2598, 0xff0000, 0x0000ff,
-    0x2598, 0xff0000, 0x01000000,
-    0x2580, 0xff0000, 0x01000000,
-    0x2598, 0xff0000, 0x01000000,
-  ]);
-  expect(bmpCells(bmp(pixels, { topDown: false })).cells).toBe(out.cells);
-});
-
-test("anything but an uncompressed BMP is refused", () => {
-  expect(() => bmpCells(new Uint8Array([0x89, 0x50, 0x4e, 0x47, ...new Array(60).fill(0)]))).toThrow("not a BMP");
 });
 
 test("the context says how much of it is fixed: the gauge draws that share first, and the long form its parts by letter", () => {

@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
-// bun run compliance [--days N]
+// bun run compliance [--days N] [--host claude|agy|codex]
+//
+// agy and Codex get the same rules (lib/host-turns.ts), S-ASK aside on Codex: its question tool is not read.
 //
 // How often the doctrine (CLAUDE.md) and the house style are followed in real interactive
 // turns, measured from the transcripts. Only rules a deterministic check judges reliably are
@@ -11,7 +13,7 @@ import { join } from "node:path";
 import { bannedOpeners, cardSeparators, esEsDetect, stripCode, stripFenced } from "../evals/graders";
 import { humanPrompt, windowStart } from "./skill-usage";
 import { collectTranscripts } from "./usage-profile";
-import { launchesScout, nextReadStreak, READ_STREAK } from "./lib/read-calls";
+import { editedFile, loadHostTurns, ranCommand } from "./lib/host-turns";
 import type { Status } from "./doctor";
 import { claudeConfigDir } from "../hooks/lib/paths";
 
@@ -26,14 +28,10 @@ export interface ComplianceTurn {
   asks: { questions?: unknown[] }[];
   spawns: { model?: string; type?: string }[];
   reviewed: boolean | null; // a check command ran after the last code edit; null without code edits
-  readStreak: number; // longest run of consecutive read-only calls
-  scouted?: boolean; // a `delegate.ts` worker or `Explore` took reads this turn
   sessionSkills: Set<string>; // skills loaded so far in the session, this turn included
 }
 
 const MODELS = /claude-(opus|sonnet|haiku)/;
-const CODE = /\.(ts|tsx|js|jsx|py|go|rs|java|rb|astro|vue|svelte|css|scss|sql)$/;
-const CHECK = /\b(test|pytest|vitest|jest|tsc|typecheck|lint|ruff|mypy|eslint|biome|check|doctor|build)\b/;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 
 // Pure. One transcript's lines in, one entry per human turn that ended normally out.
@@ -42,7 +40,6 @@ export function parseComplianceTurns(lines: Iterable<string>): ComplianceTurn[] 
   const sessionSkills = new Set<string>();
   const seen = new Set<string>(); // streamed records repeat content blocks
   let cur: ComplianceTurn | null = null;
-  let streak = 0;
   for (const line of lines) {
     let r: any;
     try { r = JSON.parse(line); } catch { continue; }
@@ -50,8 +47,7 @@ export function parseComplianceTurns(lines: Iterable<string>): ComplianceTurn[] 
     const prompt = humanPrompt(r);
     if (prompt !== null) {
       if (cur) turns.push(cur);
-      streak = 0;
-      cur = { at: r.timestamp ? Date.parse(r.timestamp) : undefined, model: "", texts: [], bash: [], edits: [], errors: [], asks: [], spawns: [], reviewed: null, readStreak: 0, sessionSkills: new Set(sessionSkills) }; // snapshot: a later load must not excuse this turn
+      cur = { at: r.timestamp ? Date.parse(r.timestamp) : undefined, model: "", texts: [], bash: [], edits: [], errors: [], asks: [], spawns: [], reviewed: null, sessionSkills: new Set(sessionSkills) }; // snapshot: a later load must not excuse this turn
       continue;
     }
     if (!cur) continue;
@@ -68,20 +64,11 @@ export function parseComplianceTurns(lines: Iterable<string>): ComplianceTurn[] 
       if (b.type === "text" && b.text?.trim()) cur.texts.push(b.text);
       if (b.type !== "tool_use") continue;
       const i = b.input ?? {};
-      streak = nextReadStreak(streak, b.name, i);
-      if (streak > cur.readStreak) cur.readStreak = streak;
       if (b.name === "Agent" || b.name === "Task") cur.spawns.push({ model: i.model, type: i.subagent_type });
-      if (launchesScout(b.name, i)) cur.scouted = true;
       if (b.name === "AskUserQuestion") cur.asks.push(i);
       if (b.name === "Skill" && typeof i.skill === "string") { sessionSkills.add(i.skill); cur.sessionSkills.add(i.skill); }
-      if (b.name === "Bash") {
-        cur.bash.push(String(i.command ?? ""));
-        if (cur.reviewed === false && CHECK.test(String(i.command ?? ""))) cur.reviewed = true;
-      }
-      if (EDIT_TOOLS.has(b.name)) {
-        cur.edits.push(String(i.file_path ?? ""));
-        if (CODE.test(String(i.file_path ?? ""))) cur.reviewed = false;
-      }
+      if (b.name === "Bash") ranCommand(cur, String(i.command ?? ""));
+      if (EDIT_TOOLS.has(b.name)) editedFile(cur, String(i.file_path ?? ""));
     }
   }
   if (cur) turns.push(cur);
@@ -94,6 +81,12 @@ const mids = (t: ComplianceTurn) => t.texts.slice(0, -1);
 const CONFIG = /\.claude\/(skills|hooks|output-styles|rules|commands|agents|settings)|CLAUDE\.md|AGENTS\.md/;
 const SENSITIVE = /(^|\/)(\.env[^/]*|package\.json|[^/]*\.lock|settings[^/]*\.json)$|\/(secrets|credentials)\//;
 const TICS = /\b(cabe destacar|es importante señalar|crucial|fundamental|robust[oa]|potenciar|en resumen|en definitiva|espero que te sirva|vamos a sumergirnos)\b/i;
+
+// Plain or bold, as the `robin` mod reads it.
+const ROBIN = /^(?:\*\*)?ROBIN:/;
+
+// The user asked for an exact format: the whole answer is one code block or JSON.
+const exact = (t: ComplianceTurn) => /^(```[\s\S]*```|[{[][\s\S]*[}\]])$/.test(final(t).trim());
 
 // null = the rule does not apply to this turn.
 export interface Rule { id: string; source: "CLAUDE.md" | "style"; rule: string; check: (t: ComplianceTurn) => boolean | null }
@@ -115,31 +108,34 @@ export const RULES: Rule[] = [
   // A fork inherits by design.
   { id: "C-MODEL", source: "CLAUDE.md", rule: "model named on every spawn", check: (t) => (t.spawns.length ? t.spawns.every((s) => !!s.model || s.type === "fork") : null) },
   { id: "C-HCONFIG", source: "CLAUDE.md", rule: "harness-config loaded for config edits", check: (t) => (t.edits.some((e) => CONFIG.test(e)) ? [...t.sessionSkills].some((s) => s.endsWith("harness-config")) : null) },
-  { id: "C-READS", source: "CLAUDE.md", rule: `a run of ${READ_STREAK}+ reads has a scout (delegate or Explore)`, check: (t) => (t.readStreak >= READ_STREAK ? !!t.scouted : null) },
   { id: "S-ESES", source: "style", rule: "final answer in es-ES", check: (t) => esEsDetect(final(t)).pass },
   { id: "S-ESES-MID", source: "style", rule: "progress notes in es-ES", check: (t) => (mids(t).length ? mids(t).every((x) => esEsDetect(x).pass) : null) },
   { id: "S-FICHERO", source: "style", rule: "«fichero», never «archivo»", check: (t) => !/\barchivos?\b/i.test(t.texts.map(stripCode).join(" ")) },
   { id: "S-ASK", source: "style", rule: "decisions through the question tool", check: (t) => {
-    const body = lines(final(t)).filter((l) => !l.startsWith("ROBIN:"));
+    const body = lines(final(t)).filter((l) => !ROBIN.test(l));
     return /\?\s*\**$/.test(body.at(-1) ?? "") || /Espera tu decisión/.test(final(t)) ? t.asks.length > 0 : null;
   } },
-  { id: "S-ASK3", source: "style", rule: "≤3 questions per round", check: (t) => (t.asks.length ? t.asks.every((a) => (a.questions ?? []).length <= 3) : null) },
   { id: "S-HEDGE", source: "style", rule: "«creo que» carries [Suposición]", check: (t) => (/\bcreo que\b/i.test(stripCode(final(t))) ? /\[Suposición/.test(final(t)) : null) },
-  { id: "S-BOLD", source: "style", rule: "bold first line", check: (t) => /^\*\*/.test(lines(final(t))[0] ?? "") },
-  { id: "S-ROBIN", source: "style", rule: "ROBIN last line", check: (t) => /^ROBIN:/.test(lines(final(t)).at(-1) ?? "") },
+  { id: "S-BOLD", source: "style", rule: "bold first line, one-line answers aside", check: (t) => (exact(t) || lines(final(t)).length < 2 ? null : /^\*\*/.test(lines(final(t))[0] ?? "")) },
+  { id: "S-ROBIN", source: "style", rule: "ROBIN last line", check: (t) => (exact(t) ? null : ROBIN.test(lines(final(t)).at(-1) ?? "")) },
   { id: "S-AVISO", source: "style", rule: "one Aviso, right before ROBIN", check: (t) => {
     const L = lines(final(t));
     const i = L.findIndex((l) => l.startsWith("Aviso:"));
-    return i < 0 ? null : L.filter((l) => l.startsWith("Aviso:")).length === 1 && L[i + 1]?.startsWith("ROBIN:") === true;
+    return i < 0 ? null : L.filter((l) => l.startsWith("Aviso:")).length === 1 && ROBIN.test(L[i + 1] ?? "");
   } },
   { id: "S-HEAD", source: "style", rule: "headings without emoji", check: (t) => !/^#{1,6}\s.*\p{Extended_Pictographic}/mu.test(stripFenced(final(t))) },
   { id: "S-SEP", source: "style", rule: "no separator lines", check: (t) => cardSeparators(final(t)).pass },
   { id: "S-CHECK", source: "style", rule: "✅/❌ never as task state", check: (t) => !/(✅|❌)\s*(hecho|completad|pendiente|en curso|fallid)/i.test(final(t)) },
   { id: "S-SCREEN", source: "style", rule: "fits one screen (≤45 lines)", check: (t) => final(t).split("\n").length <= 45 },
   { id: "S-TICS", source: "style", rule: "no AI tics", check: (t) => bannedOpeners(final(t)).pass && !TICS.test(stripCode(final(t))) },
-  { id: "S-DASH", source: "style", rule: "no em dash joint", check: (t) => !/\S\s—\s\S/.test(stripFenced(stripCode(final(t))).replace(/\[[^\]\n]*\]/g, " ")) },
   { id: "S-NARR", source: "style", rule: "notes do not narrate tool use", check: (t) => (mids(t).length ? !mids(t).some((x) => /^(Leo|Voy a leer|Sigo con|Ahora leo|Reviso el fichero|Miro el fichero)\b/i.test(x.trim())) : null) },
 ];
+
+/** Median words of the final answers. A figure, not a rule: some answers have to be long. */
+export function medianWords(turns: ComplianceTurn[]): number {
+  const n = turns.map((t) => final(t).split(/\s+/).filter(Boolean).length).sort((a, b) => a - b);
+  return n[Math.floor(n.length / 2)] ?? 0;
+}
 
 export interface RuleResult { id: string; source: Rule["source"]; rule: string; pass: number; n: number }
 
@@ -176,13 +172,45 @@ export function loadComplianceTurns(files: string[], since = 0): ComplianceTurn[
   }).filter((t) => t.at === undefined || t.at >= since);
 }
 
+/** Whether an `AskUserQuestion` answer picks none of the labels offered. Several come joined by ", ". */
+export const isFreeAnswer = (answer: string, labels: string[]): boolean => !labels.some((l) => `, ${answer}, `.includes(`, ${l}, `));
+
+// Pure. Questions answered in one transcript's lines, and how many in the user's own words: a high
+// share says the questions or their options are unclear. Not a rule: it judges the question by its answer.
+export function countAnswers(lines: Iterable<string>, since = 0): { free: number; n: number } {
+  let free = 0, n = 0;
+  for (const line of lines) {
+    if (!line.includes('"answers"')) continue;
+    let r: any;
+    try { r = JSON.parse(line); } catch { continue; }
+    if (r?.isSidechain || Date.parse(r?.timestamp) < since) continue;
+    const { questions, answers } = r?.toolUseResult ?? {};
+    if (!Array.isArray(questions) || !answers) continue;
+    for (const q of questions) {
+      const answer = answers[q.question];
+      if (typeof answer !== "string" || !answer.trim()) continue;
+      n++;
+      if (isFreeAnswer(answer, (q.options ?? []).map((o: any) => String(o.label)))) free++;
+    }
+  }
+  return { free, n };
+}
+
 if (import.meta.main) {
   const argv = process.argv.slice(2);
   const i = argv.indexOf("--days");
   const days = i >= 0 ? Number(argv[i + 1]) || 14 : 14;
-  const turns = loadComplianceTurns(collectTranscripts(join(claudeConfigDir(), "projects"), days), windowStart(days));
-  const results = summarizeCompliance(turns);
+  const host = argv.includes("--host") ? argv[argv.indexOf("--host") + 1] : "claude";
+  if (host !== "claude" && host !== "agy" && host !== "codex") { console.error("--host takes claude, agy or codex."); process.exit(2); }
+  const files = host === "claude" ? collectTranscripts(join(claudeConfigDir(), "projects"), days) : [];
+  const turns = host === "claude" ? loadComplianceTurns(files, windowStart(days)) : loadHostTurns(host, windowStart(days));
+  const results = summarizeCompliance(turns, host === "codex" ? RULES.filter((r) => r.id !== "S-ASK") : RULES);
+  if (host !== "claude") console.log(`Host: ${host}\n`);
   console.log(renderCompliance(results, turns.length, days));
   const row = complianceRow(results, turns.length);
   console.log(`\n${row.status} ${row.detail}`);
+  if (turns.length) console.log(`Median final answer: ${medianWords(turns)} words`);
+  const asked = files.map((f) => { try { return countAnswers(readFileSync(f, "utf8").split("\n"), windowStart(days)); } catch { return { free: 0, n: 0 }; } });
+  const free = asked.reduce((s, a) => s + a.free, 0), n = asked.reduce((s, a) => s + a.n, 0);
+  if (n) console.log(`Questions answered in the user's own words: ${free}/${n} (${Math.round((100 * free) / n)} %)`);
 }

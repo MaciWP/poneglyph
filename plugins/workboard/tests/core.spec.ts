@@ -5,10 +5,11 @@ import {
   isPlanCompleted,
   isPlanSwitch,
   publish,
-  reconcileAgents,
   bridgeSession,
   checkExit,
   checkName,
+  recordCheck,
+  promptLine,
   CHECK_FRESH_MS,
   planAlerts,
   planSummary,
@@ -20,28 +21,38 @@ import {
   staleBoards,
   pruneDue,
   PRUNE_EVERY_MS,
+  KEEP_MS,
   STALE_PLAN_MS,
 } from "../hooks/core.ts";
 
-test("decisions were removed: the tool refuses them and the bridge gets an empty list", () => {
-  const s = initialState("s", "/repo");
-  expect(() =>
-    publish(s, { decisions: [{ id: "d", question: "Which?", options: ["A"], blocking: true }] }),
-  ).toThrow("Decisions were removed: ask the user with AskUserQuestion");
-  expect(bridgeSession(s).decisions).toEqual([]);
-  expect("decisions" in s).toBe(false);
-});
-test("a completed task does not pass checks, and the bridge sends no robin line", () => {
-  const s = publish(initialState("s", "/repo"), {
-    tasks: [{ id: "t", title: "Build", state: "completed" }],
+test("the bridge sends every key Agentic OS requires and nothing but the plan in them", () => {
+  const s = publish(initialState("s", "/repo"), { ticket: "ABC-1", tasks: [{ id: "f", title: "F", state: "running" }, { id: "t", title: "T", parent: "f" }] });
+  expect(bridgeSession(s, true)).toEqual({
+    version: 1,
+    sessionId: "s",
+    cwd: "/repo",
+    ticket: "ABC-1",
+    tasks: [{ id: "f", title: "F", state: "running" }, { id: "t", title: "T", state: "pending" }],
+    decisions: [],
+    checks: [],
+    agents: [],
+    working: true,
+    robin: null,
+    failure: null,
   });
-  expect(s.checks).toEqual([]);
-  expect(bridgeSession(s).robin).toBeNull();
 });
-test("missing agent from a snapshot becomes unknown, not completed", () => {
-  const s = initialState("s", "/repo");
-  s.agents = [{ id: "a", title: "Worker", state: "running" }];
-  expect(reconcileAgents(s.agents, [])[0]?.state).toBe("unknown");
+test("a plan is not refused for what it can do without: a state, a ticket in another form, a field of an older build", () => {
+  const s = { ...initialState("s", "/repo"), ticket: "ABC-1" };
+  const next = publish(s, {
+    ticket: "limpieza de mods",
+    decisions: [{ id: "d" }],
+    tasks: [{ id: "a", title: "A" }, { id: "b", title: "B", state: "running", dependsOn: ["nope"] }],
+  });
+  expect(next.ticket).toBe("ABC-1");
+  expect(next.tasks).toEqual([{ id: "a", title: "A", state: "pending" }, { id: "b", title: "B", state: "running" }]);
+  expect(publish(s, { ticket: null }).ticket).toBeNull();
+  // Agentic OS refuses an id with a dot, and with it the whole plan.
+  expect(() => publish(s, { tasks: [{ id: "f1.1", title: "A" }] })).toThrow("Invalid id");
 });
 test("subtasks name an existing feature, one level deep", () => {
   const s = publish(initialState("s", "/repo"), {
@@ -68,26 +79,20 @@ test("tasks merge by id, new tasks need a title and replace starts a new plan", 
   let s = publish(initialState("s", "/repo"), {
     tasks: [
       { id: "f", title: "Feature", state: "running" },
-      { id: "t", title: "Subtask", state: "running", parent: "f", dependsOn: ["f"] },
+      { id: "t", title: "Subtask", state: "running", parent: "f" },
     ],
   });
   s = publish(s, { tasks: [{ id: "t", state: "completed" }] });
   expect(s.tasks).toEqual([
-    { id: "f", title: "Feature", state: "running", dependsOn: [] },
-    { id: "t", title: "Subtask", state: "completed", parent: "f", dependsOn: ["f"] },
+    { id: "f", title: "Feature", state: "running" },
+    { id: "t", title: "Subtask", state: "completed", parent: "f" },
   ]);
   s = publish(s, { tasks: [{ id: "u", title: "Another", state: "pending", parent: "f" }] });
   expect(s.tasks.map((t) => t.id)).toEqual(["f", "t", "u"]);
   expect(() => publish(s, { tasks: [{ id: "v", state: "pending" }] })).toThrow(
     "New task v needs a title",
   );
-  expect(() => publish(s, { tasks: [{ id: "v", title: "No state" }] })).toThrow(
-    "New task v needs a state",
-  );
   expect(() => publish(s, { tasks: [{ id: "t", state: "done" }] })).toThrow("Invalid task state");
-  expect(() => publish(s, { tasks: [{ id: "f", dependsOn: ["t"] }] })).toThrow(
-    "Cyclic task dependencies",
-  );
   expect(() =>
     publish(s, {
       tasks: [
@@ -142,19 +147,22 @@ test("a local check runs a test, type or lint tool, never a word inside another 
   expect(checkExit("set -o pipefail; cd a && bun test 2>&1 | tail -5")).toBe("own");
   expect(checkExit("bun test 2>&1 && echo ok")).toBe("own");
 });
-test("the board's agents follow the host's list with id, title and state; one that vanishes keeps its end or turns unknown", () => {
-  const run = { id: "a", description: "Find routes", status: "running", type: "Explore", parentId: "p", name: "scout" };
-  expect(reconcileAgents([], [run])).toEqual([{ id: "a", title: "Find routes", state: "running" }]);
-  const done = reconcileAgents([], [{ ...run, status: "completed" }]);
-  expect(reconcileAgents(done, [])).toEqual([{ id: "a", title: "Find routes", state: "completed" }]);
-  expect(reconcileAgents(reconcileAgents([], [run]), [])[0]?.state).toBe("unknown");
-  // A board saved by an older build carried how each agent ran; those fields are dropped.
-  expect(reconcileAgents([{ id: "b", title: "Old", state: "running", model: "x" } as never], [])).toEqual([{ id: "b", title: "Old", state: "unknown" }]);
+test("a verdict replaces the tool's earlier one; a run that hides its status clears it", () => {
+  const run = (checks: Parameters<typeof recordCheck>[0], command: string, isError = false, isUnknown = false) =>
+    recordCheck(checks, command, { title: command, isError, isUnknown, at: 1 });
+  const passed = run([], "bun test a.spec.ts");
+  expect(passed).toEqual([{ title: "bun test a.spec.ts", state: "passed", tool: "bun test", at: 1 }]);
+  expect(run(passed, "bun test b.spec.ts", true).map((c) => c.state)).toEqual(["failed"]);
+  // `bun test | tail` may have failed: the green before it says nothing any more.
+  expect(run(passed, "bun test 2>&1 | tail -5")).toEqual([]);
+  expect(run(passed, "bun test", false, true)).toEqual([]);
+  expect(run(passed, "npm run lint 2>&1 | tail")).toEqual(passed);
+  expect(run(passed, "grep test src")).toBe(passed);
 });
 // A plugin installs alone, so each of these loopback checks carries its own copy of the
 // allowlist; they must stay the same set.
-test("the loopback allowlists of hud, dock, workboard, courier and courier-voice match", () => {
-  const files = ["../../hud/hooks/register.ts", "../../dock/hooks/backends.ts", "../hooks/register.ts", "../scripts/workboard.mjs", "../../courier/hooks/register.ts", "../../courier-voice/hooks/register.ts"];
+test("the loopback allowlists of hud, workboard, courier and courier-voice match", () => {
+  const files = ["../../hud/hooks/register.ts", "../hooks/register.ts", "../../courier/hooks/register.ts", "../../courier-voice/hooks/register.ts"];
   const sets = files.map((f) => {
     const src = readFileSync(new URL(f, import.meta.url), "utf8");
     const list = /\[((?:\s*"[^"]+",?)+\s*)\]\.includes\(\s*u(?:rl)?\.hostname/.exec(src)?.[1];
@@ -180,15 +188,13 @@ test("plan alerts fire on a new failure, block or finish, never on a resent stat
   expect(planAlerts([], [])).toEqual([]);
 });
 
-test("staleBoards keeps the newest boards within the byte budget, and the current one", () => {
-  const b = (key: string, at: number | undefined, size: number) => ({ key, at, size });
-  // Newest first: new (3) fits, mid (2) fits, old (1) passes the budget; legacy has no date.
-  const boards = [b("session:old", 1, 40), b("session:legacy", undefined, 10), b("session:new", 3, 40), b("session:mid", 2, 10), b("session:me", undefined, 30)];
-  expect(staleBoards(boards, "session:me", 100).sort()).toEqual(["session:legacy", "session:old"]);
-  expect(staleBoards(boards, "session:me", 1000)).toEqual([]);
-  expect(staleBoards(boards, "session:me", 10).sort()).toEqual(["session:legacy", "session:mid", "session:new", "session:old"]);
-  // Undated boards: the later key counts as newer.
-  expect(staleBoards([b("session:a", undefined, 10), b("session:b", undefined, 10)], "x", 10)).toEqual(["session:a"]);
+test("staleBoards drops the empty and the old, and half of the rest when the store is full; never the current one", () => {
+  const now = 100 * PRUNE_EVERY_MS;
+  const b = (key: string, age: number, tasks = 1) => ({ key, at: now - age, tasks });
+  const boards = [b("old", KEEP_MS + 1), b("edge", KEEP_MS), b("empty", 0, 0), b("a", 30), b("c", 10), b("d", 20), b("me", KEEP_MS * 2, 0)];
+  expect(staleBoards(boards, "me", now)).toEqual(["old", "empty"]);
+  expect(staleBoards(boards, "me", now, true)).toEqual(["old", "empty", "edge", "a"]);
+  expect(staleBoards([], "me", now, true)).toEqual([]);
 });
 
 test("pruneDue runs once a day, and again when the mark is missing or from the future", () => {
@@ -266,54 +272,44 @@ test("the box of a long plan holds the eight features nearest the current one", 
   expect(early).toMatchObject({ current: 0, more: 4 });
 });
 
-test("the summary for the hud counts the plan, CI, coverage and local checks, and says what is in doubt", () => {
+test("the summary for the hud counts the plan and the local checks, and carries the signals as they are", () => {
   const now = 100 * 60000;
   const s = { ...initialState("s", "/repo"), tasks: board(PLAN), changedAt: now - STALE_PLAN_MS + 60000 };
-  expect(workSummary(initialState("s", "/repo"), [], now)).toEqual({});
-  expect(workSummary(s, [], now)).toEqual({ plan: { done: 1, total: 4, open: 3, isStale: false } });
+  const sum = (state: typeof s, working = false) => workSummary(state, working, [], {}, now);
+  expect(sum(initialState("s", "/repo"))).toEqual({});
+  expect(sum(s)).toEqual({ plan: { done: 1, total: 4, open: 3, isStale: false } });
   // Left behind: open tasks, no turn running, nothing published for over ten minutes.
   const old = { ...s, changedAt: now - STALE_PLAN_MS - 60000 };
-  expect(workSummary(old, [], now).plan?.isStale).toBe(true);
-  expect(workSummary({ ...old, working: true }, [], now).plan?.isStale).toBe(false);
+  expect(sum(old).plan?.isStale).toBe(true);
+  expect(sum(old, true).plan?.isStale).toBe(false);
   // A finished plan stays while it is fresh, then leaves.
   const done = { ...s, tasks: board([{ id: "a", title: "A", state: "completed" }]) };
-  expect(workSummary(done, [], now).plan).toEqual({ done: 1, total: 1, open: 0, isStale: false });
-  expect(workSummary({ ...done, changedAt: old.changedAt }, [], now).plan).toBeUndefined();
-  const pr = (states: string[]) => ({ pr: { state: "loaded", checks: states.map((state) => ({ state })) } });
-  expect(workSummary(s, [pr(["SUCCESS", "SKIPPED", "IN_PROGRESS"]), pr(["FAILURE"])], now).ci).toEqual({ passed: 2, total: 4, failed: 1, isDoubtful: false });
-  expect(workSummary(s, [pr([])], now).ci).toBeUndefined();
-  const cov = (state: string, percent: number | null, knownPercent: number | null) => ({ coverage: { state, coverage: { percent, knownPercent } } });
-  expect(workSummary(s, [cov("read", 81.6, 81.6)], now).coverage).toEqual({ percent: 82, isDoubtful: false });
-  // A report older than the changes, or one that does not measure them all, is in doubt.
-  expect(workSummary(s, [cov("stale", 81.6, 81.6)], now).coverage).toEqual({ percent: 82, isDoubtful: true });
-  expect(workSummary(s, [cov("read", null, 70)], now).coverage).toEqual({ percent: 70, isDoubtful: true });
-  expect(workSummary(s, [{ coverage: { state: "missing", coverage: null } }, cov("read", 90, 90)], now).coverage?.percent).toBe(90);
-  expect(workSummary(s, [cov("read", null, null)], now).coverage).toBeUndefined();
-  // The newest verdict of each check: the run that passes after a fix clears the failure,
-  // whatever its description; another tool's failure stays.
-  const check = (state: "passed" | "failed" | "unknown", i: number, tool = "bun test", at = now - 1000 + i) => ({ id: `c${i}`, title: `run ${i}`, state, at, source: "tool.call", tool });
-  const local = (...checks: ReturnType<typeof check>[]) => workSummary({ ...s, checks }, [], now).local;
-  expect(local(check("passed", 1), check("unknown", 2))).toBe("passed");
-  expect(local(check("failed", 1), check("passed", 2))).toBe("passed");
-  expect(local(check("passed", 1), check("failed", 2))).toBe("failed");
-  expect(local(check("failed", 1, "npm run lint"), check("passed", 2))).toBe("failed");
-  expect(local(check("unknown", 1))).toBeUndefined();
-  // A verdict older than an hour says nothing of the code as it is; a check saved by an older
-  // build, without its tool, is told apart by its title.
-  expect(local(check("failed", 1, "bun test", now - CHECK_FRESH_MS))).toBeUndefined();
-  expect(local(check("failed", 1, "bun test", now - CHECK_FRESH_MS + 1))).toBe("failed");
-  expect(workSummary({ ...s, checks: [{ id: "o1", title: "Tests", state: "failed", at: now, source: "tool.call" }, { id: "o2", title: "Tests", state: "passed", at: now, source: "tool.call" }] }, [], now).local).toBe("passed");
+  expect(sum(done).plan).toEqual({ done: 1, total: 1, open: 0, isStale: false });
+  expect(sum({ ...done, changedAt: old.changedAt }).plan).toBeUndefined();
+  const signals = { ci: { passed: 1, total: 2, failed: 0, isDoubtful: true }, coverage: { percent: 82, isDoubtful: false }, isGithubDown: true };
+  expect(workSummary(initialState("s", "/repo"), false, [], signals, now)).toEqual(signals);
+  const check = (state: "passed" | "failed", tool = "bun test", at = now) => ({ title: tool, state, tool, at });
+  const local = (...checks: ReturnType<typeof check>[]) => workSummary(s, false, checks, {}, now).local;
+  expect(local(check("passed"))).toBe("passed");
+  expect(local(check("passed"), check("failed", "npm run lint"))).toBe("failed");
+  // A verdict older than an hour says nothing of the code as it is.
+  expect(local(check("failed", "bun test", now - CHECK_FRESH_MS))).toBeUndefined();
   expect(checkName("cd x && FOO=1 bun test a.spec.ts 2>&1")).toBe("bun test");
   expect([checkName(".venv/bin/pytest -q"), checkName("npm run lint"), checkName("grep test src")]).toEqual([".venv/bin/pytest", "npm run lint", undefined]);
-  // CI of a head that is not the local one is in doubt.
-  const head = (appliesToLocal: boolean) => ({ pr: { state: "loaded", appliesToLocal, checks: [{ state: "SUCCESS" }] } });
-  expect(workSummary(s, [head(true)], now).ci).toEqual({ passed: 1, total: 1, failed: 0, isDoubtful: false });
-  expect(workSummary(s, [head(true), head(false)], now).ci).toEqual({ passed: 2, total: 2, failed: 0, isDoubtful: true });
-  // gh failing where it should answer is an outage; a repository that is not on GitHub, or a
-  // machine without gh, is no data.
-  const down = (error: string) => workSummary(s, [{ pr: { state: "error", error } }, { pr: { state: "none" } }], now).isGithubDown;
-  expect([down("authentication required"), down("HTTP 502")]).toEqual([true, true]);
-  expect([down("no git remotes found"), down("none of the git remotes configured for this repository point to a known GitHub host"), down("spawn gh ENOENT"), down("could not determine current branch: git: not on any branch")]).toEqual([undefined, undefined, undefined, undefined]);
+});
+
+test("a prompt carries how to publish without an open plan, nothing while one moves, and its open tasks once it stalls", () => {
+  const now = 100 * 60000;
+  const s = { ...initialState("s", "/repo"), tasks: board(PLAN), changedAt: now - STALE_PLAN_MS };
+  expect(promptLine(initialState("s", "/repo"), now, 0)?.text).toContain("mcp__workboard__progress");
+  expect(promptLine({ ...s, tasks: board([{ id: "a", title: "A", state: "completed" }]) }, now, 0)?.isNudge).toBe(false);
+  expect(promptLine(s, now, 0)).toBeNull();
+  const stalled = { ...s, changedAt: now - STALE_PLAN_MS - 1 };
+  expect(promptLine(stalled, now, 0)).toEqual({ text: "Workboard: the plan still has 3 open tasks (f2, g, h1); update or close them if they changed.", isNudge: true });
+  // Said once every ten minutes, not in every prompt.
+  expect(promptLine(stalled, now, now - 1000)).toBeNull();
+  const many = Array.from({ length: 10 }, (_, i) => ({ id: `t${i}`, title: "T" }));
+  expect(promptLine({ ...stalled, tasks: board(many) }, now, 0)?.text).toContain("10 open tasks (t0, t1, t2, t3, t4, t5, t6, t7…)");
 });
 
 test("an agent's model, tokens and time read short", () => {

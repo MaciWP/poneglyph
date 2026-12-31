@@ -6,7 +6,7 @@ export type WorkboardSummary = {
   /** The pull request's checks. In doubt when they ran on a head that is not the local one:
    *  the tree has edits or an unpushed commit. */
   ci?: { passed: number; total: number; failed: number; isDoubtful: boolean };
-  /** The report's figure for the changed lines. In doubt when the changes are newer than the
+  /** The figure of the repository's coverage.xml for the changed lines. In doubt when the changes are newer than the
    *  report or it does not measure all of them: nothing here runs the coverage to settle it. */
   coverage?: { percent: number; isDoubtful: boolean };
   /** The newest verdict of each local check run in the last hour: any failure wins. */
@@ -20,14 +20,13 @@ export type WorkboardTask = {
   id: string;
   title: string;
   state: "pending" | "running" | "blocked" | "completed" | "failed";
-  dependsOn?: string[];
   parent?: string;
 };
 
 export type WorkboardCheck = {
   title: string;
-  state: string;
-  tool?: string;
+  state: "passed" | "failed";
+  tool: string;
   at: number;
 };
 
@@ -36,7 +35,8 @@ export type WorkboardPlan = {
   ticket: string | null;
   tasks: WorkboardTask[];
   checks: WorkboardCheck[];
-  failure: { text: string; at: number } | null;
+  /** Always null; kept for a reader that still names it. */
+  failure: null;
   /** Increments when `replace: true` switches a non-empty plan to a disjoint non-empty plan. */
   planSwitchSeq: number;
   /** Increments when a non-empty plan transitions to all tasks completed. */

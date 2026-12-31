@@ -128,9 +128,9 @@ describe("native hosts get the repository index on their first turn", () => {
 
   it("Codex: the first UserPromptSubmit, a $skill prompt included", async () => {
     const { cwd, session } = setup();
-    const first = await handleNativeHook("codex", "UserPromptSubmit", { session_id: session, cwd, prompt: "$flow ok" });
+    const first = await handleNativeHook("codex", "UserPromptSubmit", { session_id: session, cwd, prompt: "$ideas ok" });
     expect(first?.hookSpecificOutput?.additionalContext).toContain("host hook");
-    const second = await handleNativeHook("codex", "UserPromptSubmit", { session_id: session, cwd, prompt: "$flow ok" });
+    const second = await handleNativeHook("codex", "UserPromptSubmit", { session_id: session, cwd, prompt: "$ideas ok" });
     expect(second).toBeNull();
   });
 

@@ -3,7 +3,7 @@ name: {{SKILL_NAME}}
 description: |
   {{DESCRIPTION}}
   Use for "{{TRIGGER_PHRASE_1}}", "{{TRIGGER_PHRASE_2}}". Not for {{NOT_FOR}}.
-disable-model-invocation: true
+disable-model-invocation: false
 argument-hint: "[{{ARG1}}] [{{ARG2}}]"
 ---
 
@@ -11,7 +11,7 @@ argument-hint: "[{{ARG1}}] [{{ARG2}}]"
 
 {{Purpose of this workflow}}
 
-Instantiate: `{{SKILL_NAME}}` kebab 1–64 matching the directory; `description` 1–1024; `argument-hint` is a string. `disable-model-invocation: true` blocks auto-invoke (Claude/Grok). Codex: also set `agents/openai.yaml` `allow_implicit_invocation: false` if implicit match must not fire. This repo: follow the description contract in `references/t01-skill.md` (Spanish, `Úsala para` / `No es para`, no `when_to_use`).
+Instantiate: `{{SKILL_NAME}}` kebab 1–64 matching the directory; `description` 1–1024; `argument-hint` is a string. Set `disable-model-invocation: true` only when the user alone may start it: Log Pose and the router then never propose it. Codex: also set `agents/openai.yaml` `allow_implicit_invocation: false` if implicit match must not fire. This repo: follow the description contract in `harness-config/references/skill.md` (Spanish, `Úsala para` / `No es para`, no `when_to_use`).
 
 ## Definition of Done
 

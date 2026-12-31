@@ -8,7 +8,9 @@ proves nothing; do not repeat a call to get it.
 ## Gate
 
 An other-provider call the user did not ask for is asked first (CLAUDE.md §Agents and skills).
-Explanations, quoted examples and hook hints authorize no launch.
+Explanations, quoted examples and hook hints authorize no launch, with one exception the user
+approved: the second opinion on a high-blast plan that Log Pose's plan check asks for, without an
+employer's or a client's code, tickets or names.
 
 ## Route
 

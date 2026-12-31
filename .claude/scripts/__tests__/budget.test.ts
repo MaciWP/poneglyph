@@ -17,20 +17,17 @@ describe("activationSurface", () => {
 });
 
 describe("compare (ratchet)", () => {
-  const base = { alwaysLoaded: { "CLAUDE.md": 1000, "skills: description + when_to_use": 2000 }, skillBodies: { dev: 500 } };
+  const base = { alwaysLoaded: { "CLAUDE.md": 1000, "skills: description + when_to_use": 2000 } };
   it("is silent when sizes are equal or shrink (ratchet 0 %)", () => {
-    expect(compare({ alwaysLoaded: { "CLAUDE.md": 1000, "skills: description + when_to_use": 1500 }, skillBodies: { dev: 400 } }, base)).toEqual([]);
+    expect(compare({ alwaysLoaded: { "CLAUDE.md": 1000, "skills: description + when_to_use": 1500 } }, base)).toEqual([]);
   });
-  it("flags a file, a skill body and the total on any growth", () => {
-    const v = compare({ alwaysLoaded: { "CLAUDE.md": 1001, "skills: description + when_to_use": 2000 }, skillBodies: { dev: 501 } }, base);
-    expect(v.map((x) => x.key)).toEqual(["CLAUDE.md", "skill dev", "always-loaded TOTAL"]);
+  it("flags a file and the total on any growth", () => {
+    const v = compare({ alwaysLoaded: { "CLAUDE.md": 1001, "skills: description + when_to_use": 2000 } }, base);
+    expect(v.map((x) => x.key)).toEqual(["CLAUDE.md", "always-loaded TOTAL"]);
   });
-  it("still honours an explicit tolerance", () => {
-    expect(compare({ alwaysLoaded: { "CLAUDE.md": 1040, "skills: description + when_to_use": 2000 }, skillBodies: { dev: 500 } }, base, 0.05)).toEqual([]);
-  });
-  it("flags new always-loaded pieces and new skills as budget decisions (and the total they grow)", () => {
-    const v = compare({ alwaysLoaded: { ...base.alwaysLoaded, "rules/new.md": 10 }, skillBodies: { ...base.skillBodies, shiny: 10 } }, base);
-    expect(v.map((x) => x.key)).toEqual(["rules/new.md (new)", "skill shiny (new)", "always-loaded TOTAL"]);
+  it("flags new always-loaded pieces as budget decisions (and the total they grow)", () => {
+    const v = compare({ alwaysLoaded: { ...base.alwaysLoaded, "rules/new.md": 10 } }, base);
+    expect(v.map((x) => x.key)).toEqual(["rules/new.md (new)", "always-loaded TOTAL"]);
   });
 });
 
@@ -43,18 +40,15 @@ describe("measure", () => {
     writeFileSync(join(root, "CLAUDE.md"), "12345");
     writeFileSync(join(root, ".claude", "output-styles", "poneglyph.md"), "1234");
     writeFileSync(join(root, ".claude", "rules", "error-recovery.md"), "123");
-    writeFileSync(join(root, ".claude", "rules", "test-policy.md"), "project-only, excluded");
     writeFileSync(join(root, ".claude", "skills", "a", "SKILL.md"), ["---", "name: a", "description: |", "  ab", "metadata:", "  keywords: >", "    not-loaded", "when_to_use: |", "  cd", "---", "BODY".repeat(10)].join("\n"));
     const home = mkdtempSync(join(tmpdir(), "budget-home-"));
     const m = measure(root, home);
     expect(m.alwaysLoaded["CLAUDE.md"]).toBe(5);
     expect(m.alwaysLoaded["output-styles/poneglyph.md"]).toBe(4);
     expect(m.alwaysLoaded["rules/error-recovery.md"]).toBe(3);
-    expect(m.alwaysLoaded["rules/test-policy.md"]).toBeUndefined();
     expect(m.alwaysLoaded["skills: description + when_to_use"]).toBe("ab\n".length + "cd\n".length);
     expect(m.informative?.[PLUGIN_SURFACE_LABEL]).toBe(0); // no registry
     expect(m.alwaysLoaded[PLUGIN_SURFACE_LABEL]).toBeUndefined(); // machine-dependent, outside the ratchet
-    expect(m.skillBodies.a).toBeGreaterThan(40);
     expect(total(m.alwaysLoaded)).toBe(5 + 4 + 3 + 6);
   });
 
@@ -100,12 +94,11 @@ describe("measure", () => {
     expect(crlf.alwaysLoaded["CLAUDE.md"]).toBe(lf.alwaysLoaded["CLAUDE.md"]);
     expect(crlf.alwaysLoaded["rules/error-recovery.md"]).toBe(lf.alwaysLoaded["rules/error-recovery.md"]);
     expect(crlf.alwaysLoaded["skills: description + when_to_use"]).toBe(lf.alwaysLoaded["skills: description + when_to_use"]);
-    expect(crlf.skillBodies.a).toBe(lf.skillBodies.a);
   });
 });
 
-describe("the real layer stays within its snapshot (ratchet, Cmd IX)", () => {
-  it("no always-loaded piece, skill body or total grew since the last ratified snapshot", () => {
+describe("the real layer stays within its snapshot (ratchet)", () => {
+  it("no always-loaded piece or total grew since the last ratified snapshot", () => {
     const snapshot = loadSnapshot(SNAPSHOT_DIR);
     expect(snapshot, "budget-snapshot.json missing, run `bun .claude/scripts/budget.ts --update`").not.toBeNull();
     const violations = compare(measure(REPO), snapshot!);
@@ -123,40 +116,37 @@ describe("the real layer stays within its snapshot (ratchet, Cmd IX)", () => {
 describe("slack and tighten (the ratchet locks savings)", () => {
   const snapshot = {
     alwaysLoaded: { "CLAUDE.md": 1000, "rules/a.md": 300, "retired-row": 50 },
-    skillBodies: { dev: 500 },
     informative: { [PLUGIN_SURFACE_LABEL]: 100 },
   };
 
   it("reports the rows that shrank or were retired, never a new one", () => {
-    const current = { alwaysLoaded: { "CLAUDE.md": 990, "rules/a.md": 310, "rules/new.md": 5 }, skillBodies: { dev: 480 } };
+    const current = { alwaysLoaded: { "CLAUDE.md": 990, "rules/a.md": 310, "rules/new.md": 5 } };
     expect(slack(current, snapshot)).toEqual([
       { key: "CLAUDE.md", snapshot: 1000, current: 990 },
       { key: "retired-row", snapshot: 50, current: 0 },
-      { key: "skill dev", snapshot: 500, current: 480 },
     ]);
   });
 
   it("lowers a shrunk row, never raises a grown one, and keeps the growth a compare failure", () => {
-    const current = { alwaysLoaded: { "CLAUDE.md": 990, "rules/a.md": 310 }, skillBodies: { dev: 500 } };
+    const current = { alwaysLoaded: { "CLAUDE.md": 990, "rules/a.md": 310 } };
     const t = tighten(current, snapshot);
     expect(t.alwaysLoaded).toEqual({ "CLAUDE.md": 990, "rules/a.md": 300 });
     expect(compare(current, t).map((v) => v.key)).toContain("rules/a.md");
   });
 
   it("admits no new row and drops a retired one", () => {
-    const current = { alwaysLoaded: { "CLAUDE.md": 1000, "rules/a.md": 300, "rules/new.md": 5 }, skillBodies: { dev: 500, shiny: 10 } };
+    const current = { alwaysLoaded: { "CLAUDE.md": 1000, "rules/a.md": 300, "rules/new.md": 5 } };
     const t = tighten(current, snapshot);
     expect(Object.keys(t.alwaysLoaded)).toEqual(["CLAUDE.md", "rules/a.md"]);
-    expect(t.skillBodies).toEqual({ dev: 500 });
   });
 
   it("keeps the machine-dependent informative row as recorded", () => {
-    const current = { alwaysLoaded: { "CLAUDE.md": 900 }, skillBodies: {}, informative: { [PLUGIN_SURFACE_LABEL]: 9999 } };
+    const current = { alwaysLoaded: { "CLAUDE.md": 900 }, informative: { [PLUGIN_SURFACE_LABEL]: 9999 } };
     expect(tighten(current, snapshot).informative).toEqual({ [PLUGIN_SURFACE_LABEL]: 100 });
   });
 
   it("leaves no slack once applied", () => {
-    const current = { alwaysLoaded: { "CLAUDE.md": 990, "rules/a.md": 250 }, skillBodies: { dev: 480 } };
+    const current = { alwaysLoaded: { "CLAUDE.md": 990, "rules/a.md": 250 } };
     expect(slack(current, tighten(current, snapshot))).toEqual([]);
   });
 });
@@ -229,14 +219,14 @@ describe("activation surface is decoded, not sliced", () => {
 
 describe("the ratchet is machine-independent", () => {
   it("never fails because this machine installed more plugins", () => {
-    const snapshot = { alwaysLoaded: { "CLAUDE.md": 1000 }, skillBodies: {}, informative: { [PLUGIN_SURFACE_LABEL]: 100 } };
-    const current = { alwaysLoaded: { "CLAUDE.md": 1000 }, skillBodies: {}, informative: { [PLUGIN_SURFACE_LABEL]: 9999 } };
+    const snapshot = { alwaysLoaded: { "CLAUDE.md": 1000 }, informative: { [PLUGIN_SURFACE_LABEL]: 100 } };
+    const current = { alwaysLoaded: { "CLAUDE.md": 1000 }, informative: { [PLUGIN_SURFACE_LABEL]: 9999 } };
     expect(compare(current, snapshot)).toEqual([]);
   });
 
   it("does not let a key that left the ratchet loosen the total", () => {
-    const snapshot = { alwaysLoaded: { "CLAUDE.md": 1000, "retired-row": 5000 }, skillBodies: {} };
-    const current = { alwaysLoaded: { "CLAUDE.md": 1100 }, skillBodies: {} };
+    const snapshot = { alwaysLoaded: { "CLAUDE.md": 1000, "retired-row": 5000 } };
+    const current = { alwaysLoaded: { "CLAUDE.md": 1100 } };
     expect(compare(current, snapshot).map((v) => v.key)).toEqual(["CLAUDE.md", "always-loaded TOTAL"]);
   });
 });
@@ -248,8 +238,8 @@ describe("the ratchet is machine-independent", () => {
 // not. One exported function now answers "what does the snapshot allow today".
 describe("the snapshot total a reader is shown matches the one enforced", () => {
   it("ignores snapshot rows the measurement no longer tracks", () => {
-    const snapshot = { alwaysLoaded: { "CLAUDE.md": 1000, "retired-row": 5000 }, skillBodies: {} };
-    const current = { alwaysLoaded: { "CLAUDE.md": 1000 }, skillBodies: {} };
+    const snapshot = { alwaysLoaded: { "CLAUDE.md": 1000, "retired-row": 5000 } };
+    const current = { alwaysLoaded: { "CLAUDE.md": 1000 } };
     expect(ratchetedSnapshotTotal(current, snapshot)).toBe(1000);
   });
 

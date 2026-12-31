@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
-// log-pose eval v3 scorer (plans/044-effort-advisor-mod/eval-v3.md).
+// log-pose eval v3 scorer (closed plan 044, in Git history).
 //
 // bun .claude/evals/log-pose-v3-score.ts [--split test|tune|all] [--judge opus] [--runs 1,2,3] [--json out.json]
 //   Scores every arm in private/v3/arms/ on the five decisions against the hindsight judge,
-//   checks the judge against the user's labels (Cohen's kappa), and reports paired deltas with
+//   checks it against a second judge (Cohen's kappa), and reports paired deltas with
 //   bootstrap 95 % intervals and McNemar p-values. Latency and cost come from the first run (sequential).
 //   Dictation counts only fixes whose term is in the glossary (the only ones the router may emit);
 //   the dictation judge's accepted pairs (private/v3/dictation-sonnet.jsonl) extend the gold.
@@ -11,7 +11,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MATRIX, soundsLike } from "../../plugins/log-pose/hooks/core";
-import { foldText } from "../hooks/skill-activation";
+import { foldText } from "../hooks/lib/language";
 import { glossaryFiles, loadCatalog, loadGlossary, parseRouterOutput } from "../hooks/prompt-router";
 import { ARMS, V3_DIR } from "./log-pose-v3";
 
@@ -44,10 +44,12 @@ const judge = new Map(jsonl<any>(join(V3_DIR, `judge-${arg("--judge", "opus")}.j
   difficulty: j.difficulty, uncertainty: j.uncertainty, continuity: j.continuity, changedCourse: j.changedCourse,
   skills: new Set<string>([...j.skills, ...j.process]), fixes: [...j.fixes, ...accepted.filter((d) => d.id === j.id)],
 } as Gold]));
-const user = new Map(jsonl<any>(join(V3_DIR, "labels.jsonl")).map((u) => [u.id, u])); // last write wins
 
 const cwd = join(import.meta.dir, "..", "..");
 const catalog = loadCatalog(cwd);
+const liveSkills = new Set(catalog.map((s) => s.name));
+// The gold is frozen and skills get retired: no arm can propose those any more, so these cases do not score skills.
+const isStale = (g: Gold) => [...g.skills].some((s) => !liveSkills.has(s));
 const glossary = loadGlossary(glossaryFiles(cwd));
 const variantsOf = new Map(Object.entries(glossary).map(([t, v]) => [foldText(t), v]));
 // The mod arms kept the fixes their filter of the day let through; today's filter applies to all.
@@ -63,7 +65,7 @@ function readArm(name: string, run: number): Map<string, Pred> | null {
       const res = r.outcome === "ok" ? parseRouterOutput(r.stdout, textOf.get(r.id) ?? "", catalog, { glossary }) : null;
       out.set(r.id, { skills: new Set(res?.skills.map((s) => s.name) ?? []), fixes: res?.fixes ?? [], labels: null, effortHigh: res ? Boolean(res.effort) : null, parallel: r.parallel, ms: r.ms, outcome: res ? r.outcome : r.outcome === "ok" ? "bad-output" : r.outcome, cost: r.cost, output: r.output });
     } else {
-      const p = PRICES[arm.model]!;
+      const p = PRICES[arm.model.includes("haiku") ? "haiku" : "sonnet"]!;
       const cost = r.output == null ? null : ((r.input - r.read) * p.in + r.read * p.read + r.output * p.out) / 1e6;
       out.set(r.id, { skills: new Set((r.skills ?? []).map((s: { name: string }) => s.name)), fixes: (r.fixes ?? []).filter(sounds), labels: r.labels, effortHigh: null, ms: r.ms, outcome: r.outcome, cost, output: r.output });
     }
@@ -118,21 +120,21 @@ function kappa(pairs: [string, string][], weights?: string[]): number {
 const fold = (s: string) => foldText(s).replace(/[^a-z0-9]+/g, " ").trim();
 const DIFF: Diff[] = ["easy", "normal", "hard"];
 const UNC: Unc[] = ["clear", "some-doubt", "unclear"];
-const effortOf = (l: Labels) => MATRIX[l.difficulty][l.uncertainty].effort;
-const gaugeOf = (l: Labels) => MATRIX[l.difficulty][l.uncertainty].gauge;
+const effortOf = (l: Labels) => MATRIX[l.difficulty][l.uncertainty];
 const high = (e: string) => e === "high" || e === "xhigh";
 
 type Row = {
   id: string; tp: number; fp: number; fn: number; goldEmpty: boolean; anyPick: boolean; hit: boolean | null;
   fixTp: number; fixFp: number; fixFn: number;
   diffOk: boolean | null; swap: boolean | null; uncOk: boolean | null; contOk: boolean | null; effortOk: boolean | null; under: boolean | null;
-  highOk: boolean | null; gaugeHit: boolean | null; changed: boolean; labelled: boolean; jump: boolean | null; pe: string | null;
+  highOk: boolean | null; changed: boolean; labelled: boolean; jump: boolean | null; pe: string | null;
   pd?: Diff; gd: Diff; pu?: Unc; gu: Unc;
 };
 
 function rowOf(id: string, p: Pred | undefined, g: Gold): Row {
   const picks = p?.skills ?? new Set<string>();
-  const tp = [...picks].filter((s) => g.skills.has(s)).length;
+  const stale = isStale(g);
+  const tp = stale ? 0 : [...picks].filter((s) => g.skills.has(s)).length;
   const inGlossary = (f: Fix) => variantsOf.has(foldText(f.meant));
   const gf = new Set(g.fixes.filter(inGlossary).map((f) => fold(f.heard)));
   const pf = new Set((p?.fixes ?? []).filter(inGlossary).map((f) => fold(f.heard)));
@@ -143,8 +145,8 @@ function rowOf(id: string, p: Pred | undefined, g: Gold): Row {
   const pe = p?.effort ?? (l ? effortOf(l) : null);
   const lv = (e: string) => ["low", "medium", "high", "xhigh"].indexOf(e);
   return {
-    id, tp, fp: picks.size - tp, fn: g.skills.size - tp, goldEmpty: g.skills.size === 0, anyPick: picks.size > 0,
-    hit: g.skills.size ? tp > 0 : null,
+    id, tp, fp: stale ? 0 : picks.size - tp, fn: stale ? 0 : g.skills.size - tp, goldEmpty: g.skills.size === 0, anyPick: picks.size > 0,
+    hit: g.skills.size && !stale ? tp > 0 : null,
     fixTp, fixFp: pf.size - fixTp, fixFn: gf.size - fixTp,
     diffOk: l ? l.difficulty === g.difficulty : null,
     swap: l ? Math.abs(DIFF.indexOf(l.difficulty) - DIFF.indexOf(g.difficulty)) === 2 : null,
@@ -155,22 +157,21 @@ function rowOf(id: string, p: Pred | undefined, g: Gold): Row {
     jump: pe ? Math.abs(lv(pe) - lv(ge)) >= 2 : null, pe,
     // The one effort signal the hook gives: high or not.
     highOk: pe ? high(pe) === high(ge) : p?.effortHigh != null ? p.effortHigh === high(ge) : null,
-    // The gauge tops out at 1 since 0.3.15 (no cell asks for the advisor unconditionally): 1 is the highest.
-    gaugeHit: l && g.changedCourse ? gaugeOf(l) >= 1 : null,
     changed: g.changedCourse, labelled: Boolean(l), pd: l?.difficulty, gd: g.difficulty, pu: l?.uncertainty, gu: g.uncertainty,
   };
 }
 
 const sum = (rs: Row[], k: keyof Row) => rs.reduce((s, r) => s + (Number(r[k]) || 0), 0);
 const rate = (rs: Row[], k: keyof Row) => { const xs = rs.filter((r) => r[k] !== null); return xs.length ? xs.filter((r) => r[k]).length / xs.length : NaN; };
+// 0/0 is NaN: a sample with nothing to measure is left out, not scored as zero.
 const METRICS: Record<string, (rs: Row[]) => number> = {
-  "skills P": (rs) => sum(rs, "tp") / Math.max(1, sum(rs, "tp") + sum(rs, "fp")),
-  "skills R": (rs) => sum(rs, "tp") / Math.max(1, sum(rs, "tp") + sum(rs, "fn")),
-  "skills F1": (rs) => { const tp = sum(rs, "tp"); return (2 * tp) / Math.max(1, 2 * tp + sum(rs, "fp") + sum(rs, "fn")); },
+  "skills P": (rs) => sum(rs, "tp") / (sum(rs, "tp") + sum(rs, "fp")),
+  "skills R": (rs) => sum(rs, "tp") / (sum(rs, "tp") + sum(rs, "fn")),
+  "skills F1": (rs) => { const tp = sum(rs, "tp"); return (2 * tp) / (2 * tp + sum(rs, "fp") + sum(rs, "fn")); },
   "hit@3": (rs) => rate(rs, "hit"),
   "FP on empty": (rs) => { const e = rs.filter((r) => r.goldEmpty); return e.length ? e.filter((r) => r.anyPick).length / e.length : NaN; },
-  "fix P": (rs) => sum(rs, "fixTp") / Math.max(1, sum(rs, "fixTp") + sum(rs, "fixFp")),
-  "fix R": (rs) => sum(rs, "fixTp") / Math.max(1, sum(rs, "fixTp") + sum(rs, "fixFn")),
+  "fix P": (rs) => sum(rs, "fixTp") / (sum(rs, "fixTp") + sum(rs, "fixFp")),
+  "fix R": (rs) => sum(rs, "fixTp") / (sum(rs, "fixTp") + sum(rs, "fixFn")),
   difficulty: (rs) => rate(rs, "diffOk"),
   "diff macro-F1": (rs) => {
     const xs = rs.filter((r) => r.pd);
@@ -188,28 +189,15 @@ const METRICS: Record<string, (rs: Row[]) => number> = {
   "2-level jumps": (rs) => rate(rs, "jump"),
   ...Object.fromEntries(["low", "medium", "high", "xhigh"].map((e) => [`${e} share`, (rs: Row[]) => { const xs = rs.filter((r) => r.pe); return xs.length ? xs.filter((r) => r.pe === e).length / xs.length : NaN; }])),
   "high y/n": (rs) => rate(rs, "highOk"),
-  "gauge≥1 | changed": (rs) => rate(rs, "gaugeHit"),
 };
 // Paired binary outcome per metric for McNemar, where one exists.
 const BINARY: Record<string, keyof Row> = { "hit@3": "hit", difficulty: "diffOk", uncertainty: "uncOk", continuity: "contOk", effort: "effortOk", "high y/n": "highOk" };
 
 // --- Report ---
 
-const report: any = { split, n: ids.length, judged: ids.filter((i) => judge.has(i)).length, kappa: {}, arms: {} };
+const report: any = { split, n: ids.length, judged: ids.filter((i) => judge.has(i)).length, arms: {} };
 
-// Judge vs user, per decision.
-const both = [...user.keys()].filter((i) => judge.has(i));
-report.kappa = {
-  n: both.length,
-  difficulty: kappa(both.map((i) => [user.get(i).difficulty, judge.get(i)!.difficulty])),
-  "difficulty (weighted)": kappa(both.map((i) => [user.get(i).difficulty, judge.get(i)!.difficulty]), DIFF),
-  uncertainty: kappa(both.map((i) => [user.get(i).uncertainty, judge.get(i)!.uncertainty])),
-  "uncertainty (weighted)": kappa(both.map((i) => [user.get(i).uncertainty, judge.get(i)!.uncertainty]), UNC),
-  continuity: kappa(both.map((i) => [user.get(i).continuity, judge.get(i)!.continuity])),
-  changedCourse: kappa(both.map((i) => [user.get(i).changedCourse, judge.get(i)!.changedCourse ? "yes" : "no"])),
-};
-
-// Second judge (another model, same prompt): inter-judge agreement stands in for user labels.
+// Second judge (another model, same prompt): their agreement says how far to trust the gold.
 const judge2 = new Map(jsonl<any>(join(V3_DIR, `judge-${arg("--judge2", "sonnet")}.jsonl`)).map((j) => [j.id, j]));
 const two = ids.filter((i) => judge.has(i) && judge2.has(i));
 const jac = (a: Set<string>, b: Set<string>) => (a.size + b.size ? [...a].filter((x) => b.has(x)).length / new Set([...a, ...b]).size : 1);
@@ -244,6 +232,7 @@ report.proxies = {
 };
 
 const goldIds = ids.filter((i) => judge.has(i));
+report.staleSkills = goldIds.filter((i) => isStale(judge.get(i)!)).length;
 const rowsByArm = new Map<string, Row[]>();
 for (const name of Object.keys(ARMS)) {
   const runs = RUNS.map((r) => readArm(name, r)).filter((m): m is Map<string, Pred> => m !== null);
@@ -313,27 +302,13 @@ report.vsHook = deltas("hook");
 report.vsHMed = deltas("h-med");
 report.vsStudy = deltas("s-none");
 
-// User labels as gold, for the decisions whose judge kappa is low.
-report.vsUser = {};
-for (const [name, rows] of rowsByArm) {
-  const r1 = readArm(name, RUNS[0]!);
-  if (!r1) continue;
-  const ur = [...user.keys()].filter((i) => r1.has(i)).map((i) => {
-    const u = user.get(i);
-    return rowOf(i, r1.get(i), { difficulty: u.difficulty, uncertainty: u.uncertainty, continuity: u.continuity, changedCourse: u.changedCourse === "yes", skills: judge.get(i)?.skills ?? new Set(), fixes: [] });
-  });
-  report.vsUser[name] = Object.fromEntries(["difficulty", "easy↔hard", "uncertainty", "continuity", "effort", "under-effort", "high y/n", "gauge≥1 | changed"].map((k) => [k, { v: METRICS[k]!(ur), n: ur.length }]));
-  void rows;
-}
-
 const pct = (x: number) => (Number.isNaN(x) ? "—" : `${(x * 100).toFixed(0)}%`);
-console.log(`split ${split}: ${report.n} cases, ${report.judged} judged, ${report.kappa.n} user-labelled`);
+console.log(`split ${split}: ${report.n} cases, ${report.judged} judged; ${report.staleSkills} name a retired skill and do not score skills`);
 console.log("kappa Opus vs Sonnet judge:", Object.entries(report.judges).filter(([k]) => k !== "n").map(([k, v]) => `${k} ${(v as number).toFixed(2)}`).join(" · "), `(n ${report.judges.n}, disputes ${report.disputes.length})`);
 console.log("proxies:", JSON.stringify(report.proxies));
 // Gold fixes whose term is not in the glossary: the router may not emit them, so they sit outside fix P/R.
 report.fixesOutside = goldIds.flatMap((i) => judge.get(i)!.fixes.filter((f) => !variantsOf.has(foldText(f.meant))).map((f) => `${f.heard} → ${f.meant}`));
 console.log("gold effort share:", Object.entries<number>(report.goldShare).map(([k, v]) => `${k} ${pct(v)}`).join(" · "), `· dictation judge accepted ${accepted.length} · gold fixes outside the glossary ${report.fixesOutside.length}`);
-if (report.kappa.n) console.log("kappa judge vs user:", Object.entries(report.kappa).filter(([k]) => k !== "n").map(([k, v]) => `${k} ${(v as number).toFixed(2)}`).join(" · "));
 for (const [name, a] of Object.entries<any>(report.arms)) {
   console.log(`\n== ${name} (${a.runs} runs) p50 ${(a.latency.p50 / 1000).toFixed(1)}s p95 ${(a.latency.p95 / 1000).toFixed(1)}s max ${(a.latency.max / 1000).toFixed(1)}s >8s ${pct(a.latency["over 8s"])} fail ${a.failures} invalid ${a.invalid ?? "—"} cost ${a.costPerPrompt?.toFixed(5)} out mean ${a.outputMean?.toFixed(0) ?? "—"} flips ${pct(a.flips)} skillFlips ${pct(a.skillFlips)}`);
   console.log("  " + Object.entries<any>(a.metrics).map(([k, m]) => `${k} ${pct(m.v)} [${pct(m.ci[0])}-${pct(m.ci[1])}]`).join(" · "));

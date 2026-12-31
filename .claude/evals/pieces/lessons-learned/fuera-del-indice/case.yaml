@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: fuera-del-indice
+context:
+  scaffold_script: fixture.sh

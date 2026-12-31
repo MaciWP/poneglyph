@@ -8,7 +8,7 @@ import { frontmatter } from "./check-config";
 import { claudeConfigDir, globalMemoryDir } from "../hooks/lib/paths";
 import { codexConfigPlan, codexMemoryRoots, describePolicy } from "./lib/host-config";
 import { stripLongPathPrefix } from "./lib/long-path";
-import { backupDestination, hookFilePlan, installHookFile, nativeHookConfig } from "./lib/native-hooks";
+import { backupDestination, hookFilePlan, installHookFile, nativeHookConfig, replaceWithBackup } from "./lib/native-hooks";
 
 export function coreSkillNames(projectRoot: string): string[] {
   return fs.readdirSync(path.join(projectRoot, ".claude", "skills"), { withFileTypes: true })
@@ -83,13 +83,16 @@ function exists(p: string): boolean {
   }
 }
 
+// Windows paths differ in the case of the drive letter between shells.
+const norm = (p: string) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
+
 function targetMatches(link: CodexLink): boolean {
   try {
     if (!fs.lstatSync(link.dest).isSymbolicLink()) return false;
     // Windows junctions readlink with the \\?\ long-path prefix, strip it.
     const target = stripLongPathPrefix(fs.readlinkSync(link.dest));
     const resolved = path.resolve(path.dirname(link.dest), target);
-    return path.resolve(resolved) === path.resolve(link.source);
+    return norm(resolved) === norm(link.source);
   } catch {
     return false;
   }
@@ -179,8 +182,9 @@ export function linkStatus(link: CodexLink, platform: NodeJS.Platform = process.
 
 export function createLink(link: CodexLink, backup: boolean): void {
   const generated = generatedContent(link);
-  if (link.concatSources?.length && generated !== null && codexBudgetVerdict(Buffer.byteLength(generated)) === "over") {
-    throw new Error(`${link.dest} exceeds the ${CODEX_DOC_BUDGET}-byte instruction budget.`);
+  const bytes = link.concatSources?.length ? Buffer.byteLength(generated!) : 0;
+  if (codexBudgetVerdict(bytes) === "over") {
+    throw new Error(`${link.dest} would be ${bytes} bytes, over Codex's ${CODEX_DOC_BUDGET}-byte project_doc_max_bytes budget; Codex would silently truncate the tail. Trim CLAUDE.md or the SP first.`);
   }
   const status = linkStatus(link);
   if (status === "linked") return;
@@ -195,15 +199,8 @@ export function createLink(link: CodexLink, backup: boolean): void {
   }
   fs.mkdirSync(path.dirname(link.dest), { recursive: true });
   if (generated !== null) {
-    const bytes = Buffer.byteLength(generated, "utf8");
-    const verdict = codexBudgetVerdict(bytes);
-    if (link.concatSources?.length && verdict === "over") {
-      throw new Error(
-        `${link.dest} would be ${bytes} bytes, over Codex's ${CODEX_DOC_BUDGET}-byte project_doc_max_bytes budget; Codex would silently truncate the tail. Trim CLAUDE.md or the SP first.`,
-      );
-    }
     fs.writeFileSync(link.dest, generated);
-    if (link.concatSources?.length && verdict === "warn") {
+    if (codexBudgetVerdict(bytes) === "warn") {
       console.log(`🟡 ${link.dest}: ${bytes} bytes, over 90% of Codex's ${CODEX_DOC_BUDGET}-byte budget`);
     }
     console.log(`generated ${link.dest}; re-run the sync after editing its sources`);
@@ -224,12 +221,6 @@ export function createLink(link: CodexLink, backup: boolean): void {
   }
 }
 
-function printStatus(links: CodexLink[]): void {
-  for (const link of links) {
-    console.log(`${linkStatus(link).padEnd(8)} ${link.dest}`);
-  }
-}
-
 // Generated command wrappers whose shared command no longer exists (removed or renamed):
 // `$name` would still be advertised but read a missing file. Only files carrying
 // GENERATED_MARK qualify, foreign skills never match.
@@ -238,9 +229,16 @@ function printStatus(links: CodexLink[]): void {
 // source, not a wrapper. Never descend into a linked directory.
 export function staleWrappers(codexHome: string, links: CodexLink[]): string[] {
   const skillsDir = path.join(codexHome, "skills");
-  if (!fs.existsSync(skillsDir)) return [];
+  const commandsDir = path.join(codexHome, "commands"); // FreeHand's prompts are flat files here
+  const entries = (dir: string) => {
+    try {
+      return fs.lstatSync(dir).isDirectory() ? fs.readdirSync(dir) : [];
+    } catch {
+      return [];
+    }
+  };
   const managed = new Set(links.filter((l) => l.content !== undefined).map((l) => path.resolve(l.dest)));
-  return fs.readdirSync(skillsDir)
+  const skills = entries(skillsDir)
     .filter((name) => {
       try {
         return !fs.lstatSync(path.join(skillsDir, name)).isSymbolicLink();
@@ -248,7 +246,9 @@ export function staleWrappers(codexHome: string, links: CodexLink[]): string[] {
         return false;
       }
     })
-    .map((name) => path.join(skillsDir, name, "SKILL.md"))
+    .map((name) => path.join(skillsDir, name, "SKILL.md"));
+  const prompts = entries(commandsDir).filter((name) => name.endsWith(".md")).map((name) => path.join(commandsDir, name));
+  return [...skills, ...prompts]
     .filter((file) => {
       if (managed.has(path.resolve(file))) return false;
       try {
@@ -274,7 +274,6 @@ export function removeStaleWrappers(codexHome: string, links: CodexLink[]): void
 export function staleSkillLinks(codexHome: string, projectRoot: string): string[] {
   const skillsDir = path.join(codexHome, "skills");
   if (!fs.existsSync(skillsDir)) return [];
-  const norm = (p: string) => (process.platform === "win32" ? path.resolve(p).toLowerCase() : path.resolve(p));
   const owned = norm(path.join(projectRoot, ".claude", "skills")) + path.sep;
   return fs.readdirSync(skillsDir)
     .map((name) => path.join(skillsDir, name))
@@ -300,46 +299,24 @@ export function removeStaleSkillLinks(codexHome: string, projectRoot: string): s
   return removed;
 }
 
-function usage(): void {
-  console.log(`
-sync-codex - install Poneglyph's portable Codex adapter
-
-Usage:
-  bun .claude/scripts/sync-codex.ts [--status|--execute|--unlink] [--backup] [--force]
-
-Installs:
-  ~/.codex/AGENTS.md       GENERATED: doctrine (CLAUDE.md) + system prompt
-                           (.claude/system-prompts/poneglyph-sp.md) concatenated.
-                           Codex has no append-style include, so this is a real
-                           file on every OS - re-run the sync after editing
-                           CLAUDE.md or poneglyph-sp.md.
-  ~/.codex/skills/*       Core skill directory junctions and generated command entrypoints.
-  ~/.codex/hooks.json     Three native hook adapters; existing host hooks are preserved.
-
-Review new native hooks in Codex /hooks before they can run. The installer never
-grants trust or copies Claude permissions. Grok keeps its own native adapter.
-
-On Windows, skills install as directory junctions (no admin).
-CODEX_HOME selects an account profile; its default is ~/.codex.
-An existing link to matching generated doctrine is preserved. Sync its shared
-target profile first when that doctrine needs regeneration.
-`);
-}
+const USAGE = `sync-codex [--status|--execute] [--backup] [--force]
+Install Poneglyph for Codex in CODEX_HOME (default ~/.codex): the generated AGENTS.md (CLAUDE.md, the
+style and the runtime contract), a link per core skill, a wrapper per command, the native hooks in
+hooks.json and the context policy in config.toml. Other entries stay. New hooks need trust in Codex /hooks.`;
 
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
       status: { type: "boolean", default: false },
       execute: { type: "boolean", default: false },
-      unlink: { type: "boolean", default: false },
       backup: { type: "boolean", default: false },
       force: { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
     },
   });
-  if (values.help) return usage();
+  if (values.help) return console.log(USAGE);
 
-  if ((values.execute || values.unlink) && !values.force && !process.stdin.isTTY) {
+  if (values.execute && !values.force && !process.stdin.isTTY) {
     throw new Error("non-interactive mutation requires --force");
   }
 
@@ -355,7 +332,7 @@ async function main(): Promise<void> {
   const memoryRoots = codexMemoryRoots(path.join(claudeConfigDir(), "projects"), globalMemoryDir());
   const configPlan = () => codexConfigPlan(fs.existsSync(configFile) ? fs.readFileSync(configFile, "utf8") : "", memoryRoots);
   const status = () => {
-    printStatus(links);
+    for (const link of links) console.log(`${linkStatus(link).padEnd(8)} ${link.dest}`);
     for (const file of staleWrappers(profile, links)) console.log(`stale    ${file} (generated wrapper; its command no longer exists)`);
     for (const dest of staleSkillLinks(profile, projectRoot)) console.log(`stale    ${dest} (skill removed from the source)`);
     console.log(`${hookFilePlan(hookFile, hooks).status.padEnd(8)} ${hookFile}`);
@@ -363,19 +340,6 @@ async function main(): Promise<void> {
     console.log("Native hook execution requires Codex /hooks trust; registration alone is not activation evidence.");
   };
   if (values.status) return status();
-
-  if (values.unlink) {
-    if (!values.backup) throw new Error("Uninstall requires --backup to preserve links and generated entries.");
-    if (fs.existsSync(hookFile)) installHookFile(hookFile, hooks, false);
-    for (const link of links) {
-      if (linkStatus(link) !== "linked") continue;
-      const backup = backupDestination(link.dest);
-      fs.renameSync(link.dest, backup);
-      console.log(`backup: ${link.dest} -> ${backup}`);
-    }
-    console.log("Removed matching Poneglyph entries and native hooks; unrelated skills and handlers are preserved.");
-    return;
-  }
 
   if (!values.execute) {
     status();
@@ -386,8 +350,7 @@ async function main(): Promise<void> {
   // Preflight the complete plan before touching an installed entry.
   for (const link of links) {
     const state = linkStatus(link);
-    const generated = generatedContent(link);
-    if (link.concatSources?.length && generated !== null && Buffer.byteLength(generated) > CODEX_DOC_BUDGET) throw new Error("Generated doctrine exceeds its budget.");
+    if (link.concatSources?.length && codexBudgetVerdict(Buffer.byteLength(generatedContent(link)!)) === "over") throw new Error("Generated doctrine exceeds its budget.");
     if ((state === "local" || state === "conflict") && !values.backup) throw new Error(`Review collision at ${link.dest}; replacement requires --backup.`);
     if (!fs.existsSync(link.source)) throw new Error(`Source missing: ${link.source}`);
   }
@@ -397,16 +360,7 @@ async function main(): Promise<void> {
   removeStaleWrappers(profile, links);
   removeStaleSkillLinks(profile, projectRoot);
   installHookFile(hookFile, hooks);
-  if (plan.changed) {
-    if (fs.existsSync(configFile)) {
-      const backup = backupDestination(configFile);
-      fs.copyFileSync(configFile, backup);
-      if (!fs.readFileSync(configFile).equals(fs.readFileSync(backup))) throw new Error("Codex recovery verification failed.");
-      console.log(`backup: ${configFile} -> ${backup}`);
-    }
-    fs.mkdirSync(path.dirname(configFile), { recursive: true });
-    fs.writeFileSync(configFile, plan.content);
-  }
+  if (plan.changed) replaceWithBackup(configFile, plan.content);
   status();
 }
 

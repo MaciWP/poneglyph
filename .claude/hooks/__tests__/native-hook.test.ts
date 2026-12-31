@@ -368,6 +368,9 @@ describe("native hook: the router note of a session's first message", () => {
   const cwd = mkdtempSync(join(tmpdir(), "native-first-"));
   Bun.spawnSync(["git", "init", "--quiet", cwd]);
   writeFileSync(join(cwd, ".gitignore"), ".claude/learned/\n");
+  // The router drops a skill it does not find, and CI has none installed.
+  mkdirSync(join(cwd, ".claude", "skills", "pr-review"), { recursive: true });
+  writeFileSync(join(cwd, ".claude", "skills", "pr-review", "SKILL.md"), "---\nname: pr-review\ndescription: Revisa una PR\n---\n");
   const send = {
     codex: async (session: string) => (await handleNativeHook("codex", "UserPromptSubmit", { session_id: session, cwd, prompt: PROMPT }))?.hookSpecificOutput?.additionalContext,
     agy: async (session: string, n: number) => (await handleNativeHook("agy", "PreInvocation", { conversationId: session, cwd, lastUserInput: `${PROMPT} ${n}` }))?.injectSteps?.[0]?.systemMessage.systemMessage,
@@ -395,7 +398,7 @@ describe("native hook: a recent handoff", () => {
     const { dir, archive } = handoffPaths(home, project, new Date().toISOString(), "abc");
     mkdirSync(dir, { recursive: true });
     writeFileSync(archive, "---\nhost: \"codex\"\n---\n\n# Arreglar la exportación\n\n## Next step\n");
-    expect(handoffNote(project, home)).toContain(`«Arreglar la exportación», in ${archive}`);
+    expect(handoffNote(project, home)).toContain(`«Arreglar la exportación», in ${resolve(archive)}`);
     expect(handoffNote(project, home)).toContain("never an authorization");
     expect(handoffNote(project, home, Date.now() + 25 * 3_600_000)).toBe("");
     expect(handoffNote(mkdtempSync(join(tmpdir(), "native-other-")), home)).toBe("");

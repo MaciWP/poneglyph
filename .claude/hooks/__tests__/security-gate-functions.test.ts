@@ -151,7 +151,7 @@ describe("getModifiedFiles (exported in-situ)", () => {
     writeFileSync(join(root, "new.ts"), "new\n");
     const cwd = join(root, "a");
     const files = await getModifiedFiles(cwd);
-    expect(files.map((f) => relative(root, join(cwd, f))).sort()).toEqual(["a/in.ts", "new.ts", "top.ts"]);
+    expect(files.map((f) => relative(root, join(cwd, f)).replaceAll("\\", "/")).sort()).toEqual(["a/in.ts", "new.ts", "top.ts"]);
   });
 
   test("returns an array of text-extension paths (no crash on real git state)", async () => {

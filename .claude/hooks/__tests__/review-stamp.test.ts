@@ -107,6 +107,6 @@ describe("skipsReview", () => {
 });
 
 it("prTarget follows cd and --head", () => {
-  expect(prTarget("cd ../b && gh pr create --head=x", "/w/a")).toEqual({ dir: "/w/b", ref: "x", moves: false });
+  expect(prTarget("cd ../b && gh pr create --head=x", "/w/a")).toEqual({ dir: resolve("/w/b"), ref: "x", moves: false });
   expect(prTarget("gh pr create --fill && git commit -m x", "/w/a")).toEqual({ dir: "/w/a", moves: false });
 });

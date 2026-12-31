@@ -262,11 +262,12 @@ export async function previous(piece: string, against: string, tmp: string): Pro
     if (r.exitCode !== 0) throw new Error(`--against ${against}: ${r.stderr.toString().trim()}`);
     return r.stdout.toString().trim();
   };
-  const real = realpathSync(piece);
+  // `native`: git answers the long name of a Windows folder, and `piece` may carry the short one.
+  const real = realpathSync.native(piece);
   const top = git(dirname(real), "rev-parse", "--show-toplevel");
   const rel = relative(top, real);
   git(top, "archive", "-o", join(tmp, "previous.tar"), against, "--", rel);
-  await Bun.spawn(["tar", "-xf", join(tmp, "previous.tar"), "-C", dir]).exited;
+  await Bun.spawn(["tar", "-xf", "previous.tar", "-C", "previous"], { cwd: tmp }).exited;
   return join(dir, rel);
 }
 

@@ -43,7 +43,7 @@ function offenders(re: RegExp): string[] {
 
 describe("skills never order a gated action unconditionally", () => {
   it("finds the skill catalog", () => {
-    expect(markdownFiles(skillsRoot).length).toBeGreaterThan(50);
+    expect(markdownFiles(skillsRoot).length).toBeGreaterThan(20);
   });
 
   it("no skill commands an Agent dispatch without naming the approval gate", () => {

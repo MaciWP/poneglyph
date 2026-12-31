@@ -2,7 +2,7 @@
 // gate runs before `gh pr create`. Keyed by the tree of the commit, not by the commit: rewording a
 // message keeps the review, changing one line drops it. Kept outside the repo, so no project sees it.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import type { Git } from "./remote-git";
@@ -17,12 +17,13 @@ export const stampDir = (env: Record<string, string | undefined> = process.env):
 const fileOf = (dir: string, repo: string, tree: string) =>
   join(dir, `${createHash("sha256").update(repo).digest("hex").slice(0, 12)}-${tree}.json`);
 
-// Worktrees of one repo share the common git directory, so a review holds in any of them.
+// Worktrees of one repo share the common git directory, so a review holds in any of them. Git answers
+// it relative or absolute; `native` also joins the short and long names Windows gives one folder.
 export function versionOf(git: Git, cwd: string, ref = "HEAD"): { repo: string; tree: string; head: string } | null {
   const common = git(cwd, ["rev-parse", "--git-common-dir"])?.trim();
   const tree = git(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{tree}`])?.trim();
   const head = git(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${ref}^{commit}`])?.trim();
-  return common && tree && head ? { repo: resolve(cwd, common), tree, head } : null;
+  return common && tree && head ? { repo: realpathSync.native(resolve(cwd, common)), tree, head } : null;
 }
 
 export function writeStamp(dir: string, stamp: Stamp): string {

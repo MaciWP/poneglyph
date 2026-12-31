@@ -41,4 +41,14 @@ gh api 'repos/openai/codex/releases?per_page=60' --jq '.[]|select(.prerelease|no
   stops listing the skills, look here first.
 - It has no rules by path. `AGENTS.md` loads only from the root down to the folder where it starts, and is
   cut at 32 KiB in total (`project_doc_max_bytes`).
-- It has no `name-only`: over its budget it cuts descriptions first, then drops skills.
+- `project_doc_fallback_filenames` works at the top level of `config.toml`; under a project's table it is
+  ignored. `codex debug prompt-input -c key=value x` prints what the model would receive, at no cost,
+  but not how the skill list is cut: for that read a real session.
+- `codex exec` waits for stdin when it is not a terminal: add `</dev/null`.
+- Since 0.176 the model's initial list has only names and paths, so the name must say the task.
+  `omit_skill_descriptions = false` under `[features]` brings descriptions back. A list over its budget
+  still drops skills.
+- PreToolUse also fires for commands run inside its `exec` program, as `Bash` or `apply_patch` (the patch is in
+  `command`). `permissionDecision: "ask"` is not supported: the hook counts as failed and the call runs.
+- `spawn_agent` fires PreToolUse; the hosted web search does not. A Stop `systemMessage` reaches only the user.
+- A subagent shares its lead's `session_id`; `agent_id` tells them apart.

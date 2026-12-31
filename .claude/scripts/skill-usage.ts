@@ -1,25 +1,24 @@
 #!/usr/bin/env bun
-// bun run skill-usage [--days N]
+// bun run skill-usage [--days N] [--host claude|agy|codex]
 //
 // Whether skills get used without supervision. Per skill: how often the prompt router
 // proposed it and how often that was followed, how often the model called it on its own,
-// and how often the user had to name it (`/name`). Sí/No count the Lead's `Router:` line,
-// its answer to each candidate (CLAUDE.md §Agents and skills). Hinted/Followed count Log
-// Pose's phase hints and, in windows before them, the removed keyword hint. The transcripts already record
-// every hook note and every Skill call, so this reads
-// them instead of keeping a log of its own. The skills the user names most are where
-// a description needs work.
+// and how often the user had to name it (`/name`). Sí/No count the Lead's `Router:` line;
+// since 2026-12-28 it names only the skills it loads, so a No is from an older turn. Hinted/Followed count Log
+// Pose's phase hints. The transcripts already record every hook note and every Skill call, so this
+// reads them instead of keeping a log of its own. The skills the user names most are where a
+// description needs work.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeConfigDir } from "../hooks/lib/paths";
-import { queuedPromptOf, routerNoteOf } from "../hooks/lib/transcript";
-import { isNonHumanPayload } from "../hooks/skill-activation";
+import { isNonHumanPayload, queuedPromptOf, routerNoteOf } from "../hooks/lib/transcript";
 import { collectTranscripts } from "./usage-profile";
+import { type HostTurn, loadHostTurns } from "./lib/host-turns";
 import type { Status } from "./doctor";
 
 export interface SkillTurn {
   named: string[]; // `/x` tokens in the prompt, lowercased; filtered against known skills later
-  hinted: string[]; // Log Pose phase hints (older windows: the removed keyword hint)
+  hinted: string[]; // Log Pose phase hints
   routed?: string[]; // skills the prompt router proposed (async hook note or prompt-router subagent)
   answers?: RouterAnswer[]; // the Lead's `Router: <skill> sí|no (<why>)` line
   called: string[];
@@ -28,7 +27,6 @@ export interface SkillTurn {
   text?: string; // the prompt itself, only with `withText` (eval builders)
 }
 
-const HINT_TAG = "<skill-activation-hint>";
 const PHASE_TAG = "Log Pose: Skill(";
 const ROUTER_TAG = "<prompt-router ";
 const ROUTER_AGENT = "prompt-router";
@@ -83,7 +81,7 @@ export function parseSkillTurns(lines: Iterable<string>, { withText = false } = 
   // <task-notification> naming the id when the agent ran in the background (the interactive default).
   const launches = new Map<string, SkillTurn>();
   for (const line of lines) {
-    if (!line.includes('"user"') && !line.includes(HINT_TAG) && !line.includes(PHASE_TAG) && !line.includes(ROUTER_TAG) && !line.includes('"Skill"') && !line.includes(ROUTER_AGENT) && !line.includes(ANSWER_TAG) && !line.includes("queued_command") && !EDIT_RE.test(line)) continue;
+    if (!line.includes('"user"') && !line.includes(PHASE_TAG) && !line.includes(ROUTER_TAG) && !line.includes('"Skill"') && !line.includes(ROUTER_AGENT) && !line.includes(ANSWER_TAG) && !line.includes("queued_command") && !EDIT_RE.test(line)) continue;
     let o: any;
     try { o = JSON.parse(line); } catch { continue; }
     const prompt = humanPrompt(o) ?? queuedPromptOf(o);
@@ -108,18 +106,7 @@ export function parseSkillTurns(lines: Iterable<string>, { withText = false } = 
       continue;
     }
     if (!turn) continue;
-    const a = o?.attachment;
-    if (o?.type === "attachment" && a?.hookEvent === "UserPromptSubmit" && typeof a.content === "string" && a.content.includes(HINT_TAG)) {
-      for (const m of a.content.matchAll(/Skill\(([\w:-]+)\)/g)) if (!turn.hinted.includes(m[1])) turn.hinted.push(m[1]);
-    }
-    // Log Pose's phase hint rides the result of the session's first Agent or Artifact call.
-    if (o?.type === "attachment" && a?.type === "hook_additional_context" && Array.isArray(a.content)) {
-      for (const c of a.content) {
-        const m = typeof c === "string" && c.startsWith(PHASE_TAG) ? c.match(/Skill\(([\w:-]+)\)/) : null;
-        if (m && !turn.hinted.includes(m[1])) turn.hinted.push(m[1]);
-      }
-    }
-    // Since 0.3.6 the hint is the refusal of that call instead: an error tool result.
+    // Log Pose's phase hint is the refusal of the session's first Agent call: an error tool result.
     if (o?.type === "user" && Array.isArray(o.message?.content)) {
       for (const b of o.message.content) {
         if (b?.type !== "tool_result" || !b.is_error) continue;
@@ -195,7 +182,7 @@ export function renderSkills(s: SkillSummary, days: number): string {
   const lines = [
     `## Skill use, prompts in the last ${days} days (${s.prompts} prompts)`,
     "",
-    `Phase hints: ${s.hints}, followed ${s.followed} (${pct(s.followed, s.hints)}) · router: ${s.routed}, followed ${s.routedFollowed} (${pct(s.routedFollowed, s.routed)}), answered sí ${s.yes} / no ${s.no} / none ${s.routed - s.yes - s.no} · autonomous calls: ${s.autonomous} · skills named by the user: ${s.typed}`,
+    `Phase hints: ${s.hints}, followed ${s.followed} (${pct(s.followed, s.hints)}) · router: ${s.routed}, followed ${s.routedFollowed} (${pct(s.routedFollowed, s.routed)}), suggested and not used ${s.routed - s.routedFollowed} · autonomous calls: ${s.autonomous} · skills named by the user: ${s.typed}`,
     "", "| Skill | Hinted | Followed | Routed | Sí | No | Followed (router) | Autonomous | Typed by user |", "|---|---|---|---|---|---|---|---|---|",
     ...s.bySkill.map((x) => `| ${x.name} | ${x.hinted} | ${x.followed} | ${x.routed} | ${x.yes} | ${x.no} | ${x.routedFollowed} | ${x.autonomous} | ${x.typed} |`),
   ];
@@ -205,21 +192,18 @@ export function renderSkills(s: SkillSummary, days: number): string {
   return lines.join("\n");
 }
 
-// A reasoned "no" is the contract working; a candidate left unanswered is the failure.
-// A phase hint followed less than half the time is plan 044's trigger to block the first
-// Agent or Artifact call instead of hinting after it. Flag either once the sample can judge it.
+// A candidate that did not fit goes unmentioned, so only its count is shown.
+// A phase hint followed less than half the time needs other words. Flag it once the sample can judge it.
 const SAMPLE = 10;
-const UNANSWERED_WARN = 0.5;
 const HINT_FOLLOW_WARN = 0.5;
 
 export function skillsRow(s: SkillSummary): { status: Status; detail: string } {
   if (!s.prompts) return { status: "🟢", detail: "no prompts in the window" };
   const top = mostTyped(s, 1)[0];
   const hints = s.hints ? ` · phase hints ${s.hints}, followed ${s.followed} (${pct(s.followed, s.hints)})` : "";
-  const detail = `${s.prompts} prompts · router ${s.routed}, followed ${s.routedFollowed} (${pct(s.routedFollowed, s.routed)}), unanswered ${s.routed - s.yes - s.no} · ${s.autonomous} autonomous calls${hints}${top ? ` · named most: ${top.name} ${top.typed}` : ""}`;
+  const detail = `${s.prompts} prompts · router ${s.routed}, followed ${s.routedFollowed} (${pct(s.routedFollowed, s.routed)}), not used ${s.routed - s.routedFollowed} · ${s.autonomous} autonomous calls${hints}${top ? ` · named most: ${top.name} ${top.typed}` : ""}`;
   const warns = [
-    s.routed >= SAMPLE && (s.routed - s.yes - s.no) / s.routed > UNANSWERED_WARN && "router candidates mostly unanswered: check the note wording and CLAUDE.md §Agents and skills",
-    s.hints >= SAMPLE && s.followed / s.hints < HINT_FOLLOW_WARN && "phase hints mostly ignored even when the first call is refused: review the hint wording (plan 044)",
+    s.hints >= SAMPLE && s.followed / s.hints < HINT_FOLLOW_WARN && "phase hints mostly ignored even when the first call is refused: review the hint wording",
   ].filter(Boolean);
   return warns.length ? { status: "🟡", detail: `${detail}, ${warns.join("; ")}` } : { status: "🟢", detail };
 }
@@ -243,6 +227,13 @@ export function loadSkillTurns(files: string[], since = 0, withText = false): Sk
   }).filter((t) => t.at === undefined || t.at >= since);
 }
 
+/** agy's and Codex's turns in the same shape; Codex names a skill `$x`. Neither has phase hints. */
+export const hostSkillTurn = (t: HostTurn): SkillTurn => ({
+  at: t.at, hinted: [], routed: t.routed, called: t.skills,
+  answers: t.texts.flatMap(parseRouterAnswers),
+  named: [...new Set([...t.prompt.replace(/(^|\s)\$(?=[a-z])/gi, "$1/").matchAll(NAMED_RE)].map((m) => m[1].toLowerCase()))],
+});
+
 export const windowStart = (days: number, now = Date.now()) => now - days * 86_400_000;
 
 export function defaultSkillDirs(cwd = process.cwd()): string[] {
@@ -253,7 +244,11 @@ if (import.meta.main) {
   const argv = process.argv.slice(2);
   const i = argv.indexOf("--days");
   const days = i >= 0 ? Number(argv[i + 1]) || 14 : 14;
-  const turns = loadSkillTurns(collectTranscripts(join(claudeConfigDir(), "projects"), days), windowStart(days));
+  const host = argv.includes("--host") ? argv[argv.indexOf("--host") + 1] : "claude";
+  if (host !== "claude" && host !== "agy" && host !== "codex") { console.error("--host takes claude, agy or codex."); process.exit(2); }
+  const turns = host === "claude"
+    ? loadSkillTurns(collectTranscripts(join(claudeConfigDir(), "projects"), days), windowStart(days))
+    : loadHostTurns(host, windowStart(days)).map(hostSkillTurn);
   const summary = summarizeSkills(turns, knownSkills(defaultSkillDirs()));
   console.log(renderSkills(summary, days));
   const row = skillsRow(summary);

@@ -1,17 +1,15 @@
-// Pure logic for the handoff mod: triggers, compaction filtering, English-drift streak over
-// Robin's per-answer language verdict, secret redaction, titled 8-section document assembly & validation.
+// Pure logic for the handoff mod: triggers, compaction counting, secret redaction, and the titled
+// 8-section document it assembles and validates.
 // No engine calls, so bun tests every rule deterministically.
 
-export const DEFAULT_COMPACT_LIMIT = 2;
-export const DEFAULT_PRE_COMPACT_PCT = 80;
-export const DEFAULT_ENGLISH_STREAK = 2;
-export const DEFAULT_WRITER_TIMEOUT_S = 180;
+// Two compactions is the limit; after the first, a context this full hands off before the second.
+export const COMPACT_LIMIT = 2;
+export const PRE_COMPACT_PCT = 70;
 export const COOLDOWN_TURNS = 3;
 export const COOLDOWN_MS = 120_000;
-export const MAX_AUTO_CHAIN = 3;
 export const CLEAR_TIMEOUT_MS = 10_000;
 export const RESUME_BACKOFF_MS = [1_000, 5_000] as const;
-export const MAX_ARCHIVE_FILES = 10;
+export const MAX_ARCHIVE_FILES = 50;
 
 export const REQUIRED_SECTIONS = [
   "Goal",
@@ -38,35 +36,10 @@ export const SEMANTIC_SECTIONS = [
 
 export type TriggerReason =
   | "user-request"
-  | "english-drift"
-  | "robin-lost"
   | "workboard-plan-switch"
   | "workboard-plan-end"
   | "pre-compact"
   | "compact-limit";
-
-export type HandoffConfig = {
-  compactLimit: number;
-  preCompactPct: number;
-  englishStreak: number;
-  onPlanEnd: boolean;
-  autoClear: boolean;
-  writerTimeoutS: number;
-};
-
-export type RobinSnapshot = {
-  sessionId: string;
-  streak: number;
-  lost: boolean;
-  lastVerdict: "ok" | "miss" | "wait" | "skip" | null;
-  lastLang: "es" | "en" | "none" | null;
-  lastPromptLang?: "es" | "en" | "none" | null;
-  lastWords: number;
-  lastEn: number;
-  lastEs: number;
-  lastTurnId: string | null;
-  updatedAt: number;
-};
 
 export type WorkboardTask = {
   id: string;
@@ -88,24 +61,7 @@ export type WorkboardSnapshot = {
   total: number;
 };
 
-function positiveInt(raw: string | undefined, fallback: number, min = 1, max = 100): number {
-  if (raw === undefined || raw === "") return fallback;
-  const n = Number(raw);
-  return Number.isInteger(n) && n >= min && n <= max ? n : fallback;
-}
-
-export function readConfig(getEnv: (key: string) => string | undefined): HandoffConfig {
-  return {
-    compactLimit: positiveInt(getEnv("HANDOFF_COMPACT_LIMIT"), DEFAULT_COMPACT_LIMIT, 1, 20),
-    preCompactPct: positiveInt(getEnv("HANDOFF_PRE_COMPACT_PCT"), DEFAULT_PRE_COMPACT_PCT, 1, 100),
-    englishStreak: positiveInt(getEnv("HANDOFF_ENGLISH_STREAK"), DEFAULT_ENGLISH_STREAK, 1, 10),
-    onPlanEnd: getEnv("HANDOFF_ON_PLAN_END") === "1",
-    autoClear: getEnv("HANDOFF_AUTO_CLEAR") !== "0",
-    writerTimeoutS: positiveInt(getEnv("HANDOFF_WRITER_TIMEOUT_S"), DEFAULT_WRITER_TIMEOUT_S, 10, 3600),
-  };
-}
-
-// Parity copy of plugins/hud/hooks/core.ts:492 (a mod cannot import another).
+// Parity copy of effectiveContext in plugins/hud/hooks/core.ts (a mod cannot import another).
 export function effectiveContext(
   c: { tokens?: number; percent?: number; window?: number },
   compactWindow?: number,
@@ -172,22 +128,6 @@ export function releasedTaskIds(text: string): string[] {
   return [...new Set(ids)];
 }
 
-/** True only for real main-conversation compactions (ignores precompute, subagents, and vetoed skips). */
-export function isRealCompaction(
-  e: { trigger: string; agentId?: string },
-  r: { skip?: string } | undefined,
-): boolean {
-  return !e.agentId && e.trigger !== "precompute" && !r?.skip;
-}
-
-const ENGLISH_OPT_IN =
-  /\b(in english|en ingl[eé]s|english only|traduce al ingl[eé]s|reply in english|write\b.{0,24}\benglish)\b/i;
-
-/** False-positive guard: suppresses English-drift counting when the user explicitly asked for English. */
-export function isEnglishOptIn(prompt: string): boolean {
-  return ENGLISH_OPT_IN.test(prompt);
-}
-
 // Only consume standalone requests. A path belongs to the manual skill, and a
 // mention, negation or additional instruction must still reach the model.
 export function isHandoffRequest(text: string, command?: { name: string; args: string }): boolean {
@@ -198,34 +138,13 @@ export function isHandoffRequest(text: string, command?: { name: string; args: s
     /^(?:please,? )?(?:do|make|prepare|create) (?:a|the) (?:session )?handoff(?:,? please)?[.!]*$/.test(prompt);
 }
 
-/** Reuses Robin's own per-answer language counts (`languageOf`, plugins/robin/hooks/core.ts:54,90)
- *  without implementing a second detector. Ignores `wait`/`skip`, resets on opt-in or non-strong English. */
-export function nextEnglishStreak(
-  streak: number,
-  status: RobinSnapshot | null,
-  optIn: boolean,
-): number {
-  if (!status || status.lastVerdict === "wait" || status.lastVerdict === "skip" || status.lastVerdict === null) {
-    return streak;
-  }
-  if (optIn || status.lastPromptLang === "en") return 0;
-  if (status.lastLang === "en" && status.lastWords >= 15 && status.lastEn >= 3 && status.lastEn >= status.lastEs * 2) {
-    return streak + 1;
-  }
-  return 0;
-}
-
 export type TriggerInput = {
   sessionId: string;
   now: number;
   turnsSinceReset: number;
   cooldownUntilMs: number;
-  config: HandoffConfig;
   compactions: number;
   effectiveContextPct: number | undefined;
-  englishStreak: number;
-  robin: RobinSnapshot | null;
-  lastRobinTurnId: string | null;
   workboard: WorkboardSnapshot | null;
   previousPlan: WorkboardSnapshot | null;
   userRequested?: boolean;
@@ -249,28 +168,17 @@ export function evaluateTriggers(input: TriggerInput): TriggerReason[] {
   const reasons: TriggerReason[] = input.userRequested ? ["user-request"] : [];
   if (input.turnsSinceReset < COOLDOWN_TURNS || input.now < input.cooldownUntilMs) return reasons;
 
-  if (
-    input.robin &&
-    input.robin.lost &&
-    input.robin.sessionId === input.sessionId &&
-    input.robin.lastTurnId !== input.lastRobinTurnId
-  ) {
-    reasons.push("robin-lost");
-  }
-  if (input.englishStreak >= input.config.englishStreak) {
-    reasons.push("english-drift");
-  }
   if (input.workboard?.tasks.length && input.workboard.sessionId === input.sessionId) {
     const completed = input.workboard.planCompletedSeq > (input.previousPlan?.planCompletedSeq ?? 0);
     if (switchedPlan(input.previousPlan, input.workboard, completed)) reasons.push("workboard-plan-switch");
-    if (input.config.onPlanEnd && completed) reasons.push("workboard-plan-end");
+    if (completed) reasons.push("workboard-plan-end");
   }
-  if (input.compactions >= input.config.compactLimit) {
+  if (input.compactions >= COMPACT_LIMIT) {
     reasons.push("compact-limit");
   } else if (
-    input.compactions >= input.config.compactLimit - 1 &&
+    input.compactions >= COMPACT_LIMIT - 1 &&
     input.effectiveContextPct !== undefined &&
-    input.effectiveContextPct >= input.config.preCompactPct
+    input.effectiveContextPct >= PRE_COMPACT_PCT
   ) {
     reasons.push("pre-compact");
   }
@@ -281,16 +189,14 @@ export function evaluateTriggers(input: TriggerInput): TriggerReason[] {
  * The name new work gives the session when no handoff will: a plan switch the post-clear
  * cooldown holds back, or a resumed session's first plan whose features share none of the
  * handed-off plan's titles (a finished plan is not restored, so no switch is ever seen).
- * Returns the first open feature, cut to the limit (`title`) and whole (`full`), or null when
- * nothing new is named.
+ * Returns the first open feature, or null when nothing new is named.
  */
-export function newPlanTitle(input: TriggerInput, handedOff: readonly string[]): { title: string; full: string } | null {
+export function newPlanTitle(input: TriggerInput, handedOff: readonly string[]): string | null {
   const board = input.workboard;
   if (!board?.tasks.length || board.sessionId !== input.sessionId) return null;
   const feature = board.tasks.find((t) => !t.parent && t.state !== "completed");
   if (!feature) return null;
-  const full = oneLine(feature.title);
-  const named = { title: clip(full, TITLE_MAX), full };
+  const named = clip(oneLine(feature.title), TITLE_MAX);
   if (input.previousPlan?.tasks.length) {
     const cooling = input.turnsSinceReset < COOLDOWN_TURNS || input.now < input.cooldownUntilMs;
     const completed = board.planCompletedSeq > input.previousPlan.planCompletedSeq;
@@ -324,8 +230,6 @@ const TRIGGER_LABELS: Record<TriggerReason, string> = {
   "user-request": "lo pediste",
   "workboard-plan-end": "plan terminado",
   "workboard-plan-switch": "cambio de plan",
-  "english-drift": "deriva de idioma",
-  "robin-lost": "canario perdido",
   "compact-limit": "dos compactaciones",
   "pre-compact": "antes de compactar",
 };
@@ -365,7 +269,7 @@ function clipSentences(text: string, max: number): string {
   return end > max / 3 ? cut.slice(0, end + 1) : clip(text, max);
 }
 
-export const TITLE_MAX = 90;
+const TITLE_MAX = 90;
 const SUMMARY_MAX = 900;
 
 /** The writer's `## Title` as one unquoted line, before any length cut. */
@@ -394,25 +298,23 @@ export function handoffHeading(semantic: Record<string, string>): { title: strin
 /**
  * The chain's title survives unless the writer named a different task: a repeat, a near repeat or
  * no usable title keeps it. `fresh` (a plan switch, a new task by definition) takes the writer's.
- * `full` is the uncut text a new title comes from: it differs from `title` only when the cut made
- * the title end in «…». A kept title is returned whole, however long a /rename made it.
+ * A kept title is returned whole, however long a /rename made it.
  */
 export function chainTitle(
   semantic: Record<string, string>,
   kept: string,
   fresh = false,
-): { title: string; changed: boolean; full: string } {
-  const full = fullTitle(semantic);
-  const written = clip(full, TITLE_MAX);
-  if (!kept) return { title: written, changed: false, full };
+): { title: string; changed: boolean } {
+  const written = clip(fullTitle(semantic), TITLE_MAX);
+  if (!kept) return { title: written, changed: false };
   const raw = writerTitle(semantic);
   const key = (t: string) => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
   const usable = raw.length >= 4 && !GENERIC_TITLE.test(raw);
   // A plan switch with no usable title takes the Goal's first sentence; only with no Goal either
   // does the old title stay, since "Trabajo sin título" names nothing.
   const goalNames = fresh && !!firstSentence(semantic["Goal"] ?? "");
-  if ((!usable && !goalNames) || (!fresh && key(raw) === key(kept))) return { title: kept, changed: false, full: kept };
-  return { title: written, changed: key(written) !== key(kept), full };
+  if ((!usable && !goalNames) || (!fresh && key(raw) === key(kept))) return { title: kept, changed: false };
+  return { title: written, changed: key(written) !== key(kept) };
 }
 
 /** Deterministic defense-in-depth scrubbing of common token/key formats before writing to disk. */
@@ -583,29 +485,6 @@ export function handoffWriterPrompt(failedCalls: readonly string[], currentTitle
   ]
     .join("\n")
     .trim();
-}
-
-export function formatTranscriptTail(
-  messages: readonly { role: string; text: string }[],
-  maxMessages = 24,
-  maxChars = 40_000,
-): string {
-  const tail = messages.slice(-maxMessages);
-  const blocks: string[] = [];
-  let used = 0;
-  for (let i = tail.length - 1; i >= 0; i--) {
-    const m = tail[i]!;
-    const entry = `[${m.role.toUpperCase()}]\n${m.text.trim()}`;
-    if (!m.text.trim()) continue;
-    if (used + entry.length > maxChars) {
-      const remaining = maxChars - used;
-      if (remaining > 200) blocks.unshift(entry.slice(-remaining));
-      break;
-    }
-    blocks.unshift(entry);
-    used += entry.length + 2;
-  }
-  return blocks.join("\n\n");
 }
 
 export function parseSemanticSections(raw: string): Record<string, string> {

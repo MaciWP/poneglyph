@@ -4,13 +4,11 @@
 // to the user (stdout JSON). It NEVER blocks the turn (always exits 0), it warns,
 // it does not gate. Registered WITHOUT `async` so the systemMessage is not discarded.
 
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { stat } from "node:fs/promises";
-import { existsSync, readdirSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { appendLog } from "./instructions-loaded";
-import { learnedLog } from "./lib/paths";
-import { enabledPluginRoots } from "./prompt-router";
 import { readHookStdin } from "./lib/hook-stdin";
 import { isHumanOrigin, readTranscriptTail, userPromptOf } from "./lib/transcript";
 
@@ -30,7 +28,7 @@ export const SECRET_PATTERN_CI =
 // is exactly when a REAL leak gets missed. Real secrets live in .env / code / config,
 // not in .md. So .md is intentionally NOT scanned; detection in the rest stays intact.
 const TEXT_EXTENSIONS = new Set([
-  ".ts", ".js", ".json", ".env", ".yaml", ".yml",
+  ".ts", ".tsx", ".js", ".jsx", ".py", ".json", ".env", ".yaml", ".yml",
 ]);
 
 export function hasTextExtension(filePath: string): boolean {
@@ -161,7 +159,7 @@ export function lineHasSecret(line: string): boolean {
   return values.length === 0 || !values.every(isCredentialTypeAnnotation);
 }
 
-// In TS/JS a leaked credential can only be a string literal: an unquoted right-hand side
+// In TS, JS and Python a leaked credential can only be a string literal: an unquoted right-hand side
 // is an identifier, a call or a member access, dataflow, not a value. Measured FP class
 // (a local web app, 2026-10-05): 15 hits re-fired every turn, none real, `accessToken:
 // t.access_token`, `clientSecret = await getSecret(...)`, test decoys ("gho_FAKE_…",
@@ -170,7 +168,7 @@ export function lineHasSecret(line: string): boolean {
 // A word-joined literal is still reported ("synthetic-fixture-value" may be a password);
 // only one that names a credential is a key name. A decoy says so ("fake-…").
 // Tradeoff: a literal that calls itself a placeholder is not reported in code.
-const CODE_FILE = /\.(?:ts|js)$/i;
+const CODE_FILE = /\.(?:tsx?|jsx?|py)$/i;
 const PLACEHOLDER = /fake|dummy|decoy|placeholder|example|redacted|changeme/i;
 const KEY_NAME = /^(?=.*(?:key|token|secret|passw))[a-z]+(?:[._-][a-z]+)+$/;
 
@@ -178,7 +176,9 @@ export function codeLineHasSecret(line: string): boolean {
   if (!lineHasSecret(line)) return false;
   return secretValues(line).some((rhs) => {
     // The literal right after the key, up to its closing quote or the end of the line.
-    const literal = rhs.match(/^(['"`])((?:\\.|(?!\1).)*)/);
+    // Before it, a type (`API_KEY: str = "…"`), a Python prefix (`b"…"`) or JSX's brace (`={"…"}`).
+    const literal = rhs.replace(/^\{\s*((['"`])(?:(?!\2).)*\2)\s*\}/, "$1")
+      .match(/^(?:[\w.[\]| ]+=\s*)?[bruf]{0,2}("""|'''|['"`])((?:\\.|(?!\1).)*)/i);
     if (!literal) return false;
     const value = literal[2].replace(/\$\{[^}]*\}/g, "");
     return value.length >= 8 && !PLACEHOLDER.test(value) && !KEY_NAME.test(value);
@@ -219,6 +219,7 @@ export function translationLineHasSecret(line: string): boolean {
 // A folder in no repository has no modified files to scan. Any other Git failure still reads as a
 // repository, so the scan reports it instead of passing.
 export async function inGitRepo(cwd = process.cwd()): Promise<boolean> {
+  if (!existsSync(cwd)) return false; // a session whose folder was deleted
   const proc = Bun.spawn(["git", "rev-parse", "--git-dir"], {
     cwd, stdout: "ignore", stderr: "pipe", env: { ...process.env, LC_ALL: "C" },
   });
@@ -271,26 +272,23 @@ export async function filesChangedSince(files: string[], since: number | null): 
   return kept.filter((f): f is string => f !== null);
 }
 
-// Returns a list of "path:line" hits (empty if none). Pure, no stderr side effects,
-// so main() can aggregate hits into a single visible systemMessage.
-export async function scanFile(filePath: string): Promise<string[]> {
-  const hits: string[] = [];
+// The secret-shaped lines of a file: "path:line" and a hash of the text.
+async function secretLines(filePath: string): Promise<{ at: string; mark: string }[]> {
   try {
     const file = Bun.file(filePath);
-    if (!(await file.exists())) return hits;
+    if (!(await file.exists())) return [];
     const content = await file.text();
-    if (isApiSpecDocument(content)) return hits; // contract examples, not credentials
+    if (isApiSpecDocument(content)) return []; // contract examples, not credentials
     const check = CODE_FILE.test(filePath) ? codeLineHasSecret : isTranslationFile(filePath) ? translationLineHasSecret : lineHasSecret;
-    const lines = content.split("\n");
-    for (let i = 0; i < lines.length; i++) {
-      if (check(lines[i])) {
-        hits.push(`${filePath}:${i + 1}`);
-      }
-    }
+    return content.split("\n").flatMap((line, i) =>
+      check(line) ? [{ at: `${filePath}:${i + 1}`, mark: createHash("sha256").update(line.trim()).digest("hex").slice(0, 16) }] : []);
   } catch {
-    // best-effort, skip unreadable files
+    return []; // best-effort, skip unreadable files
   }
-  return hits;
+}
+
+export async function scanFile(filePath: string): Promise<string[]> {
+  return (await secretLines(filePath)).map((l) => l.at);
 }
 
 // Builds the Stop response for a set of hits, or null when clean.
@@ -328,107 +326,59 @@ export function shouldSkipStopHook(payload: unknown): boolean {
   );
 }
 
-// What the Stop hook needs from the turn: when the human's prompt arrived, and whether the turn
-// ends waiting. A task-notification turn reports one background result while others may run, and
-// a turn that launched background work (agents run async here) cannot have its result yet.
-// startedAt comes from the latest HUMAN prompt: files a background agent wrote before its
-// notification arrived belong to this turn's work, and the notification's own timestamp would
-// hide them from the secret scan.
-export interface TurnFacts {
-  startedAt: number | null; // ms; null when the prompt is outside the tail
-  waiting: boolean;
-}
-
-const BACKGROUND_TOOLS = new Set(["Agent", "Task", "Monitor", "ScheduleWakeup"]);
-
-export function readTurnFacts(jsonl: string): TurnFacts {
-  const lines = jsonl.split("\n");
-  let waiting = false;
-  let lastPrompt = true; // still walking back through the latest prompt's own events
-  for (let i = lines.length - 1; i >= 0; i--) {
-    let event: unknown;
+// When the human's latest prompt arrived, in ms; null when it is outside the tail. Files a
+// background agent wrote before its notification belong to this turn's work, and the
+// notification's own timestamp would hide them from the scan.
+export function turnStartedAt(jsonl: string): number | null {
+  for (const line of jsonl.split("\n").reverse()) {
+    let e: { isSidechain?: boolean; timestamp?: string };
     try {
-      event = JSON.parse(lines[i]);
+      e = JSON.parse(line);
     } catch {
       continue;
     }
-    const e = event as { type?: string; isSidechain?: boolean; timestamp?: string; message?: { content?: unknown } };
-    if (e.isSidechain) continue;
-    const prompt = userPromptOf(event);
-    if (prompt !== null) {
-      if (lastPrompt) waiting ||= /^\s*<task-notification>/.test(prompt);
-      lastPrompt = false;
-      if (!isHumanOrigin(event)) continue;
-      const at = Date.parse(e.timestamp ?? "");
-      return { startedAt: Number.isNaN(at) ? null : at, waiting };
-    }
-    if (lastPrompt && e.type === "assistant" && Array.isArray(e.message?.content)) {
-      for (const block of e.message.content as Array<{ type?: string; name?: string; input?: { run_in_background?: unknown } }>) {
-        if (block.type === "tool_use" && (BACKGROUND_TOOLS.has(block.name ?? "") || block.input?.run_in_background === true)) waiting = true;
-      }
-    }
-  }
-  return { startedAt: null, waiting };
-}
-
-// Degradation canary: the house style asks every final answer to END with a line starting
-// `ROBIN:` (verdict + the user's next step). A missing line is the cheap, mechanical sign that
-// always-on instructions are dropping out of attention. A present one proves nothing about
-// subtler rules.
-const CANARY = "ROBIN:";
-
-// Last assistant text block AFTER the turn's plain-string user prompt; null if the turn
-// produced no text (tool-only or interrupted).
-export function extractFinalAssistantText(jsonl: string): string | null {
-  const lines = jsonl.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
-    let event: unknown;
-    try {
-      event = JSON.parse(lines[i]);
-    } catch {
-      continue;
-    }
-    const e = event as { type?: string; message?: { content?: unknown } };
-    if (e.type === "user" && typeof e.message?.content === "string") return null;
-    if (e.type === "assistant" && Array.isArray(e.message?.content)) {
-      const texts = (e.message.content as Array<{ type?: string; text?: string }>).filter(
-        (b) => b.type === "text" && typeof b.text === "string" && b.text.trim(),
-      );
-      if (texts.length > 0) return texts[texts.length - 1].text as string;
-    }
+    if (e.isSidechain || userPromptOf(e) === null || !isHumanOrigin(e)) continue;
+    const at = Date.parse(e.timestamp ?? "");
+    return Number.isNaN(at) ? null : at;
   }
   return null;
 }
 
-// "wait": the line is missing on a turn that ends waiting for background work. Logged, never
-// warned: an interim note is not a final answer. "No response requested." is harness filler.
-export function checkCanary(text: string | null, waiting = false): "ok" | "miss" | "wait" | null {
-  if (text === null || !text.trim() || text.trim() === "No response requested.") return null;
-  const lastLine = text.trimEnd().split("\n").pop() as string;
-  if (lastLine.trimStart().startsWith(CANARY)) return "ok";
-  return waiting ? "wait" : "miss";
-}
-
-// In Claude the robin mod checks the canary in-process, draws it in the chat and logs it, so this
-// check stands down while that mod is enabled, installed and shown to run: a log of its written in
-// the last week. A mod that never loads leaves no log, and the hook keeps the canary. Codex and
-// Grok never run this hook.
-export const MOD_CANARY = "robin";
-const MOD_LOG_FRESH_MS = 7 * 24 * 3600 * 1000;
-export function modWatchesCanary(cwd: string, config?: string, logDir = join(homedir(), ".cache", "poneglyph", MOD_CANARY), now = Date.now()): boolean {
+// One warning per session and line: 721 of 786 warnings in 45 days repeated lines the session had
+// already answered for, and each one costs a model turn. Per file it keeps the hashes warned about
+// that are still there, so a line removed and put back warns again, and so does one more copy.
+// Without a session id nothing is remembered. `continuation`: the Stop after a warning, which only
+// forgets what the model has just removed.
+export async function scanUnseen(files: string[], session: unknown, continuation = false, dir = join(tmpdir(), "poneglyph-secrets")): Promise<string[]> {
+  const id = typeof session === "string" ? session.replace(/[^\w-]/g, "") : "";
+  if (!id) return continuation ? [] : (await Promise.all(files.map(scanFile))).flat();
+  const file = join(dir, `${id}.json`);
+  let warned: Record<string, string[]> = {};
   try {
-    if (!enabledPluginRoots(cwd, config).some((p) => p.name === MOD_CANARY)) return false;
-    return readdirSync(logDir).some((f) => f.endsWith(".jsonl") && now - statSync(join(logDir, f)).mtimeMs < MOD_LOG_FRESH_MS);
-  } catch {
-    return false;
+    warned = JSON.parse(readFileSync(file, "utf8")) as Record<string, string[]>;
+  } catch { /* first warning of this session */ }
+  const before = JSON.stringify(warned);
+  const hits: string[] = [];
+  const fresh = new Set(continuation ? [] : files.map((f) => resolve(f)));
+  for (const path of new Set([...Object.keys(warned), ...fresh])) {
+    const left = [...(warned[path] ?? [])];
+    warned[path] = [];
+    for (const { at, mark } of await secretLines(path)) {
+      const known = left.indexOf(mark);
+      if (known >= 0) left.splice(known, 1);
+      else if (fresh.has(path)) hits.push(at);
+      else continue;
+      warned[path].push(mark);
+    }
+    if (!warned[path].length) delete warned[path];
   }
-}
-
-// User channel only: an additionalContext would re-open the turn just to fix a prefix.
-export function buildCanaryWarning(transcriptKb: number): { systemMessage: string } {
-  return {
-    systemMessage: `[canario] La respuesta no terminó con una línea ${CANARY}, posible degradación (transcript ${transcriptKb} KB).`,
-  };
+  try {
+    if (JSON.stringify(warned) !== before) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      writeFileSync(file, JSON.stringify(warned));
+    }
+  } catch { /* the warning still goes out, and repeats */ }
+  return hits;
 }
 
 async function main(): Promise<void> {
@@ -436,50 +386,26 @@ async function main(): Promise<void> {
     const raw = await readHookStdin();
     if (!raw.trim()) process.exit(0);
 
-    type StopPayload = { transcript_path?: string; cwd?: string; session_id?: string; last_assistant_message?: unknown };
-    let payload: StopPayload = {};
+    let payload: { transcript_path?: string; session_id?: string } = {};
     try {
-      payload = JSON.parse(raw) as StopPayload;
+      payload = JSON.parse(raw) as typeof payload;
     } catch {
       // best-effort, unparseable payload → run with defaults
     }
-    if (shouldSkipStopHook(payload)) process.exit(0); // re-entry guard
+    if (shouldSkipStopHook(payload)) { // re-entry guard
+      await scanUnseen([], payload.session_id, true);
+      process.exit(0);
+    }
 
     let text = "";
     try {
-      if (payload.transcript_path) text = await readTranscriptTail(payload.transcript_path);
+      if (payload.transcript_path) text = readTranscriptTail(payload.transcript_path);
     } catch {
-      // best-effort, transcript unavailable/unreadable → full secret scan, no canary
+      // best-effort, transcript unavailable/unreadable → full secret scan
     }
-    const facts = readTurnFacts(text);
-
-    const files = (await inGitRepo()) ? await filesChangedSince(await getModifiedFiles(), facts.startedAt) : [];
-    const hits = files.length > 0 ? (await Promise.all(files.map(scanFile))).flat() : [];
-    const secretResponse = buildStopResponse(hits);
-
-    let canaryResponse: ReturnType<typeof buildCanaryWarning> | null = null;
-    try {
-      if (payload.transcript_path && !modWatchesCanary(payload.cwd ?? process.cwd())) {
-        // Prefer the payload's final message: the transcript may not be flushed yet.
-        const finalText =
-          typeof payload.last_assistant_message === "string" ? payload.last_assistant_message : extractFinalAssistantText(text);
-        const verdict = checkCanary(finalText, facts.waiting);
-        if (verdict) {
-          const kb = Math.round(Bun.file(payload.transcript_path).size / 1024);
-          appendLog(`${new Date().toISOString()} ${payload.session_id ?? "unknown"} ${verdict} ${kb}`, learnedLog(payload.cwd, "canary.log"));
-          if (verdict === "miss") canaryResponse = buildCanaryWarning(kb);
-        }
-      }
-    } catch {
-      // best-effort, the canary never blocks the secret check
-    }
-
-    if (secretResponse) {
-      const systemMessage = [secretResponse.systemMessage, canaryResponse?.systemMessage].filter(Boolean).join("\n\n");
-      process.stdout.write(JSON.stringify({ ...secretResponse, systemMessage }) + "\n");
-    } else if (canaryResponse) {
-      process.stdout.write(JSON.stringify(canaryResponse) + "\n");
-    }
+    const files = (await inGitRepo()) ? await filesChangedSince(await getModifiedFiles(), turnStartedAt(text)) : [];
+    const response = buildStopResponse(await scanUnseen(files, payload.session_id));
+    if (response) process.stdout.write(JSON.stringify(response) + "\n");
   } catch {
     // best-effort, never block
   }

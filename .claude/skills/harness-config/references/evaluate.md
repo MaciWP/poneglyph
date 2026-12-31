@@ -41,13 +41,18 @@ End with one verdict per item: **keep**, **shorten**, **merge**, **remove**, **a
 
 For "repasa mis skills" or "¿qué sobra?".
 
-1. **Use.** `bun run skill-usage --days 30`, and `/skill-doctor` for the size of each listing. A hook or a
-   mod that forces a skill inflates its count; a guard is worth having even if it rarely starts.
+1. **Use.** `bun run skill-usage --days 30` (`--host agy|codex` for theirs), and `/skill-doctor` for the size of each listing. A hook or a
+   mod that forces a skill inflates its count, and so do trials and reviews of the skill: count them
+   apart. A guard is worth having even if it rarely starts.
 2. **Pick candidates**, cheapest first: never used, same job as another one, done by the harness today,
    or long and used often. The last group saves the most.
 3. **Propose the list** with use, size, reason and number of runs. Stop: the user chooses which to measure.
-4. **Measure one at a time** with [prove.md](prove.md). First against nothing: a skill that adds nothing
+4. **Read real cases** of each chosen one before paying for a trial: what it changed after it loaded,
+   which references were opened, what the user corrected or repeated. Extract those turns with a
+   script; never hand over a whole transcript. Look at public skills for the same job, and ask whether
+   one line in `CLAUDE.md` would do.
+5. **Measure one at a time** with [prove.md](prove.md). First against nothing: a skill that adds nothing
    is not worth shortening.
-5. **Shorten** the ones that help: cut what the model already does without it, one block at a time, and
+6. **Shorten** the ones that help: cut what the model already does without it, one block at a time, and
    compare with `--against HEAD`. Keep the cut only on SAME or HELPS.
-6. **Report** a table with the criteria that decided. Remove or merge only what the user approves.
+7. **Report** a table with the criteria that decided. Remove or merge only what the user approves.

@@ -1,5 +1,5 @@
-// Pure logic for the hud mod: what the stats bar says, when to propose a compaction and the
-// file Agentic OS reads. register.ts only wires events to it; raster.ts draws thumbnails.
+// Pure logic for the hud mod: what the stats bar says and the file Agentic OS reads.
+// register.ts only wires events to it.
 
 // Theme keys, so every color follows the person's light or dark theme. Each figure has its own
 // hue (context runs a traffic light, the 5 hours blue, the week violet, the cache teal); a
@@ -40,7 +40,8 @@ export type Snapshot = {
   costUsd?: number;
   // On Agentic OS's local model: how fast its last answer was written, in tokens per second.
   tokensPerSecond?: number;
-  cacheLeftMs?: number;
+  // When the engine says the prompt cache expires; absent, no countdown is drawn.
+  cacheExpiresAt?: number;
   fullAt?: number;
   work?: Work;
   agents?: number;
@@ -54,11 +55,10 @@ export type Work = {
   local?: "passed" | "failed";
   isGithubDown?: boolean;
 };
-// One figure of the bar, before layout picks how much of it fits: `label` names it at full and
-// compact width, `short` at minimal width (empty: dropped there), `trail` is the reset or the
-// effort, shown only when there is room, and `alert` is shown at every width. The plan draws
-// `pips` (done over total) and a signal a `mark` before its `value`; `strong` is a failure,
-// which keeps its words when the other signals shrink to their marks.
+// One figure of the bar, before it is fitted: `short` names it on the one row (empty: dropped
+// there), `trail` is the reset or the effort, shown only when there is room, and `alert` is shown
+// at every width. The plan draws `pips` (done over total) and a signal a `mark` before its
+// `value`; `strong` is a failure, which keeps its words when the other signals shrink to marks.
 export type Segment = {
   id: "model" | "context" | "plan" | "ci" | "coverage" | "tests" | "github" | "agents" | "five" | "week" | "cache" | "speed" | "cost";
   label: string;
@@ -121,11 +121,12 @@ const clockTime = (at: number) => {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 
-export const cacheLeft = (now: number, lastAnswerAt: number | undefined, ttlMs: number) =>
-  lastAnswerAt === undefined ? undefined : Math.max(0, lastAnswerAt + ttlMs - now);
+// The windows still running. An idle session gets no new reading, so one that has reset since the
+// last answer is dropped here rather than shown full.
+export const live = (limits: Limit[], now: number) => limits.filter((l) => !l.resetsAt || Date.parse(l.resetsAt) > now);
 
-// When the window fills at the pace of the last hour, if that comes before it resets. Needs at
-// least ten minutes of readings and a rising percent; anything else says nothing.
+// When the window fills at the pace of the last hour, if that is still ahead and comes before it
+// resets. Needs at least ten minutes of readings and a rising percent; anything else says nothing.
 export function fullAt(samples: Sample[], limit: Limit | undefined, now: number): number | undefined {
   if (!limit?.resetsAt) return undefined;
   const recent = samples.filter((s) => now - s.at <= HOUR);
@@ -134,7 +135,7 @@ export function fullAt(samples: Sample[], limit: Limit | undefined, now: number)
   if (!first || !last || last.at - first.at < 10 * MINUTE || last.percent <= first.percent) return undefined;
   const rate = (last.percent - first.percent) / (last.at - first.at);
   const at = last.at + (100 - last.percent) / rate;
-  return at < Date.parse(limit.resetsAt) ? at : undefined;
+  return at > now && at < Date.parse(limit.resetsAt) ? at : undefined;
 }
 
 // Keep an hour of readings; a lower percent means the window reset, so start over.
@@ -148,7 +149,7 @@ export function addSample(samples: Sample[], sample: Sample): Sample[] {
 /** Whole tok/s; below 1 one decimal, so a slow answer never reads as 0. */
 export const speedText = (n: number) => (n < 1 ? n.toFixed(1).replace(".", ",") : `${Math.round(n)}`);
 const tokens = (n: number) => (n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`).replace(".", ",");
-const usd = (n: number) => (n < 0.01 ? "<$0,01" : `$${n.toFixed(2).replace(".", ",")}`);
+export const usd = (n: number) => (n < 0.01 ? "<$0,01" : `$${n.toFixed(2).replace(".", ",")}`);
 
 const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined);
 // The summary comes from another mod: keep only the fields of the shape this bar draws.
@@ -198,8 +199,9 @@ export const effortName = (e: string | number) => (typeof e === "number" ? Strin
 // 5-hour window (and when it fills at this pace), week, cache, cost. Words, not glyphs, say what
 // each number is.
 export function bar(s: Snapshot, now: number): Segment[] {
-  const five = s.limits.find((l) => l.kind === FIVE_HOUR);
-  const week = s.limits.find((l) => l.kind === SEVEN_DAY);
+  const limits = live(s.limits, now);
+  const five = limits.find((l) => l.kind === FIVE_HOUR);
+  const week = limits.find((l) => l.kind === SEVEN_DAY);
   const pct = (n: number) => `${Math.round(n)} %`;
   const resets = five?.resetsAt ? left(Date.parse(five.resetsAt) - now) : undefined;
   const segs: Segment[] = [];
@@ -235,15 +237,16 @@ export function bar(s: Snapshot, now: number): Segment[] {
       alert: s.fullAt === undefined ? undefined : clockTime(s.fullAt),
     });
   if (week) segs.push({ id: "week", label: "SEMANA", short: "", value: pct(week.percentUsed), gauge: week.percentUsed, tone: windowTone(week.percentUsed, "autoAccept") });
-  if (s.cacheLeftMs !== undefined) {
-    const cold = s.cacheLeftMs === 0;
-    const soon = s.cacheLeftMs < 5 * MINUTE;
+  if (s.cacheExpiresAt !== undefined) {
+    const ms = s.cacheExpiresAt - now;
+    const cold = ms <= 0;
+    const soon = ms < 5 * MINUTE;
     segs.push({
       id: "cache",
       label: "CACHÉ",
       short: "caché",
       // Minutes until the last five, then a clock: one redraw a minute, one a second at the end.
-      value: cold ? "fría" : soon ? left(s.cacheLeftMs, true) : left(s.cacheLeftMs),
+      value: cold ? "fría" : soon ? left(ms, true) : left(ms),
       tone: cold ? "error" : soon ? "warning" : "planMode",
     });
   }
@@ -273,32 +276,10 @@ export function lastSpeed(json: unknown): number | undefined {
   return typeof tps === "number" && Number.isFinite(tps) && tps > 0 ? tps : undefined;
 }
 
-// Gauge widths per level: full shows all three; mid keeps only the context's traffic light.
-const GAUGES = { full: { context: 10, five: 6, week: 6 }, mid: { context: 6 } } as const;
 const PIPS = { long: 8, short: 4 };
-type Level = "full" | "mid" | "compact" | "minimal";
-// How much of the work in hand is drawn: long (the plan's label, eight pips, each signal with
-// its word), short (four pips, the signals as bare marks, a failure keeping its words) and tiny
-// (the count and the marks, no agents), which is also how minimal draws it.
-type Form = "long" | "short" | "tiny";
-// Tried in this order, the first that fits wins, each narrower than the one before: the gauges
-// of the bar go before the words of the work, and those before its pips.
-const ORDER: [Level, Form][] = [
-  ["full", "long"],
-  ["mid", "long"],
-  ["compact", "long"],
-  ["full", "short"],
-  ["mid", "short"],
-  ["compact", "short"],
-  ["mid", "tiny"],
-  ["compact", "tiny"],
-];
 const width = (runs: Run[]) => runs.reduce((n, r) => n + r.text.length, 0);
 
-// The bar at four levels: full (labels, gauges, resets), mid (labels, values and the context
-// gauge), compact (labels and values) and minimal (model, context, plan, 5 h and cache in short
-// words). Minimal is returned even when it overflows; the Text cuts it at the edge.
-// The plan's pips and a figure's gauge, as both the one row and the frame draw them.
+// The plan's pips and a figure's gauge.
 const pipRuns = (s: Segment, n: number): Run[] => {
   const on = Math.round(Math.max(0, Math.min(1, s.pips ?? 0)) * n);
   return [{ text: "▰".repeat(on), tone: s.tone }, { text: "▱".repeat(n - on), style: "label" }];
@@ -310,62 +291,27 @@ const gaugeRuns = (s: Segment, cells: number): Run[] => {
   return [{ text: fill.slice(0, base), style: "gauge" }, { text: fill.slice(base), tone: s.tone, style: "gauge" }, { text: track, style: "track" }, { text: " " }];
 };
 
-function level(segs: Segment[], kind: Level, form: Form = "long"): Run[] {
+// The bar as one row, on a terminal where no frame fits: model, context, plan, signals as
+// marks, 5 hours and cache in short words. The Text cuts it at the edge. Agentic OS reads these
+// words (`ctx`, `caché`, `lleno`) when there is no frame.
+export function row(segs: Segment[]): Run[] {
   const runs: Run[] = [];
-  const isTiny = kind === "minimal" || form === "tiny";
-  const value = (s: Segment, text = s.value): Run => ({ text, tone: s.tone, style: s.dim ? "dim" : "value" });
-  const gap = (): Run =>
-    kind === "minimal" ? { text: !runs.length ? "" : runs.at(-1)?.style === "pill" ? " " : " · ", style: "label" } : { text: runs.length ? "  " : "" };
-  // The last thing drawn: bare marks sit together, and beside the plan's count when tiny.
+  // Bare marks sit together, and beside the plan's count.
   let last: "mark" | "plan" | undefined;
   for (const s of segs) {
     if (s.id === "model") {
-      runs.push({ text: kind === "minimal" || !s.trail ? ` ${s.value} ` : ` ◆ ${s.value} · ${s.trail} `, style: "pill" });
+      runs.push({ text: ` ${s.value} `, style: "pill" });
       continue;
     }
-    if (s.mark) {
-      if (isTiny && s.id === "agents") continue;
-      const isBare = isTiny || (form === "short" && !s.strong && s.id !== "agents");
-      if (!isBare && s.label) runs.push(gap(), { text: `${s.label} `, style: "label" }, { text: s.value, tone: s.tone, style: s.strong ? "value" : undefined });
-      else {
-        runs.push(isBare && last === "mark" ? { text: "" } : isTiny && last === "plan" ? { text: " " } : gap(), { text: s.mark, tone: s.tone });
-        if (!isBare) runs.push({ text: ` ${s.value}` });
-      }
-      last = isBare ? "mark" : undefined;
-      continue;
-    }
-    last = s.pips === undefined ? undefined : "plan";
-    if (s.pips !== undefined) {
-      runs.push(gap());
-      if (!isTiny) {
-        const n = PIPS[form === "short" ? "short" : "long"];
-        runs.push({ text: `${s.label} `, style: "label" }, ...pipRuns(s, n), { text: " " });
-      }
-      runs.push(value(s));
-      continue;
-    }
-    if (kind === "minimal") {
-      if (!s.short) continue;
-      runs.push(gap(), { text: `${s.short} `, style: "label" }, value(s, s.value.replace(" %", "%")));
-    } else {
-      runs.push(gap(), { text: `${s.label} `, style: "label" });
-      const g = kind === "compact" ? undefined : (GAUGES[kind] as Partial<Record<Segment["id"], number>>)[s.id];
-      if (g && s.gauge !== undefined) {
-        runs.push(...gaugeRuns(s, g));
-      }
-      runs.push(value(s));
-      if (kind === "full" && s.trail) runs.push({ text: ` ${s.trail}`, style: "dim" });
-    }
+    if (s.id === "agents" || !(s.mark || s.pips !== undefined || s.short)) continue;
+    const gap = s.mark && last ? (last === "plan" ? " " : "") : !runs.length ? "" : runs.at(-1)?.style === "pill" ? " " : " · ";
+    runs.push({ text: gap, style: "label" });
+    last = s.mark ? "mark" : s.pips !== undefined ? "plan" : undefined;
+    if (s.mark) runs.push({ text: s.mark, tone: s.tone });
+    else runs.push({ text: s.short && `${s.short} `, style: "label" }, { text: s.value.replace(" %", "%"), tone: s.tone, style: "value" });
     if (s.alert) runs.push({ text: ` → lleno ${s.alert}`, tone: "warning" });
   }
   return runs.filter((r) => r.text);
-}
-export function layout(segs: Segment[], columns: number): Run[] {
-  for (const [kind, form] of ORDER) {
-    const runs = level(segs, kind, form);
-    if (width(runs) <= columns) return runs;
-  }
-  return level(segs, "minimal");
 }
 
 const WORK = new Set<Segment["id"]>(["plan", "ci", "coverage", "tests", "github", "agents"]);
@@ -385,6 +331,7 @@ const DETAIL: [number, number, number, number][] = [
   [2, 1, 4, 3],
   [3, 1, 4, 4],
   [3, 1, 5, 4],
+  [3, 1, 5, 5],
   [4, 1, 5, 4],
   [4, 1, 5, 6],
   [3, 2, 5, 4],
@@ -456,11 +403,12 @@ function cell(s: Segment, d: number): { runs: Run[]; isBare?: boolean } {
 // The bar as a frame of three rows across the band: each section under its title in the top
 // edge, between rules that cross the frame. The room left over goes first to words and gauges
 // (the loop below), then as blanks to the work, or to the context without it, so the limits end
-// at the right edge. Undefined when not even the shortest form fits `columns`, or with neither context nor work to show: the caller draws the one row.
+// at the right edge. Undefined when not even the shortest form fits `columns`, or with nothing to show: the
+// caller draws the one row.
 export function framed(segs: Segment[], columns: number): Run[][] | undefined {
   const rule = (text: string): Run => ({ text, style: "border" });
   const groups = SECTIONS.map(([title, has], at) => ({ title, at, segs: segs.filter((s) => has(s.id)) })).filter((g) => g.segs.length);
-  if (!groups.some((g) => g.at === 1 || g.at === 2)) return undefined;
+  if (!groups.length) return undefined;
   const fit = (detail: number[]) => {
     const sections = groups
       .map((g) => {
@@ -480,7 +428,7 @@ export function framed(segs: Segment[], columns: number): Run[][] | undefined {
         return { ...g, runs: runs.filter((r) => r.text) };
       })
       .filter((g) => g.runs.length);
-    if (!sections.some((g) => g.at === 1 || g.at === 2)) return undefined;
+    if (!sections.length) return undefined;
     const inner = sections.map((g) => Math.max(width(g.runs), g.title.length + 1));
     const total = inner.reduce((n, w) => n + w + 3, 1);
     return total > columns ? undefined : { sections, inner, total };
@@ -511,9 +459,29 @@ export function framed(segs: Segment[], columns: number): Run[][] | undefined {
   return undefined;
 }
 
-// The share of the window at which the bar proposes a compaction: ~200k of a 300k window, before
-// the engine compacts near 270k (and 80k of Haiku's 120k, before its ~87k).
-export const PROPOSE_AT = 66;
+// The bar off the terminal, where text is not on a cell grid and lines wrap: the frame's figures in
+// its order, each on its own with its words. A gauge goes between the label and the value as
+// shares of 100, because a surface with no grid draws it as a bar of boxes, not of characters.
+export type Figure = { id: Segment["id"]; label: Run[]; gauge?: { base: number; used: number; tone?: Tone }; value: Run[] };
+const SPELLED: Partial<Record<Segment["id"], number>> = { model: 2, cache: 2, context: 2, five: 2, week: 2 };
+export function figures(segs: Segment[]): Figure[] {
+  return SECTIONS.flatMap(([, has]) => segs.filter((s) => has(s.id))).map((s) => {
+    const runs = cell(s, SPELLED[s.id] ?? 1).runs.filter((r) => r.text);
+    if (s.gauge === undefined) return { id: s.id, label: [], value: runs };
+    const isGauge = (r: Run) => r.style === "gauge" || r.style === "track";
+    const from = runs.findIndex(isGauge);
+    // Whole numbers: the engine refuses the entire tree for a width such as "26.4%".
+    const total = Math.round(Math.max(0, Math.min(100, s.gauge)));
+    const base = Math.min(total, Math.round(s.base ?? 0));
+    return {
+      id: s.id,
+      // The frame names the context in its title; here the figure says it.
+      label: s.id === "context" ? [{ text: "contexto", style: "label" }] : runs.slice(0, from).map((r) => ({ ...r, text: r.text.trimEnd() })),
+      gauge: { base, used: total - base, tone: s.tone },
+      value: runs.slice(from).filter((r) => !isGauge(r) && r.text.trim()),
+    };
+  });
+}
 
 // The context as a share of the compaction window when the engine compacts below the model's
 // window (a 300k `autoCompactWindow` on a 1M model); otherwise the status line's own figures.
@@ -522,13 +490,6 @@ export function effectiveContext(c: { tokens?: number; percent?: number; window?
     return { percent: Math.min(100, (c.tokens / compactWindow) * 100), window: compactWindow };
   return { percent: c.percent, window: c.window };
 }
-
-// Propose a compaction when the cache is about to go cold over a half-full window, or the
-// window is nearly full. The person always decides; one proposal per cache window.
-export const shouldPropose = (cacheLeftMs: number | undefined, context: number | undefined) =>
-  context !== undefined &&
-  // Rounded as the gauge shows it, so the figure on the bar and the proposal agree.
-  (Math.round(context) >= PROPOSE_AT || (cacheLeftMs !== undefined && cacheLeftMs > 0 && cacheLeftMs < 5 * MINUTE && context >= 50));
 
 // The shape of ccstatusline's usage cache, so Agentic OS parses both files with one schema.
 export function usageFile(limits: Limit[]) {

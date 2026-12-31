@@ -3,12 +3,10 @@
 // Full skills contribute description + when_to_use; source skillOverrides select
 // name-only, off or user-invocable-only. Project/managed overrides and host framing
 // are outside this estimate. Codex and Grok do not inherit these savings.
-// SKILL.md body sizes are tracked separately. Extracted references still cost bytes
-// when loaded. The legacy row key stays stable for historical comparisons.
+// SKILL.md bodies load on use, so they are left out. The legacy row key stays stable for historical comparisons.
 //
 // The snapshot (budget-snapshot.json) is the ratchet: the suite fails when a tracked
-// size grows more than TOLERANCE over its snapshot, and also while a tracked size sits
-// below it: a saving is locked with `--tighten`, or the next change could spend it
+// size grows over its snapshot, and also while one sits below it: a saving is locked with `--tighten`, or the next change could spend it
 // unnoticed. Raising is a deliberate `bun .claude/scripts/budget.ts --update`.
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,19 +15,10 @@ import { join } from "node:path";
 import { globalMemoryDir } from "../../hooks/lib/paths";
 import { frontmatter } from "./skill-metadata";
 
-// 0 since 2026-09-09: every byte of always-loaded growth is a decision taken with
-// `--update`, never a rounding allowance. 89 % of this machine's tokens went to meta-work on
-// the layer itself; the layer does not get to grow by accident.
-const TOLERANCE = 0;
 const SNAPSHOT_FILE = "budget-snapshot.json";
-
-// Rules that never enter the global always-loaded layer (mirrors sync-claude's
-// PROJECT_ONLY set for rules; paths/ is project-only and path-scoped).
-const NON_GLOBAL_RULES = new Set(["test-policy.md"]);
 
 export interface Measurement {
   alwaysLoaded: Record<string, number>; // label → bytes; the ratcheted layer
-  skillBodies: Record<string, number>; // skill name → SKILL.md bytes
   // Measured and printed, never ratcheted: what the host loads from INSTALLED PLUGINS is a
   // property of this machine, not of this repository, so a laptop with more plugins must not
   // turn the guard red where CI is green.
@@ -120,11 +109,10 @@ export function measure(repoRoot: string, homeDir: string = homedir()): Measurem
   const rulesDir = join(claude, "rules");
   if (existsSync(rulesDir)) {
     for (const f of readdirSync(rulesDir).sort()) {
-      if (!f.endsWith(".md") || NON_GLOBAL_RULES.has(f)) continue;
+      if (!f.endsWith(".md")) continue;
       alwaysLoaded[`rules/${f}`] = bytes(join(rulesDir, f));
     }
   }
-  const skillBodies: Record<string, number> = {};
   let surface = 0;
   const skillsDir = join(claude, "skills");
   if (existsSync(skillsDir)) {
@@ -132,13 +120,12 @@ export function measure(repoRoot: string, homeDir: string = homedir()): Measurem
       const file = join(skillsDir, s, "SKILL.md");
       if (!existsSync(file)) continue;
       const text = readSource(file);
-      skillBodies[s] = utf8Len(text);
       surface += activationSurface(text, overrides[s]);
     }
   }
   alwaysLoaded["skills: description + when_to_use"] = surface;
   const informative = { [PLUGIN_SURFACE_LABEL]: measurePluginSurface(homeDir), [GLOBAL_MEMORY_LABEL]: bytes(join(globalMemoryDir(homeDir), "MEMORY.md")) };
-  return { alwaysLoaded, skillBodies, informative };
+  return { alwaysLoaded, informative };
 }
 
 export function total(m: Record<string, number>): number {
@@ -151,8 +138,6 @@ export interface Violation {
   current: number;
 }
 
-// Pure: every tracked size that grew beyond tolerance, plus files new since the
-// snapshot (a new always-loaded piece or a new skill is a budget decision too).
 // Pure: the snapshot rows that the current measurement still tracks.
 const trackedOnly = (base: Record<string, number>, current: Record<string, number>): Record<string, number> =>
   Object.fromEntries(Object.entries(base).filter(([k]) => k in current));
@@ -166,26 +151,21 @@ export function ratchetedSnapshotTotal(current: Measurement, snapshot: Measureme
   return total(trackedOnly(snapshot.alwaysLoaded, current.alwaysLoaded));
 }
 
-export function compare(current: Measurement, snapshot: Measurement, tolerance = TOLERANCE): Violation[] {
+// Pure: every row that grew, by any amount, plus the rows new since the snapshot: a new
+// always-loaded piece is a budget decision too.
+export function compare(current: Measurement, snapshot: Measurement): Violation[] {
   const out: Violation[] = [];
-  const check = (group: Record<string, number>, base: Record<string, number>, prefix: string) => {
-    for (const [key, value] of Object.entries(group)) {
-      const before = base[key];
-      if (before === undefined) {
-        out.push({ key: `${prefix}${key} (new)`, snapshot: 0, current: value });
-      } else if (value > before * (1 + tolerance)) {
-        out.push({ key: `${prefix}${key}`, snapshot: before, current: value });
-      }
-    }
-  };
-  check(current.alwaysLoaded, snapshot.alwaysLoaded, "");
-  check(current.skillBodies, snapshot.skillBodies, "skill ");
+  for (const [key, value] of Object.entries(current.alwaysLoaded)) {
+    const before = snapshot.alwaysLoaded[key];
+    if (before === undefined) out.push({ key: `${key} (new)`, snapshot: 0, current: value });
+    else if (value > before) out.push({ key, snapshot: before, current: value });
+  }
   // Only the rows the current measurement still ratchets. A retired key (the machine-
   // dependent plugin surface) is then neutral instead of a phantom shrink that would
   // buy that many bytes of unnoticed growth everywhere else.
   const totalBefore = ratchetedSnapshotTotal(current, snapshot);
   const totalNow = total(current.alwaysLoaded);
-  if (totalNow > totalBefore * (1 + tolerance)) {
+  if (totalNow > totalBefore) {
     out.push({ key: "always-loaded TOTAL", snapshot: totalBefore, current: totalNow });
   }
   return out;
@@ -193,29 +173,20 @@ export function compare(current: Measurement, snapshot: Measurement, tolerance =
 
 // Pure: every tracked row now below its snapshot, i.e. a saving the snapshot does not lock yet.
 export function slack(current: Measurement, snapshot: Measurement): Violation[] {
-  const out: Violation[] = [];
-  // A row the measurement no longer has (a removed skill) is slack down to 0, so `--tighten`
+  // A row the measurement no longer has (a removed rule) is slack down to 0, so `--tighten`
   // drops it instead of keeping a stale allowance in the snapshot.
-  const check = (group: Record<string, number>, base: Record<string, number>, prefix: string) => {
-    for (const [key, before] of Object.entries(base)) {
-      const value = group[key] ?? 0;
-      if (value < before) out.push({ key: `${prefix}${key}`, snapshot: before, current: value });
-    }
-  };
-  check(current.alwaysLoaded, snapshot.alwaysLoaded, "");
-  check(current.skillBodies, snapshot.skillBodies, "skill ");
-  return out;
+  return Object.entries(snapshot.alwaysLoaded)
+    .map(([key, before]) => ({ key, snapshot: before, current: current.alwaysLoaded[key] ?? 0 }))
+    .filter((v) => v.current < v.snapshot);
 }
 
 // Pure: the snapshot with every saving locked. It only ever lowers a row: growth and new
 // rows stay a decision for `--update`, retired rows drop out, and the machine-dependent
 // `informative` row is kept as recorded so that tightening does not add noise to the diff.
 export function tighten(current: Measurement, snapshot: Measurement): Measurement {
-  const lower = (group: Record<string, number>, base: Record<string, number>) =>
-    Object.fromEntries(Object.entries(trackedOnly(base, group)).map(([k, v]) => [k, Math.min(v, group[k])]));
+  const rows = Object.entries(trackedOnly(snapshot.alwaysLoaded, current.alwaysLoaded));
   return {
-    alwaysLoaded: lower(current.alwaysLoaded, snapshot.alwaysLoaded),
-    skillBodies: lower(current.skillBodies, snapshot.skillBodies),
+    alwaysLoaded: Object.fromEntries(rows.map(([k, v]) => [k, Math.min(v, current.alwaysLoaded[k])])),
     ...(snapshot.informative ? { informative: snapshot.informative } : {}),
   };
 }

@@ -3,7 +3,7 @@ import { shownText } from "../links.ts";
 import { LINK } from "../markdown.ts";
 import { T, type Ui } from "../theme.ts";
 
-export type TableRow = { label: string; values: string[]; best?: number };
+export type TableRow = { label: string; values: string[] };
 
 const GAP = 3;
 const MIN_CELL = 12;
@@ -36,14 +36,13 @@ const MAX_WIDTH = 100;
 // opens on a click. It is measured in its raw markdown, never shorter than what Markdown draws even
 // where the terminal shows each link's text then its URL. A `file:` link counts as its text alone:
 // vista only writes them where the terminal takes hyperlinks.
-export function table(ui: Ui, head: string[], rows: TableRow[], full: number, corner = ""): RenderElement {
+export function table(ui: Ui, head: string[], rows: TableRow[], full: number, corner: string): RenderElement {
   const width = Math.min(full, MAX_WIDTH);
   const longest = Math.max(shownText(corner).length, ...rows.map((r) => shownText(r.label).length));
   const labelWidth = Math.max(6, Math.min(longest, Math.floor(width / 3)));
   const cellWidth = Math.max(4, Math.floor((width - labelWidth - GAP * head.length) / Math.max(1, head.length)));
-  const shown = (r: TableRow, i: number) => (i === r.best ? `✓ ${r.values[i]}` : (r.values[i] ?? ""));
-  const height = (r: TableRow) => Math.max(lines(shownText(r.label), labelWidth), ...r.values.map((_, i) => lines(shownText(shown(r, i)), cellWidth)));
-  const linked = (s: string) => (ui.Markdown && LINK.test(s) ? ui.Markdown({ text: s }) : null);
+  const height = (r: TableRow) => Math.max(lines(shownText(r.label), labelWidth), ...r.values.map((v) => lines(shownText(v), cellWidth)));
+  const linked = (s: string) => (LINK.test(s) ? ui.Markdown({ text: s }) : null);
   // A heading that truncates keeps one row with a link too: Markdown wraps, so a box clips it.
   const oneRow = (s: string) => {
     const link = linked(s);
@@ -51,16 +50,8 @@ export function table(ui: Ui, head: string[], rows: TableRow[], full: number, co
   };
   // What the list's accent bar counts: a link's text only, as a terminal with hyperlinks draws it.
   const seen = (s: string) =>
-    ui.Markdown && LINK.test(s) ? shownText(s).replace(/\[([^\]]*)\]\([^)\s]+\)/g, "$1").replace(/<(https?:\/\/[^>\s]+)>/g, "$1") : s;
-  const cell = (r: TableRow, i: number) => {
-    const link = linked(r.values[i] ?? "");
-    // The best cell keeps its green check in front of the link.
-    if (link && i === r.best) return ui.Box({ children: [ui.Text({ weight: "semibold", color: T.ok, children: "✓ " }), ui.Box({ flexShrink: 1, children: link })] });
-    if (link) return link;
-    return i === r.best
-      ? ui.Text({ weight: "semibold", color: T.ok, wrap: "wrap", children: shown(r, i) })
-      : ui.Text({ wrap: "wrap", children: shown(r, i) });
-  };
+    LINK.test(s) ? shownText(s).replace(/\[([^\]]*)\]\([^)\s]+\)/g, "$1").replace(/<(https?:\/\/[^>\s]+)>/g, "$1") : s;
+  const cell = (s: string) => linked(s) ?? ui.Text({ wrap: "wrap", children: s });
   const label = (r: TableRow) => linked(r.label) ?? ui.Text({ weight: "semibold", wrap: "wrap", children: r.label });
   const heading = (h: string, wrap: "wrap" | "truncate-end") =>
     (wrap === "wrap" ? linked(h) : oneRow(h)) ?? ui.Text({ weight: "semibold", color: T.accent, wrap, children: h });
@@ -78,7 +69,7 @@ export function table(ui: Ui, head: string[], rows: TableRow[], full: number, co
       children: [
         corner ? heading(corner, "wrap") : null,
         ...rows.map((r) => {
-          const tall = lines(seen(r.label), body) + r.values.reduce((n, _, i) => n + lines(seen(shown(r, i)), valueWidth), 0);
+          const tall = lines(seen(r.label), body) + r.values.reduce((n, v) => n + lines(seen(v), valueWidth), 0);
           return ui.Box({
             columnGap: 1,
             children: [
@@ -88,11 +79,11 @@ export function table(ui: Ui, head: string[], rows: TableRow[], full: number, co
                 width: body,
                 children: [
                   label(r),
-                  ...r.values.map((_, i) =>
+                  ...r.values.map((v, i) =>
                     ui.Box({
                       children: [
                         keyWidth ? ui.Box({ width: keyWidth, flexShrink: 0, children: oneRow(head[i] ?? "") ?? ui.Text({ color: T.label, wrap: "truncate-end", children: head[i] }) }) : null,
-                        ui.Box({ width: valueWidth, children: cell(r, i) }),
+                        ui.Box({ width: valueWidth, children: cell(v) }),
                       ],
                     }),
                   ),
@@ -117,7 +108,7 @@ export function table(ui: Ui, head: string[], rows: TableRow[], full: number, co
         head.map((h) => heading(h, "truncate-end")),
       ),
       rule(labelWidth + (cellWidth + GAP) * head.length),
-      ...rows.map((r) => line(label(r), r.values.map((_, i) => cell(r, i)))),
+      ...rows.map((r) => line(label(r), r.values.map(cell))),
     ],
   });
 }

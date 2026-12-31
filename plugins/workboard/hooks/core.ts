@@ -1,80 +1,47 @@
 import type { WorkboardSummary } from "../types/index.d.ts";
+import type { Signals } from "./signals.ts";
 export type Task = {
   id: string;
   title: string;
   state: "pending" | "running" | "blocked" | "completed" | "failed";
-  dependsOn?: string[];
   // A subtask names its feature; features have no parent (one level).
   parent?: string;
 };
-// An agent as Agentic OS hears it; how it ran is the native row's to show.
-export type Agent = { id: string; title: string; state: string };
-export type Check = {
-  id: string;
-  title: string;
-  state: string;
-  at: number;
-  source: string;
-  revision?: string;
-  // The check as its command spells it (`bun test`): two runs of one tool are one check.
-  tool?: string;
-};
+// A test, type or lint run with a verdict. `tool` is the check as its command spells it
+// (`bun test`): two runs of one tool are one check.
+export type Check = { title: string; state: "passed" | "failed"; tool: string; at: number };
 export type State = {
   version: 1;
   sessionId: string;
   cwd: string;
   ticket: string | null;
   tasks: Task[];
-  agents: Agent[];
-  checks: Check[];
-  working: boolean;
-  failure: { text: string; at: number } | null;
   // When the plan last changed: a plan left open long after it is no position to show.
   changedAt: number;
-  // When the board was last saved: the store prunes the oldest boards by it.
-  savedAt?: number;
 };
-// `$.store` holds 4 MiB of JSON for every session on the machine, and the boards of ~400
-// sessions a week filled it, so every save failed. The newest boards stay within this budget;
-// the rest of the 4 MiB is room for boards to grow between two session starts.
-export const STORE_BUDGET = 3 * 1024 * 1024;
-// Pruning reads every board, so one session start a day does it for all sessions.
-export const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
-/** Whether the store is due a prune, from the time the last one started (`prune:at`). */
-export const pruneDue = (last: unknown, now: number) =>
-  typeof last !== "number" || now < last || now - last >= PRUNE_EVERY_MS;
-/** Store keys of the boards to delete: walking from the newest (`at`, then the later key),
- *  every board after the first that would pass `budget`. `current` always stays and counts. */
-export function staleBoards(
-  boards: { key: string; at?: number; size: number }[],
-  current: string,
-  budget = STORE_BUDGET,
-): string[] {
-  let total = boards.find((b) => b.key === current)?.size ?? 0;
-  let full = false;
-  return boards
-    .map((b, i) => ({ ...b, i }))
-    .filter((b) => b.key !== current)
-    .sort((a, b) => (b.at ?? 0) - (a.at ?? 0) || b.i - a.i)
-    .filter((b) => {
-      full ||= total + b.size > budget;
-      if (!full) total += b.size;
-      return full;
-    })
-    .map((b) => b.key);
-}
 export const initialState = (sessionId: string, cwd: string): State => ({
   version: 1,
   sessionId,
   cwd,
   ticket: null,
   tasks: [],
-  agents: [],
-  checks: [],
-  working: false,
-  failure: null,
   changedAt: 0,
 });
+// `$.store` holds 4 MiB of JSON for every session on the machine. Pruning reads every board, so
+// one session start a day does it for all sessions.
+export const PRUNE_EVERY_MS = 24 * 60 * 60 * 1000;
+export const KEEP_MS = 14 * PRUNE_EVERY_MS;
+/** Whether the store is due a prune, from the time the last one started (`prune:at`). */
+export const pruneDue = (last: unknown, now: number) =>
+  typeof last !== "number" || now < last || now - last >= PRUNE_EVERY_MS;
+/** Store keys of the boards to delete: those with no tasks or unsaved for 14 days and, when the
+ *  store is `full`, the oldest half of the rest. `current` always stays. */
+export function staleBoards(boards: { key: string; at: number; tasks: number }[], current: string, now: number, full = false): string[] {
+  const others = boards.filter((b) => b.key !== current);
+  const isStale = (b: { at: number; tasks: number }) => !b.tasks || now - b.at > KEEP_MS;
+  const kept = others.filter((b) => !isStale(b)).sort((a, b) => a.at - b.at);
+  return [...others.filter(isStale), ...(full ? kept.slice(0, Math.ceil(kept.length / 2)) : [])].map((b) => b.key);
+}
 export function text(value: unknown, max = 500): string {
   if (
     typeof value !== "string" ||
@@ -110,18 +77,24 @@ export function checkExit(command: string): "own" | "hidden" | null {
     /\|\||;|(?:^|[^&])&(?!&)/.test(rest) || (/\|/.test(rest) && !/pipefail/.test(command));
   return hidden ? "hidden" : "own";
 }
+/** The checks after a shell command ran. A verdict replaces the tool's earlier one; a run whose
+ *  exit status is not the check's own (`isUnknown`, or a pipe after it) only clears it, since the
+ *  earlier verdict no longer speaks of the code as it is. */
+export function recordCheck(checks: Check[], command: string, run: { title: string; isError: boolean; isUnknown: boolean; at: number }): Check[] {
+  const exit = checkExit(command);
+  const tool = checkName(command);
+  if (!exit || !tool) return checks;
+  const rest = checks.filter((c) => c.tool !== tool);
+  if (exit === "hidden" || run.isUnknown) return rest;
+  return [...rest, { title: run.title, state: run.isError ? ("failed" as const) : ("passed" as const), tool, at: run.at }].slice(-30);
+}
 export function publish(state: State, raw: unknown): State {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Expected update object");
   const input = raw as Record<string, unknown>;
   const next = { ...state };
-  if (input.ticket !== undefined) {
-    if (
-      input.ticket !== null &&
-      (typeof input.ticket !== "string" || !/^[A-Z][A-Z0-9_]*-\d+$/.test(input.ticket))
-    )
-      throw Error("Invalid ticket");
-    next.ticket = input.ticket as string | null;
-  }
+  // A ticket in another form is not worth refusing the plan for: the one there was stays.
+  if (input.ticket === null || (typeof input.ticket === "string" && /^[A-Z][A-Z0-9_]*-\d+$/.test(input.ticket)))
+    next.ticket = input.ticket;
   if (input.replace !== undefined && typeof input.replace !== "boolean")
     throw Error("Invalid replace");
   if (input.tasks !== undefined || input.replace === true) {
@@ -137,18 +110,14 @@ export function publish(state: State, raw: unknown): State {
       seen.add(id);
       const old = base.find((x) => x.id === id);
       if (!old && t.title === undefined) throw Error(`New task ${id} needs a title`);
-      if (!old && t.state === undefined) throw Error(`New task ${id} needs a state`);
-      const status = t.state === undefined ? old!.state : text(t.state, 20);
+      const status = t.state === undefined ? (old?.state ?? "pending") : text(t.state, 20);
       if (!["pending", "running", "blocked", "completed", "failed"].includes(status))
         throw Error("Invalid task state");
-      const deps = t.dependsOn === undefined ? (old?.dependsOn ?? []) : t.dependsOn;
-      if (!Array.isArray(deps) || deps.length > 100) throw Error("Invalid task dependencies");
       const parent = t.parent === undefined ? old?.parent : identifier(t.parent);
       const task: Task = {
         id,
         title: t.title === undefined ? old!.title : text(t.title),
         state: status as Task["state"],
-        dependsOn: deps.map(identifier),
         ...(parent === undefined ? {} : { parent }),
       };
       next.tasks = old ? next.tasks.map((x) => (x.id === id ? task : x)) : [...next.tasks, task];
@@ -160,20 +129,7 @@ export function publish(state: State, raw: unknown): State {
       if (!parent || parent.id === t.id) throw Error("Unknown parent task");
       if (parent.parent !== undefined) throw Error("Subtasks cannot have subtasks");
     }
-    const visited = new Set<string>();
-    const visit = (id: string, path: Set<string>) => {
-      if (visited.has(id)) return;
-      if (path.has(id)) throw Error("Cyclic task dependencies");
-      const t = next.tasks.find((t) => t.id === id);
-      if (!t) throw Error("Unknown task dependency");
-      for (const d of t.dependsOn ?? []) visit(d, new Set([...path, id]));
-      visited.add(id);
-    };
-    for (const t of next.tasks) visit(t.id, new Set());
   }
-  // Questions to the user go through the host's native dialog, never through the board.
-  if (input.decisions !== undefined)
-    throw Error("Decisions were removed: ask the user with AskUserQuestion");
   return next;
 }
 const allDone = (tasks: Task[]) => tasks.length > 0 && tasks.every((t) => t.state === "completed");
@@ -193,7 +149,7 @@ const titleTokens = (tasks: Task[]): Set<string> => {
 
 /** True when `replace: true` switches an existing non-empty plan to a genuinely different
  *  non-empty plan (zero task-id overlap and low top-level title token overlap). An empty `next`
- *  list means the board was emptied ("vaciado", core.ts:270), never a plan switch. */
+ *  list means the board was emptied ("vaciado"), never a plan switch. */
 export function isPlanSwitch(previous: Task[], next: Task[], replace: boolean): boolean {
   if (!replace || previous.length === 0 || next.length === 0) return false;
   const prevIds = new Set(previous.map((t) => t.id));
@@ -220,30 +176,20 @@ export function planAlerts(previous: Task[], next: Task[]): string[] {
     alerts.push(`Plan completado: ${next.length} ${next.length === 1 ? "tarea" : "tareas"}`);
   return alerts;
 }
-/** The session's agents after a read of the host's list. One the list no longer names keeps
- *  its final state, or turns `unknown` when it vanished while running. */
-export function reconcileAgents(previous: Agent[], current: { id: string; description: string; status: string }[]): Agent[] {
-  const byId = new Map<string, Agent>(current.map((a) => [a.id, { id: a.id, title: a.description, state: a.status }]));
-  for (const { id, title, state } of previous)
-    if (!byId.has(id)) byId.set(id, { id, title, state: ["completed", "failed", "killed"].includes(state) ? state : "unknown" });
-  return [...byId.values()].slice(-100);
-}
-// What Agentic OS's /session accepts (shared/workboard.ts in agentic-os): only its known
-// fields, so local-only state never counts against its 64 KB body cap.
-export const bridgeSession = (s: State) => ({
+// What Agentic OS's /session accepts (shared/workboard.ts in agentic-os). It requires every key;
+// it draws only the tasks, so the rest goes empty.
+export const bridgeSession = (s: State, working: boolean) => ({
   version: s.version,
   sessionId: s.sessionId,
   cwd: s.cwd,
   ticket: s.ticket,
-  tasks: s.tasks.map(({ id, title, state, dependsOn }) => ({ id, title, state, dependsOn })),
-  // Agentic OS still requires the array; decisions now live in the native dialog.
+  tasks: s.tasks.map(({ id, title, state }) => ({ id, title, state })),
   decisions: [],
-  checks: s.checks.map(({ tool: _, ...check }) => check),
-  agents: s.agents.map(({ id, title, state }) => ({ id, title, state })),
-  working: s.working,
-  // Agentic OS still requires the key; the ROBIN line is the robin mod's now.
+  checks: [],
+  agents: [],
+  working,
   robin: null,
-  failure: s.failure,
+  failure: null,
 });
 // "claude-haiku-5-5" → "haiku 5.5"; an alias stays as it is.
 export const shortModel = (m: string) =>
@@ -341,48 +287,31 @@ export function drawProgress(update: unknown, previous: Task[] | null, next: Tas
   };
 }
 
-// What the hud's row shows of this session, already counted: it draws, it decides nothing.
-export type QualityRepo = {
-  pr?: { state: string; error?: string; appliesToLocal?: boolean; checks?: { state: string }[] };
-  coverage?: { state: string; coverage?: { percent: number | null; knownPercent: number | null } | null };
-};
 // A plan with open tasks, no turn running and nothing published for this long was left behind;
 // a finished one leaves the summary after the same wait.
 export const STALE_PLAN_MS = 10 * 60 * 1000;
 // A local verdict older than this says nothing of the code as it is now.
 export const CHECK_FRESH_MS = 60 * 60 * 1000;
-// gh has nothing to say of this checkout: no remote, a remote that is not GitHub, a detached
-// HEAD, or no gh on the machine. A session that is not signed in is a failure the person can fix.
-const NOT_GITHUB = /no git remotes|none of the git remotes|known GitHub host|not on any branch|could not determine current branch|ENOENT/i;
-const CI_FAILED = ["FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"];
-const CI_PASSED = ["SUCCESS", "NEUTRAL", "SKIPPED"];
-export function workSummary(s: State, repos: QualityRepo[], now: number): WorkboardSummary {
-  const out: WorkboardSummary = {};
+/** What the hud's row shows of this session, already counted: it draws, it decides nothing. */
+export function workSummary(s: State, working: boolean, checks: Check[], signals: Signals, now: number): WorkboardSummary {
+  const out: WorkboardSummary = { ...signals };
   const plan = planSummary(s.tasks);
-  const isIdle = !s.working && now - s.changedAt > STALE_PLAN_MS;
+  const isIdle = !working && now - s.changedAt > STALE_PLAN_MS;
   if (plan.total && (plan.open || !isIdle)) out.plan = { done: plan.done, total: plan.total, open: plan.open, isStale: isIdle };
-  const withChecks = repos.filter((r) => r.pr?.checks?.length);
-  const checks = withChecks.flatMap((r) => r.pr?.checks ?? []);
-  if (checks.length)
-    out.ci = {
-      passed: checks.filter((c) => CI_PASSED.includes(c.state)).length,
-      total: checks.length,
-      failed: checks.filter((c) => CI_FAILED.includes(c.state)).length,
-      // The checks ran on the published head: local edits or an unpushed commit are not theirs.
-      isDoubtful: withChecks.some((r) => r.pr?.appliesToLocal === false),
-    };
-  for (const r of repos) {
-    const c = r.coverage?.coverage;
-    const percent = c?.percent ?? c?.knownPercent;
-    if (typeof percent !== "number" || !Number.isFinite(percent)) continue;
-    out.coverage = { percent: Math.round(percent), isDoubtful: r.coverage?.state !== "read" || c?.percent == null };
-    break;
-  }
-  // The newest verdict of each check: a run that passes clears the failure before it.
-  const latest = new Map<string, string>();
-  for (const c of s.checks)
-    if ((c.state === "passed" || c.state === "failed") && now - c.at < CHECK_FRESH_MS) latest.set(c.tool ?? c.title, c.state);
-  if (latest.size) out.local = [...latest.values()].includes("failed") ? "failed" : "passed";
-  if (repos.some((r) => r.pr?.state === "error" && !NOT_GITHUB.test(r.pr.error ?? ""))) out.isGithubDown = true;
+  const fresh = checks.filter((c) => now - c.at < CHECK_FRESH_MS);
+  if (fresh.length) out.local = fresh.some((c) => c.state === "failed") ? "failed" : "passed";
   return out;
+}
+
+const PUBLISH_LINE =
+  "Workboard: for multi-step file edits, publish the plan with mcp__workboard__progress (loaded, no ToolSearch) once the steps are known; not for questions, reads, reviews or one-file edits.";
+const NAMED = 8;
+/** The line a prompt carries: how to publish while no plan is open, nothing while one moves, and
+ *  the tasks still open once it has gone ten minutes unchanged, at most every ten minutes. */
+export function promptLine(s: State, now: number, nudgedAt: number): { text: string; isNudge: boolean } | null {
+  const open = s.tasks.filter((t) => t.state !== "completed" && !s.tasks.some((x) => x.parent === t.id));
+  if (!open.length) return { text: PUBLISH_LINE, isNudge: false };
+  if (now - Math.max(s.changedAt, nudgedAt) <= STALE_PLAN_MS) return null;
+  const ids = open.slice(0, NAMED).map((t) => t.id).join(", ") + (open.length > NAMED ? "…" : "");
+  return { text: `Workboard: the plan still has ${open.length} open tasks (${ids}); update or close them if they changed.`, isNudge: true };
 }

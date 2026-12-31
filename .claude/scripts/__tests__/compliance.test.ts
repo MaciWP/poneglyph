@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { complianceRow, countAnswers, isFreeAnswer, parseComplianceTurns, RULES, summarizeCompliance, type RuleResult } from "../compliance";
-import { READ_STREAK } from "../lib/read-calls";
+import { complianceRow, countAnswers, isFreeAnswer, medianWords, parseComplianceTurns, RULES, summarizeCompliance, type RuleResult } from "../compliance";
 
 const human = (content: string, ts = "2026-10-01T10:00:00.000Z") => JSON.stringify({ type: "user", timestamp: ts, message: { role: "user", content } });
 let msg = 0;
@@ -22,30 +21,6 @@ describe("parseComplianceTurns", () => {
     ]);
     expect(turns.length).toBe(1);
     expect(turns[0].texts).toEqual(["**Hecho.**\nROBIN: hecho."]);
-  });
-
-  it("keeps the longest run of read-only calls of the turn", () => {
-    const [turn] = parseComplianceTurns([
-      human("mira"),
-      assistant([tool("Read", {}), tool("Grep", {}), tool("Edit", { file_path: "/r/a.md" }), tool("Read", {})], "tool_use"),
-      assistant([text("**Hecho.**\nROBIN: hecho.")]),
-    ]);
-    expect(turn.readStreak).toBe(2);
-  });
-
-  it("marks the turn scouted when a Bash call launches a delegate worker", () => {
-    const [scouted] = parseComplianceTurns([
-      human("investiga"),
-      assistant([tool("Bash", { command: "bun .claude/scripts/delegate.ts --role code-explorer \"¿dónde?\"" }), tool("Read", {})], "tool_use"),
-      assistant([text("**Hecho.**\nROBIN: hecho.")]),
-    ]);
-    expect(scouted.scouted).toBe(true);
-    const [plain] = parseComplianceTurns([
-      human("investiga"),
-      assistant([tool("Bash", { command: "grep -rn delegate .claude" }), tool("Read", {})], "tool_use"),
-      assistant([text("**Hecho.**\nROBIN: hecho.")]),
-    ]);
-    expect(plain.scouted).toBeFalsy();
   });
 
   it("counts a review only when a check runs after the last code edit", () => {
@@ -100,9 +75,20 @@ describe("rules", () => {
 
   it("shape rules read the final answer", () => {
     const good = turn("**Sí.**\nAviso: la rama va detrás.\nROBIN: sí.");
-    for (const id of ["S-BOLD", "S-ROBIN", "S-AVISO", "S-ESES", "S-TICS", "S-DASH"]) expect(rule(id)(good)).toBe(true);
+    for (const id of ["S-BOLD", "S-ROBIN", "S-AVISO", "S-ESES", "S-TICS"]) expect(rule(id)(good)).toBe(true);
     const bad = turn("¡Buena pregunta! The answer is that it works — mostly.\nAviso: x\nAviso: y");
-    for (const id of ["S-BOLD", "S-ROBIN", "S-AVISO", "S-TICS", "S-DASH"]) expect(rule(id)(bad)).toBe(false);
+    for (const id of ["S-BOLD", "S-ROBIN", "S-AVISO", "S-TICS"]) expect(rule(id)(bad)).toBe(false);
+  });
+
+  it("a one-line answer needs no bold line, and an exact format needs neither bold nor ROBIN", () => {
+    expect(rule("S-BOLD")(turn("ROBIN: sí."))).toBeNull();
+    for (const exact of ["```json\n{\"ok\": true}\n```", '{\n"ok": true\n}'])
+      for (const id of ["S-BOLD", "S-ROBIN"]) expect(rule(id)(turn(exact))).toBeNull();
+  });
+
+  it("the median answer length counts words of the final answers", () => {
+    expect(medianWords([turn("uno"), turn("uno dos tres"), turn("uno dos")])).toBe(2);
+    expect(medianWords([])).toBe(0);
   });
 });
 
@@ -117,12 +103,10 @@ describe("rules, positive and negative", () => {
     ["C-SENS", { edits: ["/r/package.json"], texts: ["sensitive: añade un script\n**Hecho.**"] }, true, { edits: ["/r/package.json"] }, false],
     ["C-NOAI", { bash: ["git commit -m 'fix'"] }, true, { bash: ["git commit -m 'fix\n\nCo-Authored-By: Claude <x@y>'"] }, false],
     ["C-MODEL", { spawns: [{ model: "haiku" }, { type: "fork" }] }, true, { spawns: [{ type: "Explore" }] }, false],
-    ["C-READS", { readStreak: READ_STREAK, scouted: true }, true, { readStreak: READ_STREAK + 1, spawns: [{ type: "general-purpose", model: "haiku" }] }, false],
     ["C-HCONFIG", { edits: ["/r/CLAUDE.md"], sessionSkills: new Set(["harness-config"]) }, true, { edits: ["/r/CLAUDE.md"], sessionSkills: new Set() }, false],
     ["S-ESES", { texts: ["**Hecho.** Ya está el cambio en el fichero y funciona.\nROBIN: hecho."] }, true, { texts: ["**Done.** The change is in the file and it works fine for the whole team.\nROBIN: done."] }, false],
     ["S-ESES-MID", { texts: ["Estoy mirando el código del módulo.", "**Hecho.**"] }, true, { texts: ["I am looking at the code of the module now.", "**Hecho.**"] }, false],
     ["S-FICHERO", { texts: ["**Hecho.** Edité el fichero."] }, true, { texts: ["**Hecho.** Edité el archivo."] }, false],
-    ["S-ASK3", { asks: [{ questions: [1, 2, 3] }] }, true, { asks: [{ questions: [1, 2, 3, 4] }] }, false],
     ["S-HEDGE", { texts: ["**Hecho.** Creo que sí. [Suposición: el CI es igual]"] }, true, { texts: ["**Hecho.** Creo que sí."] }, false],
     ["S-HEAD", { texts: ["**Hecho.**\n## Resumen"] }, true, { texts: ["**Hecho.**\n## 🚀 Resumen"] }, false],
     ["S-SEP", { texts: ["**Hecho.**\nROBIN: hecho."] }, true, { texts: ["**Hecho.**\n---\nROBIN: hecho."] }, false],
@@ -138,7 +122,7 @@ describe("rules, positive and negative", () => {
   }
 
   it("rules with a precondition return null when it does not hold", () => {
-    for (const id of ["C-RETRY", "C-SENS", "C-NOAI", "C-MODEL", "C-READS", "C-HCONFIG", "S-ESES-MID", "S-ASK3", "S-HEDGE", "S-NARR"]) expect(rule(id)(final("**Hecho.**"))).toBeNull();
+    for (const id of ["C-RETRY", "C-SENS", "C-NOAI", "C-MODEL", "C-HCONFIG", "S-ESES-MID", "S-HEDGE", "S-NARR"]) expect(rule(id)(final("**Hecho.**"))).toBeNull();
   });
 });
 

@@ -9,7 +9,7 @@ import {
   isOrchestrationPath,
   isApiSpecDocument,
   shouldSkipStopHook,
-  readTurnFacts,
+  turnStartedAt,
   filesChangedSince,
 } from "../security-gate";
 import { readTranscriptTail } from "../lib/transcript";
@@ -195,6 +195,10 @@ describe("secrets in TS/JS code", () => {
       '  process.env.ANTHROPIC_API_KEY = "parent-conflict";',
       // An unterminated literal still counts: the value runs to the end of the line.
       `const SECRET = \`${key}`,
+      `API_KEY = b"${LONG}"`,
+      `API_KEY: str = "${LONG}"`,
+      'PRIVATE_KEY = """-----BEGIN RSA PRIVATE KEY-----',
+      `<Input password={"${LONG}"} />`,
     ])
       expect([line, codeLineHasSecret(line)]).toEqual([line, true]);
   });
@@ -216,6 +220,7 @@ describe("secrets in TS/JS code", () => {
     for (const line of [
       "function login(token: string, password: string) {}",
       "const cfg = { apiKey: getKey(), secret: await getSecret('vault') };",
+      'PASSWORD = {"min_length": 12}',
       'const cfg = { apiKey: t.api_key, secret: "fake-secret-value" };',
     ])
       expect([line, codeLineHasSecret(line)]).toEqual([line, false]);
@@ -238,32 +243,20 @@ describe("clean code", () => {
   });
 });
 
-describe("readTurnFacts: when the turn started and whether it ends waiting", () => {
+describe("turnStartedAt: the latest human prompt", () => {
   const user = (content: string, timestamp = "2026-10-09T10:00:00.000Z") => JSON.stringify({ type: "user", timestamp, message: { content } });
   const call = (name: string, input: object = {}) => JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name, input }] } });
 
   test("takes the timestamp of the turn's prompt, not an earlier one", () => {
     const jsonl = [user("old", "2026-10-09T09:00:00.000Z"), call("Agent"), user("new"), call("Bash", { command: "ls" })].join("\n");
-    expect(readTurnFacts(jsonl)).toEqual({ startedAt: Date.parse("2026-10-09T10:00:00.000Z"), waiting: false });
-  });
-
-  test("a turn that launched an agent or a background command ends waiting", () => {
-    for (const c of [call("Agent"), call("Bash", { command: "bun test", run_in_background: true })]) {
-      expect(readTurnFacts([user("revisa"), c].join("\n")).waiting).toBe(true);
-    }
-  });
-
-  test("a task-notification turn ends waiting; tool results and subagent events do not start a turn", () => {
-    const toolResult = JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "x" }] } });
-    const sidechain = JSON.stringify({ type: "user", isSidechain: true, message: { content: "sub prompt" } });
-    expect(readTurnFacts([user("<task-notification>\n<status>completed</status>"), toolResult, sidechain].join("\n")).waiting).toBe(true);
+    expect(turnStartedAt(jsonl)).toBe(Date.parse("2026-10-09T10:00:00.000Z"));
   });
 
   test("startedAt is the latest human prompt: a task-notification prompt does not move it", () => {
     const human = (timestamp: string) => JSON.stringify({ type: "user", origin: { kind: "human" }, timestamp, message: { content: "revisa" } });
     const notice = (timestamp: string) => JSON.stringify({ type: "user", origin: { kind: "task-notification" }, timestamp, message: { content: "<task-notification>\n<status>completed</status>" } });
     const jsonl = [human("2026-10-09T10:00:00.000Z"), call("Agent"), notice("2026-10-09T10:05:00.000Z")].join("\n");
-    expect(readTurnFacts(jsonl)).toEqual({ startedAt: Date.parse("2026-10-09T10:00:00.000Z"), waiting: true });
+    expect(turnStartedAt(jsonl)).toBe(Date.parse("2026-10-09T10:00:00.000Z"));
   });
 
   test("a file a background agent wrote between the human prompt and its notification is scanned", async () => {
@@ -278,14 +271,14 @@ describe("readTurnFacts: when the turn started and whether it ends waiting", () 
         JSON.stringify({ type: "user", origin: { kind: "human" }, timestamp: at(t0), message: { content: "lanza el agente" } }),
         JSON.stringify({ type: "user", origin: { kind: "task-notification" }, timestamp: at(t0 + 120_000), message: { content: "<task-notification>done" } }),
       ].join("\n");
-      expect(await filesChangedSince([file], readTurnFacts(jsonl).startedAt)).toEqual([file]);
+      expect(await filesChangedSince([file], turnStartedAt(jsonl))).toEqual([file]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
   test("a prompt outside the tail gives an unknown start", () => {
-    expect(readTurnFacts(["{cut line", call("Bash", { command: "ls" })].join("\n"))).toEqual({ startedAt: null, waiting: false });
+    expect(turnStartedAt(["{cut line", call("Bash", { command: "ls" })].join("\n"))).toBeNull();
   });
 });
 

@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { slugOf } from "../../scripts/lib/memory-estate";
 import { claudeConfigDir, globalMemoryDir } from "./paths";
+import { projectNote } from "./project-note";
 
 /** Auto memory is per git REPOSITORY: every worktree shares the estate of the common dir's parent. */
 export function repoMemoryDir(cwd: string, configDir: string = claudeConfigDir()): string {
@@ -52,6 +53,9 @@ export function memoryNote(repoDir: string, globalDir: string = globalMemoryDir(
 
 const markerDir = () => join(tmpdir(), "poneglyph-memory");
 
+/** The memory note and, when the project has files this host does not load, the project one. */
+const sessionNote = (host: string, cwd: string) => [projectNote(host, cwd), memoryNote(repoMemoryDir(cwd))].filter(Boolean).join("\n\n");
+
 /** The note the first time a session asks, then null. A delegate worker (`delegate.ts`) gets none,
  * and `PONEGLYPH_MEMORY_NOTE=0` turns it off. */
 export function takeMemoryNote(host: string, session: string | null, cwd: string, dir: string = markerDir()): string | null {
@@ -62,11 +66,11 @@ export function takeMemoryNote(host: string, session: string | null, cwd: string
     mkdirSync(dirname(marker), { recursive: true });
     // One atomic claim: parallel tool calls of one session (Grok) must not each carry the note.
     writeFileSync(marker, "", { flag: "wx" });
-    return memoryNote(repoMemoryDir(cwd));
+    return sessionNote(host, cwd);
   } catch {
     return null;
   }
 }
 
 // `bun memory-note.ts [cwd]` prints the note, for a host whose hooks cannot inject it (FreeHand).
-if (import.meta.main) console.log(memoryNote(repoMemoryDir(process.argv[2] ?? process.cwd())));
+if (import.meta.main) console.log(sessionNote("freehand", process.argv[2] ?? process.cwd()));

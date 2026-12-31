@@ -1,33 +1,18 @@
-# Visible execution
+# Long commands
 
-Use this procedure for long-running commands and sequences of awaited checks,
-as directed by CLAUDE.md §How to work. It does not authorize another model
-worker or expand the task's permissions.
+For commands over about 30 seconds and chains of checks you wait for.
 
-## Start and observe
-
-1. Start the command with the host's native background handle (Claude Code:
-   Bash `run_in_background`, then `Monitor` or the completion notice). If the host
-   has none, run it in the foreground with a timeout that covers it.
-2. Show the cwd, actual revision (including dirty state), exact command and start
-   time. Capture each command's exit code immediately and print an explicit
-   completion marker. A running shell does not establish its child's state.
-3. Read new output while waiting and report meaningful progress in the chat at
-   least once a minute. A silent process or an expired wait means pending
-   evidence, never success or permission to rerun.
-4. Stay engaged until completion, failure, a blocker requiring user input, or
-   cancellation. Report the observed result and any checks that did not run
-   before ending the turn.
-
-## Resume and limits
-
-After an interruption, inspect the existing run before sending more input. Do not
-repeat a command on silence or an ambiguous result. Missing or discarded output
-means unverified; it does not justify rerunning a potentially mutating job.
-
-Chat updates require active supervision. Do not promise an automatic
-notification after the conversation stops.
-
-For a review pinned to a commit, label that revision explicitly. Checks against
-the current checkout do not verify an earlier revision. Keep any historical
-snapshot unchanged; report unsupported checks as unverified.
+1. Run it in the background (Claude Code: Bash `run_in_background`) when there is other work to do meanwhile, or
+   when its end opens a new turn: an interactive Claude Code session, or a host whose own tool says so.
+   Otherwise, `-p` runs included, run it in the foreground with a timeout that covers it.
+2. Say what it checks and on which commit, with or without uncommitted changes. Keep the exit code of every
+   command in a chain, not only the last.
+3. With no work left, and only where its end opens a new turn, end the turn with one line: what is still running
+   and what you will do with the result. Anywhere else, stay in the turn until it ends, on the host's own
+   wait (Claude Code: `Monitor`), never on `sleep`.
+   If the user ordered a commit, push or PR to follow, run the earlier steps in the foreground: the Git gate
+   carries that order across one background command, not two.
+4. When you stay in the turn and the host shows new output, read it and report real progress.
+5. Silence, lost output or an expired wait means pending: neither success nor a reason to run it again. After an
+   interruption, look at the existing run first.
+6. "Finished" needs the exit code read. Name the checks that did not run.

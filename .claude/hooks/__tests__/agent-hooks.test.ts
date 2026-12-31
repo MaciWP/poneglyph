@@ -3,8 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BUDGET_LINE, SONNET_BUDGET_LINE } from "../lib/haiku-budget";
-import { agentTask, bakedSkills, capFromEnv, defaultExploreModel, headlessNudge, isSecuritySweep, lastHumanPrompt, modelNudge, RETRY_REASON, routerTaskInput, subagentCap } from "../router/agent-hooks";
+import { agentTask, bakedSkills, capFromEnv, RETRY_REASON, routerTaskInput, SUBAGENT_LINE, subagentCap } from "../router/agent-hooks";
 import { ignoreLearned } from "./learned-fixture";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
 
@@ -32,9 +31,8 @@ function fixture() {
   ].map((o) => JSON.stringify(o)).join("\n") + "\n");
   const agent = join(root, "agent.jsonl");
   writeFileSync(agent, JSON.stringify({ type: "user", timestamp: "2026-10-09T06:26:38.903Z", message: { content: "<prompt>\nimplementa a\n</prompt>\n<past>\n- \"x\" → a\n</past>" } }) + "\n");
-  // The default subagent model is pinned: the session running the suite may set it to haiku.
-  const run = (payload: Record<string, unknown>, subagentModel = "inherit") => {
-    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ session_id: "sess-123456789", cwd: project, transcript_path: lead, ...payload }), env: { ...process.env, CLAUDE_CONFIG_DIR: config, CLAUDE_PROJECT_DIR: project, CLAUDE_CODE_SUBAGENT_MODEL: subagentModel }, encoding: "utf8" });
+  const run = (payload: Record<string, unknown>) => {
+    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ session_id: "sess-123456789", cwd: project, transcript_path: lead, ...payload }), env: { ...process.env, CLAUDE_CONFIG_DIR: config, CLAUDE_PROJECT_DIR: project }, encoding: "utf8" });
     return r.stdout;
   };
   const logFile = join(project, ".claude", "learned", "prompt-router.log");
@@ -70,9 +68,8 @@ describe("router subagent hooks", () => {
     expect(agentTask(undefined)).toEqual({ text: "", at: null });
   });
 
-  test("PreToolUse leaves other agents alone and gives the router only the skills its file lacks", () => {
+  test("PreToolUse gives the router only the skills its file lacks", () => {
     const { run } = fixture();
-    expect(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "Explore", model: "opus", prompt: "x" } })).toBe("");
     const out = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "prompt-router", description: "d", prompt: "implementa a" } }));
     expect(out.hookSpecificOutput.updatedInput).toMatchObject({ subagent_type: "prompt-router", description: "d" });
     const prompt = out.hookSpecificOutput.updatedInput.prompt;
@@ -80,94 +77,20 @@ describe("router subagent hooks", () => {
     expect(run({ hook_event_name: "SubagentStart", agent_id: "a2", agent_type: "prompt-router" })).toBe("");
   });
 
-  test("PreToolUse appends the Haiku budget to any Agent task on Haiku, after the router's rewrite", () => {
-    const { run, agentFile } = fixture();
-    const task = (input: Record<string, unknown>, model?: string) => {
-      const out = run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: input }, model);
-      return out ? (JSON.parse(out).hookSpecificOutput.updatedInput?.prompt as string | undefined) ?? null : null;
+  test("PreToolUse appends the subagent line once, after the router's rewrite, and leaves a fork alone", () => {
+    const { run } = fixture();
+    const task = (input: Record<string, unknown>) => {
+      const out = run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: input });
+      return out ? JSON.parse(out).hookSpecificOutput : null;
     };
-    expect(task({ subagent_type: "Explore", model: "haiku", prompt: "find x" })).toBe(`find x\n\n${BUDGET_LINE}`);
-    expect(task({ subagent_type: "general-purpose", prompt: "find x" }, "haiku")).toBe(`find x\n\n${BUDGET_LINE}`);
-    expect(task({ subagent_type: "Explore", model: "sonnet", prompt: "find x" }, "haiku")).toBe(`find x\n\n${SONNET_BUDGET_LINE}`);
-    expect(task({ subagent_type: "Explore", model: "sonnet", prompt: `find x\n\n${SONNET_BUDGET_LINE}` })).toBeNull();
-    expect(task({ subagent_type: "Explore", model: "opus", prompt: "find x" })).toBeNull();
-    expect(task({ subagent_type: "fork", prompt: "find x" }, "haiku")).toBeNull();
-    // Non-security Explore without `model` defaults to CLAUDE_CODE_SUBAGENT_MODEL and gets BUDGET_LINE; Plan stays untouched.
-    expect(task({ subagent_type: "Explore", prompt: "find x" }, "haiku")).toBe(`find x\n\n${BUDGET_LINE}`);
-    expect(task({ subagent_type: "Plan", prompt: "find x" }, "haiku")).toBeNull();
-    expect(task({ subagent_type: "Explore", model: "haiku", prompt: `find x\n\n${BUDGET_LINE}` })).toBeNull();
-    writeFileSync(agentFile, readFileSync(agentFile, "utf8").replace("name: prompt-router\n", "name: prompt-router\nmodel: haiku\n"));
-    const routed = task({ subagent_type: "prompt-router", prompt: "implementa a" })!;
-    expect(routed).toEndWith(`</prompt>\n\n${BUDGET_LINE}`);
-  });
-
-  test("a spawn that inherits the Lead's model because nothing named one gets a note, never a block", () => {
-    const { run, agentFile } = fixture();
-    const cwd = "/nonexistent";
-    expect(modelNudge({ subagent_type: "Explore", prompt: "x" }, cwd, "haiku")).toContain("named no model");
-    expect(modelNudge({ subagent_type: "Plan", prompt: "x" }, cwd, "haiku")).toContain("Plan Agent call");
-    expect(modelNudge({ prompt: "x" }, cwd, "inherit")).toContain("general-purpose Agent call");
-    expect(modelNudge({ prompt: "x" }, cwd, "")).toContain("named no model");
-    // Named on the call, by the env for a non-Explore agent, or a fork: nothing to say.
-    expect(modelNudge({ subagent_type: "Explore", model: "haiku", prompt: "x" }, cwd, "haiku")).toBeNull();
-    expect(modelNudge({ subagent_type: "Explore", model: "inherit", prompt: "x" }, cwd, "haiku")).toBeNull();
-    expect(modelNudge({ subagent_type: "general-purpose", prompt: "x" }, cwd, "haiku")).toBeNull();
-    expect(modelNudge({ subagent_type: "fork", prompt: "x" }, cwd, "")).toBeNull();
-    // Through the hook: a note alone (Plan without model) carries no permission decision and no rewrite.
-    const alone = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "Plan", prompt: "x" } }, "haiku")).hookSpecificOutput;
-    expect(alone).toEqual({ hookEventName: "PreToolUse", additionalContext: modelNudge({ subagent_type: "Plan", prompt: "x" }, cwd, "haiku") });
-    // Non-security Explore omitting model defaults to CLAUDE_CODE_SUBAGENT_MODEL: updatedInput gets model + BUDGET_LINE, and modelNudge is gone.
-    const defaulted = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "Explore", prompt: "list hook files" } }, "haiku")).hookSpecificOutput;
-    expect(defaulted.permissionDecision).toBe("allow");
-    expect(defaulted.updatedInput.model).toBe("haiku");
-    expect(defaulted.updatedInput.prompt).toBe(`list hook files\n\n${BUDGET_LINE}`);
-    expect(defaulted.additionalContext).toBeUndefined();
-    // Security Explore omitting model is NOT silently downgraded to Haiku and keeps the warning.
-    expect(isSecuritySweep("audit JWT auth tokens for vulnerabilities")).toBe(true);
-    expect(defaultExploreModel({ subagent_type: "Explore", prompt: "audit JWT auth tokens for vulnerabilities" }, "haiku").input).toBeNull();
-    const sec = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "Explore", prompt: "audit JWT auth tokens for vulnerabilities" } }, "haiku")).hookSpecificOutput;
-    expect(sec.updatedInput).toBeUndefined();
-    expect(sec.additionalContext).toContain("named no model");
-    expect(sec.additionalContext).toContain("not downgraded to Haiku");
-    // Explicit model on Explore (sonnet / opus / inherit) is never overwritten.
-    expect(defaultExploreModel({ subagent_type: "Explore", model: "sonnet", prompt: "list files" }, "haiku")).toEqual({ input: null, note: null });
-    expect(defaultExploreModel({ subagent_type: "Explore", model: "inherit", prompt: "list files" }, "haiku")).toEqual({ input: null, note: null });
-    // The router's rewrite and the note share one output.
-    const both = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "prompt-router", prompt: "implementa a" } })).hookSpecificOutput;
-    expect(both.updatedInput.prompt).toContain("<prompt>\nimplementa a\n</prompt>");
-    expect(both.additionalContext).toContain("prompt-router Agent call");
-    // The agent file's own model counts as named.
-    writeFileSync(agentFile, readFileSync(agentFile, "utf8").replace("name: prompt-router\n", "name: prompt-router\nmodel: haiku\n"));
-    expect(JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { subagent_type: "prompt-router", prompt: "implementa a" } })).hookSpecificOutput.additionalContext).toBeUndefined();
-  });
-
-  test("a spawn after the user asked for headless agents gets a delegate note, never a block", () => {
-    const { run, lead } = fixture();
-    const spawn = { subagent_type: "general-purpose", model: "haiku", prompt: "busca X" };
-    // The 2026-12-13 incident prompt, a queued one, and the readings that are not a request.
-    expect(headlessNudge(spawn, "usa headless hasta 20 con agentes baratos ejemplo haiku 5.5")).toContain("Skill(delegate)");
-    expect(headlessNudge({ subagent_type: "Explore" }, "Use HEADLESS workers")).toContain("this Explore Agent");
-    // "headless mode" is the usual name for `claude -p`, and a browser elsewhere in the prompt does not cancel the ask.
-    for (const prompt of ["usa headless mode con agentes baratos", "usa headless, no headless chrome"]) expect(headlessNudge(spawn, prompt)).toContain("Skill(delegate)");
-    for (const prompt of ["hazlo sin headless", "no headless agents here", "no quiero headless", "don't use headless agents", "nunca headless", "abre un headless browser", "prueba con headless chrome", "busca agentes baratos", null]) {
-      expect(headlessNudge(spawn, prompt)).toBeNull();
-    }
-    expect(headlessNudge({ subagent_type: "prompt-router", prompt: "x" }, "usa headless")).toBeNull();
-    // The prompt is the transcript's last human one: tool results and agent wake-ups do not count.
-    writeFileSync(lead, [
-      { type: "user", message: { content: "primero una cosa" } },
-      { type: "user", message: { content: "usa headless con agentes baratos" } },
-      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "sin headless" }] } },
-      { type: "user", origin: { kind: "task-notification" }, message: { content: "sin headless" } },
-    ].map((o) => JSON.stringify(o)).join("\n") + "\n");
-    expect(lastHumanPrompt(lead)).toBe("usa headless con agentes baratos");
-    expect(lastHumanPrompt(undefined)).toBeNull();
-    const out = JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: spawn }, "haiku")).hookSpecificOutput;
-    // "allow" comes from the Haiku budget rewrite; the note never denies.
-    expect(out.permissionDecision).not.toBe("deny");
-    expect(out.additionalContext).toBe(headlessNudge(spawn, "usa headless"));
-    writeFileSync(lead, JSON.stringify({ type: "user", message: { content: "hazlo sin headless" } }) + "\n");
-    expect(JSON.parse(run({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: spawn }, "haiku")).hookSpecificOutput.additionalContext).toBeUndefined();
+    expect(task({ subagent_type: "Explore", model: "haiku", prompt: "find x" })).toEqual({
+      hookEventName: "PreToolUse", permissionDecision: "allow",
+      updatedInput: { subagent_type: "Explore", model: "haiku", prompt: `find x\n\n${SUBAGENT_LINE}` },
+    });
+    expect(task({ subagent_type: "Explore", model: "haiku", prompt: `find x\n\n${SUBAGENT_LINE}` })).toBeNull();
+    expect(task({ subagent_type: "fork", model: "haiku", prompt: "find x" })).toBeNull();
+    expect(task({ subagent_type: "general-purpose", model: "opus", prompt: "write x" })).toBeNull();
+    expect(task({ subagent_type: "prompt-router", model: "haiku", prompt: "implementa a" }).updatedInput.prompt).not.toContain(SUBAGENT_LINE);
   });
 
   test("SubagentStop sends an unreadable answer back once, then logs", () => {

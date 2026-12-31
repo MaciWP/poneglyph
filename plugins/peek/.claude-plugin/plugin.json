@@ -1,7 +1,0 @@
-{
-  "name": "peek",
-  "version": "0.1.0",
-  "description": "Rest the pointer on a file link in a reply and a small macOS window shows the file: code, Markdown, tables, folders, archives, images, PDF, video and office documents. A click still opens it.",
-  "author": { "name": "Oriol Macias" },
-  "license": "MIT"
-}

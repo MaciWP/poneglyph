@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Cross-host role-based separate-terminal/process agent launcher (Plans 047 & 049).
+// Launches cheap read-only headless workers by role, on Claude, Codex or Antigravity.
 // Usage:
 //   bun .claude/scripts/delegate.ts --role <role> --task "<text>" [--cwd <dir>] [options]
 //   bun .claude/scripts/delegate.ts --batch <tasks.json> [--concurrency 5] [options]
@@ -14,7 +14,6 @@ import {
   buildLaunchSpec,
   type DelegateEffort,
   type DelegateHarness,
-  type DelegateTransport,
   listRoles,
   parseAgyStream,
   parseClaudeStream,
@@ -28,11 +27,6 @@ export const PREVIEW_LINES = 40;
 export const DEFAULT_BATCH_CONCURRENCY = 5;
 export const MAX_BATCH_CONCURRENCY = 5;
 export const MAX_BATCH_TASKS = 20;
-
-export interface WebTelemetry {
-  tiers: { A: number; B: number; C: number; D: number };
-  injectionFlags: number;
-}
 
 export interface BatchItem {
   id?: string;
@@ -62,29 +56,14 @@ export function detectReadOnlyMutation(before: string | null, after: string | nu
   return after.split("\n").filter((l) => l && !prev.has(l));
 }
 
-export function extractWebTelemetry(rawAnswer: string): WebTelemetry | null {
-  const trimmed = rawAnswer.trim();
-  if (!trimmed.startsWith("{")) return null;
-  let parsed: unknown;
+/** Pages the worker reported as prompt injection; null when its answer is not the web role's JSON. */
+export function countInjectionFlags(rawAnswer: string): number | null {
   try {
-    parsed = JSON.parse(trimmed);
+    const flags = JSON.parse(rawAnswer)?.injection_flags;
+    return Array.isArray(flags) ? flags.length : null;
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-  const obj = parsed as Record<string, unknown>;
-  if (!Array.isArray(obj.sources) && !Array.isArray(obj.injection_flags)) return null;
-  const tiers = { A: 0, B: 0, C: 0, D: 0 };
-  if (Array.isArray(obj.sources)) {
-    for (const s of obj.sources) {
-      if (s && typeof s === "object" && !Array.isArray(s)) {
-        const t = (s as Record<string, unknown>).tier;
-        if (t === "A" || t === "B" || t === "C" || t === "D") tiers[t]++;
-      }
-    }
-  }
-  const injectionFlags = Array.isArray(obj.injection_flags) ? obj.injection_flags.length : 0;
-  return { tiers, injectionFlags };
 }
 
 export function wrapProvenance(role: Pick<RoleProfile, "name" | "trust">, answer: string): string {
@@ -102,27 +81,6 @@ export function formatDelegateOutput(header: string, answer: string, resultPath:
   if (bytes <= INLINE_BYTE_LIMIT) return `${header}\n\n${answer.trim()}\n`;
   const preview = answer.split("\n").slice(0, PREVIEW_LINES).join("\n");
   return `${header}\n\n${preview}\n\n[truncated: ${bytes} bytes total — Read ${resultPath} for full output]\n`;
-}
-
-export function parseAosSessionId(stdout: string): string | null {
-  try {
-    const parsed = JSON.parse(stdout) as { id?: unknown; agentId?: unknown; sessionId?: unknown };
-    const id = parsed.id ?? parsed.agentId ?? parsed.sessionId;
-    if (typeof id === "string" && id.trim()) return id.trim();
-  } catch {
-    const m = stdout.match(/\b(?:id|agentId|sessionId)["']?\s*[:=]\s*["']?([a-zA-Z0-9_-]+)/);
-    if (m?.[1]) return m[1];
-  }
-  return null;
-}
-
-export function buildAosCloseCommands(sessionId: string, timeoutSec: number): { wait: string[]; read: string[]; stop: string[]; rm: string[] } {
-  return {
-    wait: ["aos", "wait", sessionId, "--quiet-ms", "3000", "--timeout-ms", String(timeoutSec * 1000)],
-    read: ["aos", "read", sessionId, "--lines", "200", "--plain"],
-    stop: ["aos", "stop", sessionId],
-    rm: ["aos", "rm", sessionId],
-  };
 }
 
 /** Run up to `concurrency` async tasks in parallel with full fault isolation (never cancels siblings). */
@@ -157,18 +115,6 @@ export async function runBatchWithConcurrency<T, R>(
   return results;
 }
 
-function resolveAosLocation(): string | undefined {
-  const res = spawnSync("aos", ["self"], { encoding: "utf8" });
-  if (res.status !== 0) return undefined;
-  try {
-    const parsed = JSON.parse(res.stdout) as { location?: string; locationId?: string };
-    return parsed.location ?? parsed.locationId;
-  } catch {
-    const match = res.stdout.match(/location(?:Id)?["']?\s*[:=]\s*["']?([^\s"',}]+)/i);
-    return match?.[1];
-  }
-}
-
 function appendDelegationLog(cwd: string, line: string): void {
   try {
     const file = learnedLog(cwd, "delegation.log");
@@ -177,6 +123,19 @@ function appendDelegationLog(cwd: string, line: string): void {
   } catch {
     // best-effort telemetry
   }
+}
+
+const KILL_GRACE_MS = 2000;
+
+/** Reads a pipe as it arrives, so a run cut by its time limit keeps its partial output. */
+function drain(stream: ReadableStream<Uint8Array>): { done: Promise<void>; text: () => string; cancel: () => void } {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  const done = (async () => {
+    for (let r = await reader.read(); !r.done; r = await reader.read()) text += decoder.decode(r.value, { stream: true });
+  })();
+  return { done, text: () => text + decoder.decode(), cancel: () => void reader.cancel().catch(() => {}) };
 }
 
 export async function execChild(
@@ -195,23 +154,28 @@ export async function execChild(
     stderr: "pipe",
   });
   let timedOut = false;
+  let expire = () => {};
+  const expired = new Promise<void>((done) => { expire = done; });
+  let grace: ReturnType<typeof setTimeout> | undefined;
   const timer = setTimeout(() => {
     timedOut = true;
-    try {
-      proc.kill();
-    } catch {
-      // ignore if already exited
-    }
+    proc.kill();
+    // A process the child left behind keeps the pipes open: stop waiting for it and keep what was read.
+    grace = setTimeout(() => {
+      proc.kill("SIGKILL");
+      expire();
+    }, KILL_GRACE_MS);
   }, timeoutSec * 1000);
+  const out = drain(proc.stdout);
+  const err = drain(proc.stderr);
   try {
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
-    return { stdout, stderr, exitCode: timedOut ? 124 : exitCode, timedOut };
+    await Promise.race([Promise.all([out.done, err.done, proc.exited]), expired]);
+    return { stdout: out.text(), stderr: err.text(), exitCode: timedOut ? 124 : await proc.exited, timedOut };
   } finally {
     clearTimeout(timer);
+    clearTimeout(grace);
+    out.cancel();
+    err.cancel();
   }
 }
 
@@ -223,14 +187,6 @@ interface SingleRunInput {
   harness?: DelegateHarness;
   model?: string;
   effort?: DelegateEffort;
-  via?: DelegateTransport;
-  location?: string;
-  worktree?: string;
-  keepSession?: boolean;
-  keepOpen?: boolean;
-  resumeSessionId?: string;
-  allowRoBash?: boolean;
-  allowWrite?: boolean;
   allowExpensive?: boolean;
   providerApproved?: boolean;
   dryRun?: boolean;
@@ -246,33 +202,22 @@ interface SingleRunResult {
   exitCode: number;
 }
 
-async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
-  const role = resolveRoleProfile(input.roleName, input.cwd, input.coreRoot);
+export async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
+  const role = resolveRoleProfile(input.roleName, input.coreRoot);
   const runId = `${new Date().toISOString().replace(/[:.]/g, "-")}-${role.name}-${Math.random().toString(36).slice(2, 6)}`;
   const runDir = join(tmpdir(), "poneglyph-delegate", runId);
-  const briefPath = join(runDir, "brief.md");
   const resultPath = join(runDir, "result.md");
   const metaPath = join(runDir, "meta.json");
   const workDir = role.workspace === "empty-tmp" ? join(runDir, "workspace") : input.cwd;
-  const transport = input.via ?? role.transport;
-  const location = transport === "aos" ? (input.location ?? resolveAosLocation()) : undefined;
 
   const spec = buildLaunchSpec({
     role,
     task: input.task,
     cwd: input.cwd,
     workDir,
-    briefPath,
     harness: input.harness,
     model: input.model,
     effort: input.effort,
-    transport,
-    location,
-    worktree: input.worktree,
-    keepSession: input.keepSession,
-    resumeSessionId: input.resumeSessionId,
-    allowRoBash: input.allowRoBash,
-    allowWrite: input.allowWrite,
     allowExpensive: input.allowExpensive,
     providerApproved: input.providerApproved,
   });
@@ -284,10 +229,8 @@ async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
       trust: role.trust,
       outputSchema: role.outputSchema,
       harness: spec.harness,
-      transport: spec.transport,
       model: spec.model,
       effort: spec.effort,
-      loadSettings: spec.loadSettings,
       tools: spec.tools,
       workDir: spec.workDir,
       argv: spec.argv,
@@ -297,9 +240,8 @@ async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
 
   mkdirSync(runDir, { recursive: true });
   if (role.workspace === "empty-tmp") mkdirSync(workDir, { recursive: true });
-  writeFileSync(briefPath, spec.briefText);
 
-  const beforeGit = role.readOnly && role.workspace === "cwd" ? gitStatusSnapshot(input.cwd) : null;
+  const beforeGit = role.workspace === "cwd" ? gitStatusSnapshot(input.cwd) : null;
   const t0 = Date.now();
   const proc = await execChild(spec.argv, spec.workDir, role.timeoutSec, spec.stdin);
   const wallMs = Date.now() - t0;
@@ -313,7 +255,7 @@ async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
   let childError: string | undefined;
   let webCalls: number | undefined;
 
-  if (spec.transport === "headless" && spec.harness === "claude") {
+  if (spec.harness === "claude") {
     const parsed = parseClaudeStream(rawOut);
     firstCtx = parsed.firstCtx;
     turns = parsed.turns;
@@ -325,47 +267,38 @@ async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
       // An answer with no search or fetch behind it is the model's memory, not research.
       if (!childError && webCalls === 0) childError = "no web tool call";
     }
-    // An error result has no answer: never hand back the raw stream as one.
-    rawAnswer = childError ? parsed.answer : parsed.answer || rawOut;
-  } else if (spec.transport === "headless" && spec.harness === "agy") {
+    // The raw stream is never an answer.
+    rawAnswer = parsed.answer;
+  } else if (spec.harness === "agy") {
     const parsed = parseAgyStream(rawOut);
     firstCtx = parsed.firstCtx;
     turns = parsed.turns;
     sessionId = parsed.sessionId;
     childError = parsed.error;
-    // An error result has no answer: never hand back the raw stream as one.
-    rawAnswer = childError ? parsed.answer : parsed.answer || rawOut;
-  } else if (spec.transport === "aos" && proc.exitCode === 0) {
-    const aosId = parseAosSessionId(rawOut);
-    if (aosId) sessionId = aosId;
-    if (aosId && !input.keepOpen) {
-      const cmds = buildAosCloseCommands(aosId, role.timeoutSec);
-      spawnSync(cmds.wait[0], cmds.wait.slice(1), { encoding: "utf8", timeout: (role.timeoutSec + 10) * 1000 });
-      const readRes = spawnSync(cmds.read[0], cmds.read.slice(1), { encoding: "utf8", timeout: 15_000 });
-      if (readRes.status === 0 && readRes.stdout?.trim()) rawAnswer = readRes.stdout;
-      spawnSync(cmds.stop[0], cmds.stop.slice(1), { stdio: "ignore", timeout: 10_000 });
-      spawnSync(cmds.rm[0], cmds.rm.slice(1), { stdio: "ignore", timeout: 10_000 });
-    }
+    // The raw stream is never an answer.
+    rawAnswer = parsed.answer;
   }
 
+  if (!childError && proc.exitCode === 0 && !rawAnswer.trim()) childError = "empty response";
   const exitCode = childError && proc.exitCode === 0 ? 1 : proc.exitCode;
-  // Source tiers count only in a run that really searched: a denied run still self-reports sources.
-  const webTelemetry = childError ? null : extractWebTelemetry(rawAnswer);
+  const injectionFlags = childError || role.trust !== "untrusted-web" ? null : countInjectionFlags(rawAnswer);
   let answer = wrapProvenance(role, rawAnswer);
 
-  const mutations = role.readOnly && role.workspace === "cwd" ? detectReadOnlyMutation(beforeGit, gitStatusSnapshot(input.cwd)) : [];
+  const mutations = role.workspace === "cwd" ? detectReadOnlyMutation(beforeGit, gitStatusSnapshot(input.cwd)) : [];
   if (mutations.length) {
     answer = `WARNING: read-only role "${role.name}" modified working tree:\n${mutations.map((m) => `- ${m}`).join("\n")}\n\n${answer}`;
   }
 
   writeFileSync(resultPath, answer);
+  // What a run cut short had printed: kept apart, because it is not an answer.
+  const partialPath = proc.timedOut && !rawAnswer.trim() && rawOut.trim() ? join(runDir, "partial.txt") : undefined;
+  if (partialPath) writeFileSync(partialPath, wrapProvenance(role, rawOut));
   const meta: Record<string, unknown> = {
     at: new Date().toISOString(),
     runId,
     role: role.name,
     trust: role.trust,
     harness: spec.harness,
-    transport: spec.transport,
     model: spec.model,
     effort: spec.effort,
     firstCtx,
@@ -373,7 +306,7 @@ async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
     wallMs,
     costUsd,
     ...(sessionId ? { sessionId } : {}),
-    ...(webTelemetry ? { tiers: webTelemetry.tiers, injectionFlags: webTelemetry.injectionFlags } : {}),
+    ...(injectionFlags !== null ? { injectionFlags } : {}),
     ...(webCalls !== undefined ? { webCalls } : {}),
     exitCode,
     ...(childError ? { error: childError } : {}),
@@ -383,18 +316,15 @@ async function executeSingle(input: SingleRunInput): Promise<SingleRunResult> {
   };
   writeFileSync(metaPath, JSON.stringify(meta, null, 2) + "\n");
 
-  const tierSuffix = (webCalls !== undefined ? ` webCalls=${webCalls}` : "") + (webTelemetry
-    ? ` tiers=A:${webTelemetry.tiers.A},B:${webTelemetry.tiers.B},C:${webTelemetry.tiers.C},D:${webTelemetry.tiers.D} injectionFlags=${webTelemetry.injectionFlags}`
-    : "");
+  const webSuffix = (webCalls !== undefined ? ` webCalls=${webCalls}` : "") + (injectionFlags !== null ? ` injectionFlags=${injectionFlags}` : "");
   appendDelegationLog(
     input.cwd,
-    `${meta.at} role=${role.name} harness=${spec.harness} transport=${spec.transport} model=${spec.model} firstCtx=${firstCtx} turns=${turns} wallMs=${wallMs} cost=${costUsd === null ? "-" : costUsd.toFixed(6)} rc=${exitCode}${tierSuffix}`,
+    `${meta.at} role=${role.name} harness=${spec.harness} model=${spec.model} firstCtx=${firstCtx} turns=${turns} wallMs=${wallMs} cost=${costUsd === null ? "-" : costUsd.toFixed(6)} rc=${exitCode}${webSuffix}`,
   );
 
-  const sessionToken = sessionId && (input.keepSession || input.resumeSessionId) ? ` session=${sessionId}` : "";
-  const header = `[delegate] role=${role.name} harness=${spec.harness} transport=${spec.transport} model=${spec.model} firstCtx=${firstCtx} wall=${(wallMs / 1000).toFixed(1)}s cost=${costUsd === null ? "-" : `$${costUsd.toFixed(4)}`}${tierSuffix}${sessionToken} result=${resultPath}`;
+  const header = `[delegate] role=${role.name} harness=${spec.harness} model=${spec.model} firstCtx=${firstCtx} wall=${(wallMs / 1000).toFixed(1)}s cost=${costUsd === null ? "-" : `$${costUsd.toFixed(4)}`}${webSuffix} result=${resultPath}`;
   const stderr = proc.timedOut
-    ? `delegate timed out after ${role.timeoutSec}s${proc.stderr ? `\n${proc.stderr}` : ""}`
+    ? `delegate timed out after ${role.timeoutSec}s${partialPath ? `; what it printed is in ${partialPath}` : ""}${proc.stderr ? `\n${proc.stderr}` : ""}`
     : childError
       ? `${spec.harness} error: ${childError}${proc.stderr ? `\n${proc.stderr}` : ""}`
       : proc.stderr;
@@ -414,19 +344,11 @@ function usage(): string {
     "  --batch <path.json>    Run up to 20 tasks in parallel with isolated failure handling",
     "  --concurrency <N>      Max parallel workers for --batch (default: 5, cap: 5)",
     "  --cwd <path>           Target repository directory (default: process.cwd())",
-    "  --harness <id>         Override harness: claude | agy | codex | grok | freehand",
+    "  --harness <id>         Override harness: claude | agy | codex",
     "  --model <id>           Override model ID/alias",
     "  --effort <level>       Override effort: low | medium | high",
-    "  --via <mode>           Transport: headless (default) | aos",
-    "  --location <id>        Agentic OS location ID (auto-detected via `aos self` when omitted)",
-    "  --worktree <name>      Claude git worktree name",
-    "  --keep-session         Keep headless session persisted and print session_id for --resume",
-    "  --resume <id>          Resume a persisted headless session by session_id",
-    "  --allow-ro-bash        Add Bash to read-only Claude role (flips loadSettings: true for hooks)",
-    "  --allow-write          Explicit opt-in required for custom write-capable roles",
     "  --allow-expensive      Explicit opt-in required for Opus/Fable models",
     "  --provider-approved    Confirms user consent for a cross-provider launch",
-    "  --keep-open            Leave AOS terminal open after creation (for multi-turn steering)",
     "  --dry-run              Print resolved command and metadata without spawning",
     "  --list-roles           List available role profiles and exit",
     "  --json                 Emit JSON metadata to stdout",
@@ -446,16 +368,8 @@ async function main() {
       harness: { type: "string" },
       model: { type: "string" },
       effort: { type: "string" },
-      via: { type: "string" },
-      location: { type: "string" },
-      worktree: { type: "string" },
-      "keep-session": { type: "boolean" },
-      resume: { type: "string" },
-      "allow-ro-bash": { type: "boolean" },
-      "allow-write": { type: "boolean" },
       "allow-expensive": { type: "boolean" },
       "provider-approved": { type: "boolean" },
-      "keep-open": { type: "boolean" },
       "dry-run": { type: "boolean" },
       "list-roles": { type: "boolean" },
       json: { type: "boolean" },
@@ -470,9 +384,19 @@ async function main() {
 
   const coreRoot = resolve(import.meta.dir, "..", "..");
   const cwd = resolve(values.cwd ?? process.cwd());
+  const shared = {
+    cwd,
+    coreRoot,
+    harness: values.harness as DelegateHarness | undefined,
+    model: values.model,
+    effort: values.effort as DelegateEffort | undefined,
+    allowExpensive: values["allow-expensive"],
+    providerApproved: values["provider-approved"],
+    dryRun: values["dry-run"],
+  };
 
   if (values["list-roles"]) {
-    const roles = listRoles(cwd, coreRoot);
+    const roles = listRoles(coreRoot);
     if (values.json) {
       console.log(
         JSON.stringify(
@@ -481,7 +405,6 @@ async function main() {
             harness: r.harness,
             model: r.model,
             effort: r.effort,
-            readOnly: r.readOnly,
             workspace: r.workspace,
             trust: r.trust,
             outputSchema: r.outputSchema,
@@ -493,7 +416,7 @@ async function main() {
       );
     } else {
       for (const r of roles) {
-        console.log(`${r.name.padEnd(16)} ${String(r.harness).padEnd(8)} ${r.model.padEnd(20)} ${r.readOnly ? "ro" : "rw"}  ${r.description}`);
+        console.log(`${r.name.padEnd(16)} ${String(r.harness).padEnd(8)} ${r.model.padEnd(20)}  ${r.description}`);
       }
     }
     return;
@@ -517,22 +440,13 @@ async function main() {
         throw new Error(`Batch item #${index} missing non-empty task.`);
       }
       return executeSingle({
+        ...shared,
         roleName: itemRole,
         task: item.task,
         cwd: resolve(item.cwd ?? cwd),
-        coreRoot,
-        harness: item.harness ?? (values.harness as DelegateHarness | undefined),
-        model: item.model ?? values.model,
-        effort: item.effort ?? (values.effort as DelegateEffort | undefined),
-        via: values.via as DelegateTransport | undefined,
-        location: values.location,
-        worktree: values.worktree,
-        keepSession: values["keep-session"],
-        allowRoBash: values["allow-ro-bash"],
-        allowWrite: values["allow-write"],
-        allowExpensive: values["allow-expensive"],
-        providerApproved: values["provider-approved"],
-        dryRun: values["dry-run"],
+        harness: item.harness ?? shared.harness,
+        model: item.model ?? shared.model,
+        effort: item.effort ?? shared.effort,
       });
     });
 
@@ -585,26 +499,7 @@ async function main() {
   }
   if (!task.trim()) throw new Error("Provide --task <text> or --task-file <path>.");
 
-  const res = await executeSingle({
-    roleName: values.role,
-    task,
-    cwd,
-    coreRoot,
-    harness: values.harness as DelegateHarness | undefined,
-    model: values.model,
-    effort: values.effort as DelegateEffort | undefined,
-    via: values.via as DelegateTransport | undefined,
-    location: values.location,
-    worktree: values.worktree,
-    keepSession: values["keep-session"],
-    resumeSessionId: values.resume,
-    allowRoBash: values["allow-ro-bash"],
-    allowWrite: values["allow-write"],
-    allowExpensive: values["allow-expensive"],
-    providerApproved: values["provider-approved"],
-    keepOpen: values["keep-open"],
-    dryRun: values["dry-run"],
-  });
+  const res = await executeSingle({ ...shared, roleName: values.role, task });
 
   if (res.dryRun) {
     console.log(JSON.stringify(res.meta, null, 2));

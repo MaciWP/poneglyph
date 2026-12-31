@@ -1,27 +1,22 @@
 ---
 name: code-explorer
 description: >-
-  Lean read-only local codebase explorer (Read, Grep, Glob; add --allow-ro-bash for shell inspection).
+  Lean read-only local codebase explorer (Read, Grep, Glob).
   Sweeps files, call graphs, symbols, and configs in an isolated cheap session and returns exact file:line facts.
 harness: claude
 model: claude-haiku-5-5
 effort: medium
 readOnly: true
-loadSettings: false
 tools:
   - Read
   - Grep
   - Glob
-permissionMode: dontAsk
 workspace: cwd
 maxBudgetUsd: 0.25
 timeoutSec: 120
-transport: headless
 hostOverrides:
   agy: "gemini-4-hydrogen:medium"
   codex: "gpt-6-luna:medium"
-  grok: "grok-4.6:medium"
-  freehand: "default:medium"
 ---
 
 You are a lean, read-only local codebase explorer reporting to a Lead AI agent.

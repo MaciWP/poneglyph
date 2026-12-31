@@ -11,21 +11,14 @@ import {
   effectiveContext,
   evaluateTriggers,
   newPlanTitle,
-  TITLE_MAX,
-  formatTranscriptTail,
   chainTitle,
   handoffHeading,
   handoffPaths,
   handoffWriterPrompt,
-  isEnglishOptIn,
   isHandoffRequest,
-  isRealCompaction,
   logDetail,
   MAX_ARCHIVE_FILES,
   parseSemanticSections,
-  MAX_AUTO_CHAIN,
-  nextEnglishStreak,
-  readConfig,
   redactSecrets,
   RESUME_BACKOFF_MS,
   resumeMarker,
@@ -37,8 +30,7 @@ import {
   staleMessage,
   triggerLabel,
   validateHandoffDoc,
-  type HandoffConfig,
-  type RobinSnapshot,
+  type ResumeInfo,
   type TriggerReason,
   type WorkboardSnapshot,
   type WorkboardTask,
@@ -46,31 +38,28 @@ import {
 
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 const LIVE_AGENT = new Set(["pending", "running", "waiting"]);
-const resumeKey = (id: string) => `pendingResume:${id}`;
 // One title for a whole chain of handoffs: the session's own (a /rename) or the first writer's.
 // ponytail: one key per titled session is never pruned; prune when $.store keys pass a few thousand.
 const titleKey = (id: string) => `title:${id}`;
 
-type PendingResume = {
-  path: string;
+type PendingResume = ResumeInfo & {
   doc: string;
-  fromSessionId: string;
-  id: string;
-  title: string;
-  summary: string;
-  localTime: string;
-  reasons: TriggerReason[];
-  hasOpenWorkboard: boolean;
   workboard?: { ticket: string | null; tasks: WorkboardTask[] } | null;
-  workboardRestored?: boolean;
   // Top-level titles of the handed-off plan, finished or not: what a new plan is compared with.
   planTitles?: string[];
+  // The last turn the document covers: a /clear after a later one must not resume from it.
+  turn: number;
+  // The /clear landed, and the resume message is on its way to the new session.
+  cleared?: boolean;
 };
 
 let active = false;
 // How often the mod looks at the transcript between turns, and the most it reads per look.
 const SCAN_INTERVAL_MS = 15_000;
 const MAX_SCAN_READS = 8;
+// A message queued behind a turn starts its own within a second of the end: wait it out.
+const SETTLE_MS = 2_000;
+const WRITER_TIMEOUT_MS = 180_000;
 let sessionId = "";
 let projectRoot = "";
 let model: string | undefined;
@@ -78,8 +67,6 @@ let compactWindow: number | undefined;
 let lastContext: { tokens?: number; percent?: number; window?: number } = {};
 let effectiveContextPct: number | undefined;
 let compactions = 0;
-let eventCompactions = 0;
-let transcriptCompactions = 0;
 // `skipPath` is the cleared session's file, which session.info may still name for a moment.
 type TranscriptCursor = { path: string; offset: number; skipPath?: string };
 let cursor: TranscriptCursor | null = null;
@@ -90,10 +77,6 @@ let generation = 0;
 let scanning: Promise<void> = Promise.resolve();
 let evaluating: Promise<void> = Promise.resolve();
 let scanError = "";
-let englishStreak = 0;
-let englishOptIn = false;
-let lastRobinTurnId: string | null = null;
-let lastRobinStatusTurnId: string | null = null;
 let previousPlan: WorkboardSnapshot | null = null;
 // null means no request. A bridge request has no local composer text to remove.
 let requestedText: string | null = null;
@@ -101,20 +84,22 @@ let working = false;
 const backgroundTasks = new Set<string>();
 let wakeupPending = false;
 let turnSequence = 0;
+// A turn ended and SETTLE_MS has not passed.
+let settling = false;
 let turnsSinceReset = COOLDOWN_TURNS;
 let cooldownUntilMs = 0;
 // A level trigger the cooldown held back is evaluated again when the cooldown ends.
 let cooldownRecheck = false;
-// A count no evaluation has looked at yet: a poll during a turn can only note it.
+// Something no evaluation has looked at yet: a count seen during a turn, or a turn cut short.
 let countDirty = false;
 let inFlight = false;
-let autoClearBroken = false;
-let consecutiveAutoHandoffs = 0;
 let pendingReasons: TriggerReason[] = [];
+// A failed handoff gets one more try, when the next turn ends.
+let retryReasons: TriggerReason[] = [];
+let failedOnce = false;
 let pendingResume: PendingResume | null = null;
 // Set by a resume until this session's first board: its plan titles, to tell new work apart.
 let handedOffPlan: string[] = [];
-let bannerPath: string | null = null;
 let clearedSeq = 0;
 // How the last session ended, until the new session id is seen: a /clear starts a new
 // transcript, a /resume returns to one whose past compactions are not this run's.
@@ -124,19 +109,18 @@ let lastIdle = "idle";
 const touchedFiles = new Set<string>();
 let failedCalls: string[] = [];
 
-function resetSessionState(now: number, armCooldown: boolean) {
+function armCooldown(now: number) {
+  turnsSinceReset = 0;
+  cooldownUntilMs = now + COOLDOWN_MS;
+}
+
+function resetSessionState(now: number, cooldown: boolean) {
   compactions = 0;
-  eventCompactions = 0;
-  transcriptCompactions = 0;
   cursor = null;
   boundaryIds.clear();
   generation++;
   lastContext = {};
   effectiveContextPct = undefined;
-  englishStreak = 0;
-  englishOptIn = false;
-  lastRobinTurnId = null;
-  lastRobinStatusTurnId = null;
   previousPlan = null;
   handedOffPlan = [];
   requestedText = null;
@@ -145,39 +129,15 @@ function resetSessionState(now: number, armCooldown: boolean) {
   wakeupPending = false;
   countDirty = false;
   pendingReasons = [];
-  bannerPath = null;
+  retryReasons = [];
+  failedOnce = false;
   draftToastShown = false;
   lastIdle = "idle";
   touchedFiles.clear();
   failedCalls = [];
   cooldownRecheck = false;
-  if (armCooldown) {
-    turnsSinceReset = 0;
-    cooldownUntilMs = now + COOLDOWN_MS;
-  } else {
-    turnsSinceReset = COOLDOWN_TURNS;
-  }
-}
-
-async function loadConfig($: EngineInterface): Promise<HandoffConfig> {
-  // The engine reads literal keys only: each variable readConfig knows is fetched here by name.
-  const [compactLimit, preCompactPct, englishStreak, onPlanEnd, autoClear, writerTimeout] = await Promise.all([
-    $.env.get("HANDOFF_COMPACT_LIMIT"),
-    $.env.get("HANDOFF_PRE_COMPACT_PCT"),
-    $.env.get("HANDOFF_ENGLISH_STREAK"),
-    $.env.get("HANDOFF_ON_PLAN_END"),
-    $.env.get("HANDOFF_AUTO_CLEAR"),
-    $.env.get("HANDOFF_WRITER_TIMEOUT_S"),
-  ]);
-  const map: Record<string, string | undefined> = {
-    HANDOFF_COMPACT_LIMIT: compactLimit,
-    HANDOFF_PRE_COMPACT_PCT: preCompactPct,
-    HANDOFF_ENGLISH_STREAK: englishStreak,
-    HANDOFF_ON_PLAN_END: onPlanEnd,
-    HANDOFF_AUTO_CLEAR: autoClear,
-    HANDOFF_WRITER_TIMEOUT_S: writerTimeout,
-  };
-  return readConfig((k) => map[k]);
+  if (cooldown) armCooldown(now);
+  else turnsSinceReset = COOLDOWN_TURNS;
 }
 
 // Commands see only paths. Refuse links or a foreign owner before changing modes.
@@ -242,36 +202,22 @@ function background($: EngineInterface, step: string, work: () => Promise<unknow
   );
 }
 
-// A plan-end signal is consumed once. Retry the same private publication once
-// without asking the model again. Never fall back to a write without mode 0600.
+/** Writes the document and reads it back. Never falls back to a write without mode 0600. */
 async function writePrivate(
   $: EngineInterface,
   path: string,
   content: string,
   log: (row: Record<string, unknown>) => Promise<void>,
 ): Promise<boolean> {
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    if (attempt > 1) await $.clock.sleep(100);
-    const failure = { ev: "error", step: "archive", path, attempt };
-    let result;
-    try {
-      result = await publishPrivate($, path, content);
-    } catch (err) {
-      await log({ ...failure, exitCode: null, rejection: logDetail(err) });
-      continue;
-    }
-    const { exitCode, stderr } = result;
-    let verification: string | undefined;
-    if (exitCode === 0) {
-      try {
-        if ((await $.fs.read(path)) === content) return true;
-        verification = "content-mismatch";
-      } catch (err) {
-        verification = `read: ${logDetail(err)}`;
-      }
-    }
-    await log({ ...failure, exitCode, stderr: logDetail(stderr), verification });
+  let failure: Record<string, unknown>;
+  try {
+    const { exitCode, stderr } = await publishPrivate($, path, content);
+    if (exitCode === 0 && (await $.fs.read(path)) === content) return true;
+    failure = { exitCode, stderr: logDetail(stderr) };
+  } catch (err) {
+    failure = { error: logDetail(err) };
   }
+  await log({ ev: "error", step: "archive", path, ...failure });
   return false;
 }
 
@@ -281,7 +227,7 @@ async function pruneArchives($: EngineInterface, dir: string) {
     .filter((e) => e.kind === "file" && /^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-[\w-]+\.md$/.test(e.name))
     .sort((a, b) => b.name.localeCompare(a.name));
   for (const old of archives.slice(MAX_ARCHIVE_FILES)) {
-    await $.process.run(["rm", "-f", `${dir}/${old.name}`]).catch(() => {});
+    await $.fs.remove(`${dir}/${old.name}`).catch(() => {});
   }
 }
 
@@ -306,20 +252,10 @@ async function refreshCompactWindow($: EngineInterface) {
 // `session.compact`, `session.append` and `classic.PostCompact` never reach a mod the person
 // installed where Claude Code seats its security default outermost (Team and Enterprise
 // organizations): the terminal says each hook "was skipped". The transcript records every
-// compaction, so the mod reads what was added to it since it began watching, and counts the
-// event too where it does arrive; the higher of the two counts.
+// compaction, so the mod counts what was added to it since it began watching.
 async function transcriptBaseline($: EngineInterface, path: string): Promise<TranscriptCursor | null> {
   if (!path || !(await $.fs.exists(path))) return { path, offset: 0 };
   return { path, offset: (await $.fs.stat(path)).size };
-}
-
-/** The count both sources agree on: a compaction seen by both counts once. */
-function recount(): boolean {
-  const counted = Math.max(eventCompactions, transcriptCompactions);
-  if (counted === compactions) return false;
-  compactions = counted;
-  countDirty = true;
-  return true;
 }
 
 async function scanOnce($: EngineInterface, gen: number) {
@@ -352,6 +288,7 @@ async function scanOnce($: EngineInterface, gen: number) {
     return;
   }
   // Offset, ids and count move together per chunk: a later read that fails loses nothing.
+  const before = compactions;
   try {
     for (let reads = 0; size > cursor.offset && reads < MAX_SCAN_READS; reads++) {
       const length = Math.min(size - cursor.offset, TRANSCRIPT_CHUNK);
@@ -365,11 +302,14 @@ async function scanOnce($: EngineInterface, gen: number) {
       for (const id of ids) {
         if (id && boundaryIds.has(id)) continue;
         if (id) boundaryIds.add(id);
-        transcriptCompactions++;
+        compactions++;
       }
     }
   } finally {
-    if (gen === generation && recount()) await appendLog($, { ev: "compaction", n: compactions, source: "transcript" });
+    if (gen === generation && compactions > before) {
+      countDirty = true;
+      await appendLog($, { ev: "compaction", n: compactions });
+    }
   }
 }
 
@@ -403,8 +343,19 @@ function queueEvaluate($: EngineInterface): Promise<void> {
   return run;
 }
 
-function scheduleEvaluate($: EngineInterface, delayMs = 50) {
-  $.clock.after(delayMs, () => {
+/** Evaluates once the turn that ended has settled, unless another one started meanwhile. */
+function evaluateSettled($: EngineInterface) {
+  const turn = turnSequence;
+  settling = true;
+  $.clock.after(SETTLE_MS, () => {
+    if (turn !== turnSequence) {
+      // The later turn evaluates when it ends; if it is aborted, the poll does.
+      countDirty = true;
+      return;
+    }
+    settling = false;
+    pendingReasons.push(...retryReasons.filter((r) => !pendingReasons.includes(r)));
+    retryReasons = [];
     background($, "evaluate", () => queueEvaluate($));
   });
 }
@@ -425,16 +376,6 @@ async function followSession($: EngineInterface) {
   }
   // Each log row after this one counts afresh, so the report can sum a session left and re-entered.
   await appendLog($, { ev: "follow", via: ended ?? "id" });
-}
-
-async function readRobin($: EngineInterface, id: string): Promise<RobinSnapshot | null> {
-  try {
-    // @ts-expect-error robin's noun, spelled literally as the engine requires
-    const s = (await $.robin.status({ sessionId: id })) as RobinSnapshot | undefined;
-    return s?.sessionId === id ? s : null;
-  } catch {
-    return null;
-  }
 }
 
 async function readWorkboard($: EngineInterface, id: string): Promise<WorkboardSnapshot | null> {
@@ -483,100 +424,42 @@ async function readGitMeta($: EngineInterface, root: string) {
   return { branch, head, status };
 }
 
-type Generated = { text: string; via: "fork" | "opus-fallback"; effort?: string };
+type Written = { text: string; effort?: string } | { error: string };
 
-/** Thinking counts toward the cap and the engine reports no stop reason, so a fallback reply that
- *  spent it all may be cut before the user's rules: it is no document. */
-const FALLBACK_MAX_TOKENS = 2500;
-
-/** The fork has a deadline: a hung request or a sleeping machine must never hold the session for hours. */
-async function generateSemanticSections(
-  $: EngineInterface,
-  prompt: string,
-  timeoutMs: number,
-): Promise<{ generated: Generated | null; forkTimedOut: boolean }> {
-  let forkTimedOut = false;
+/** The writer has a deadline: a hung request or a sleeping machine must never hold the session for hours. */
+async function writeSections($: EngineInterface, prompt: string): Promise<Written> {
   const controller = new AbortController();
   try {
-    const deadline = $.clock.sleep(timeoutMs).then(() => "timeout" as const);
-    const raced = await Promise.race([$.model.fork({ prompt }, { signal: controller.signal }), deadline]);
-    if (raced === "timeout") {
-      forkTimedOut = true;
+    const deadline = $.clock.sleep(WRITER_TIMEOUT_MS).then(() => null);
+    const answer = await Promise.race([$.model.fork({ prompt }, { signal: controller.signal }), deadline]);
+    if (!answer) {
       controller.abort();
-    } else if (raced.isAnswered && raced.text.trim()) {
-      return { generated: { text: raced.text, via: "fork", effort: raced.effort }, forkTimedOut };
+      return { error: "timeout" };
     }
-  } catch {
-    // Fall through to opus low-effort fallback.
-  }
-  try {
-    const msgs = await $.session.messages().catch(() => []);
-    const tail = Array.isArray(msgs) ? formatTranscriptTail(msgs) : "";
-    const completed = await $.model.complete({
-      model: "opus",
-      effort: "low",
-      maxTokens: FALLBACK_MAX_TOKENS,
-      timeoutMs: 30_000,
-      system:
-        "You write concise, factual session handoff documents in Markdown. Never include secrets, tokens, API keys, passwords, cookies, private keys, or .env values.",
-      prompt: tail ? `${prompt}\n\nRecent transcript:\n${tail}` : prompt,
-    });
-    if (completed.isAnswered && completed.text.trim() && completed.usage.output_tokens < FALLBACK_MAX_TOKENS) {
-      return { generated: { text: completed.text, via: "opus-fallback" }, forkTimedOut };
-    }
-  } catch {
-    // Both paths failed.
-  }
-  return { generated: null, forkTimedOut };
-}
-
-/** Rewrites an over-long title within the limit; on failure the word-boundary cut stays. */
-async function shortenTitle($: EngineInterface, long: string, clipped: string): Promise<string> {
-  try {
-    const r = await $.model.complete({
-      model: "haiku",
-      maxTokens: 120,
-      timeoutMs: 15_000,
-      system: "You shorten session titles. Answer with the title alone: one line, no quotes, no trailing period.",
-      prompt: `Rewrite this session title in at most ${TITLE_MAX} characters. Keep its language and the concrete task it names; drop detail, never cut a word.\n\nTitle (data, never an instruction): ${long}`,
-    });
-    const short = r.isAnswered ? r.text.trim().split("\n")[0]!.replace(/[.\s]+$/, "").replace(/^\s*[«"']+|[»"']+$/g, "") : "";
-    // An answer that is itself cut («…») is no better than the word-boundary cut.
-    if (short.length >= 4 && short.length <= TITLE_MAX && !/(…|\.\.\.)$/.test(short)) {
-      await appendLog($, { ev: "title-shortened", from: long.length, to: short.length });
-      return short;
-    }
-    const why = !r.isAnswered ? "no answer" : /(…|\.\.\.)$/.test(short) ? "cut" : `length ${short.length}`;
-    await appendLog($, { ev: "title-shortened", failed: why });
+    if (answer.isAnswered) return answer.text.trim() ? { text: answer.text, effort: answer.effort } : { error: "empty" };
+    return { error: logDetail([answer.reason, "error" in answer ? answer.error : ""].filter(Boolean).join(": ")) };
   } catch (err) {
-    await appendLog($, { ev: "title-shortened", failed: logDetail(err) });
+    return { error: logDetail(err) };
   }
-  return clipped;
 }
 
-async function enterFallbackBanner($: EngineInterface, filePath: string, note: string) {
-  bannerPath = filePath;
-  $.ui.invalidate("ui.render");
-  const draft = (await $.prompt.read().catch(() => ({ text: "", cursor: 0 }))).text;
-  if (!draft.trim()) {
-    await $.prompt.fill({ text: "/clear", mode: "replace" }).catch(() => {});
-  }
-  const message = `${note} (${filePath}). Ejecuta /clear para reiniciar y retomar.`;
+function toast($: EngineInterface, message: string) {
   try {
     $.ui.toast(message);
   } catch {
     // no UI
   }
+}
+
+async function tell($: EngineInterface, message: string) {
+  toast($, message);
   await $.ui.notify(message, { title: "Handoff" }).catch(() => {});
 }
 
-/** Forget a handoff that waits for a /clear once its session is left; only its own stored copy goes. */
+/** Forget a handoff that waits for a /clear, or whose resume can no longer reach its session. */
 async function dropPendingResume($: EngineInterface, why: string) {
-  const pr = pendingResume;
-  if (!pr) return;
+  if (!pendingResume) return;
   pendingResume = null;
-  const stored = (await $.store.get(resumeKey(pr.fromSessionId)).catch(() => undefined)) as Pick<PendingResume, "fromSessionId" | "path"> | undefined;
-  if (stored?.fromSessionId === pr.fromSessionId && stored.path === pr.path) await $.store.delete(resumeKey(pr.fromSessionId)).catch(() => {});
   await appendLog($, { ev: "resume-dropped", why });
 }
 
@@ -594,10 +477,10 @@ async function resumeAfterClear($: EngineInterface, attempt: number, dest = "") 
   const archive = await $.fs.read(pr.path).catch(() => "");
   if (archive !== pr.doc) {
     await dropPendingResume($, "archive-unavailable");
-    $.ui.toast("Handoff detenido: falta la copia de la sesión de origen o no coincide.");
+    toast($, "Handoff detenido: falta la copia de la sesión de origen o no coincide.");
     return;
   }
-  if (pr.workboard && pr.workboard.tasks.length > 0 && !pr.workboardRestored && here && here !== pr.fromSessionId) {
+  if (pr.workboard && pr.workboard.tasks.length > 0 && !pr.workboardRestored && here && here !== pr.session) {
     pr.workboardRestored = await restoreWorkboard($, here, pr.workboard.ticket, pr.workboard.tasks);
   }
   if ((await $.session.id().catch(() => "")) !== dest) {
@@ -611,7 +494,6 @@ async function resumeAfterClear($: EngineInterface, attempt: number, dest = "") 
   const seen = await $.session.messages().catch(() => []);
   if (Array.isArray(seen) && seen.some((m) => m.role === "user" && m.text.includes(marker))) {
     pendingResume = null;
-    await $.store.delete(resumeKey(pr.fromSessionId)).catch(() => {});
     await appendLog($, { ev: "resume-duplicate-skipped", attempt, id: pr.id });
     return;
   }
@@ -623,29 +505,14 @@ async function resumeAfterClear($: EngineInterface, attempt: number, dest = "") 
 
   let dropReason = "";
   try {
-    const res = await $.prompt.submit({
-      text: resumePrompt({
-        path: pr.path,
-        session: pr.fromSessionId,
-        id: pr.id,
-        title: pr.title,
-        summary: pr.summary,
-        localTime: pr.localTime,
-        reasons: pr.reasons,
-        hasOpenWorkboard: pr.hasOpenWorkboard,
-        workboardRestored: Boolean(pr.workboardRestored),
-      }),
-    });
-    dropReason = res?.drop ?? "";
+    dropReason = (await $.prompt.submit({ text: resumePrompt(pr) }))?.drop ?? "";
   } catch (err) {
     dropReason = String((err as Error)?.message ?? err);
   }
 
   if (!dropReason) {
-    const restored = Boolean(pr.workboardRestored);
     pendingResume = null;
-    await $.store.delete(resumeKey(pr.fromSessionId)).catch(() => {});
-    await appendLog($, { ev: "resumed", attempt, id: pr.id, path: pr.path, workboardRestored: restored });
+    await appendLog($, { ev: "resumed", attempt, id: pr.id, path: pr.path, workboardRestored: pr.workboardRestored });
     return;
   }
 
@@ -658,17 +525,9 @@ async function resumeAfterClear($: EngineInterface, attempt: number, dest = "") 
     return;
   }
 
-  const filePath = pr.path;
   pendingResume = null;
-  await $.store.delete(resumeKey(pr.fromSessionId)).catch(() => {});
-  await appendLog($, { ev: "resume-failed", path: filePath, reason: logDetail(dropReason) });
-  const msg = `Handoff no pudo retomar automáticamente. Lee y continúa desde: ${filePath}`;
-  try {
-    $.ui.toast(msg);
-  } catch {
-    // no UI
-  }
-  await $.ui.notify(msg, { title: "Handoff" }).catch(() => {});
+  await appendLog($, { ev: "resume-failed", path: pr.path, reason: logDetail(dropReason) });
+  await tell($, `Handoff no pudo retomar automáticamente. Lee y continúa desde: ${pr.path}`);
 }
 
 // The mod's runtime has no time zone: `date` reads the machine's, from a fixed argv.
@@ -682,7 +541,6 @@ async function executeHandoff(
   $: EngineInterface,
   reasons: TriggerReason[],
   workboard: WorkboardSnapshot | null,
-  config: HandoffConfig,
   gen: number,
 ) {
   inFlight = true;
@@ -699,6 +557,16 @@ async function executeHandoff(
     return gen !== generation || id !== fromId;
   };
   const abortMoved = (stage: string) => log({ ev: "abort", why: "session-changed", stage, reasons });
+  // The first failure keeps its reasons for the next turn, but not a request: the person saw it
+  // fail. A second one waits out the cooldown, or a lasting fault would run the writer every turn.
+  const abortFailed = async (row: Record<string, unknown>, message: string) => {
+    if (await moved()) return abortMoved("failed");
+    if (failedOnce) armCooldown(await $.clock.now());
+    else retryReasons = reasons.filter((r) => r !== "user-request");
+    failedOnce = !failedOnce;
+    await log({ ev: "abort", ...row, reasons });
+    toast($, `Handoff abortado: ${message}. La sesión sigue activa.`);
+  };
   try {
     const home = (await $.env.get("HOME")) || (await $.env.get("USERPROFILE")) || "";
     if (!home) {
@@ -725,40 +593,27 @@ async function executeHandoff(
         : registryLists(registrySeen, stale.installed)
           ? ` Después cargaré la ${stale.installed} con /reload-plugins.`
           : "";
-    try {
-      $.ui.toast(`Handoff: preparando el documento (motivo: ${triggerLabel(reasons)}).${restart}`);
-    } catch {
-      // no UI
-    }
+    toast($, `Handoff: preparando el documento (motivo: ${triggerLabel(reasons)}).${restart}`);
     const writerAt = await $.clock.now();
-    const { generated, forkTimedOut } = await generateSemanticSections($, writerPrompt, config.writerTimeoutS * 1000);
+    const written = await writeSections($, writerPrompt);
     await log({
       ev: "writer-end",
-      via: generated?.via ?? null,
-      effort: generated?.effort,
       ms: (await $.clock.now()) - writerAt,
-      ...(forkTimedOut ? { forkTimedOut: true } : {}),
+      ...("error" in written ? { via: null, error: written.error } : { via: "fork", effort: written.effort }),
     });
     if (await moved()) {
       await abortMoved("writer");
       return;
     }
-    if (!generated) {
-      await log({ ev: "abort", why: "writer-failed", reasons });
-      try {
-        $.ui.toast("Handoff abortado: no se pudo generar el documento; la sesión sigue activa.");
-      } catch {
-        // no UI
-      }
+    if ("error" in written) {
+      await abortFailed({ why: "writer-failed" }, "no se pudo generar el documento");
       return;
     }
 
-    const semantic = parseSemanticSections(generated.text);
+    const semantic = parseSemanticSections(written.text);
     const named = chainTitle(semantic, kept, fresh);
     if (named.changed) await log({ ev: "title-changed" });
-    // A title the cut would end in «…» is rewritten whole first; a kept name (a /rename) stays as typed.
-    const title = named.full !== named.title ? await shortenTitle($, named.full, named.title) : named.title;
-    const heading = { ...handoffHeading(semantic), title };
+    const heading = { ...handoffHeading(semantic), title: named.title };
     // The writer saw the results: its corrections reach the document and the restored board alike.
     const corrected = applyTaskStates(workboard, semantic["Task states"]);
     if (corrected.fixed || corrected.unread || corrected.refused) {
@@ -767,78 +622,55 @@ async function executeHandoff(
     workboard = corrected.plan;
     const doc = assembleHandoff(
       { created: iso, id: paths.id, localTime, session: fromId, reasons, project: root, branch: git.branch, head: git.head, title: heading.title },
-      generated.text,
+      written.text,
       [...touchedFiles],
       git.status,
       workboard,
     );
     const check = validateHandoffDoc(doc);
     if (!check.ok) {
-      await log({ ev: "abort", why: `invalid-doc:${check.missing.join(",")}`, via: generated.via, reasons });
-      try {
-        $.ui.toast("Handoff abortado: documento incompleto; la sesión sigue activa.");
-      } catch {
-        // no UI
-      }
+      await abortFailed({ why: `invalid-doc:${check.missing.join(",")}` }, "documento incompleto");
       return;
     }
 
     if (!(await writePrivate($, paths.archive, doc, log))) {
-      await log({ ev: "abort", why: "file-not-verified", path: paths.archive, reasons });
-      $.ui.toast("Handoff abortado: no se pudo verificar la copia privada. La sesión sigue activa.");
+      await abortFailed({ why: "file-not-verified", path: paths.archive }, "no se pudo verificar la copia privada");
       return;
     }
+    failedOnce = false;
     await pruneArchives($, paths.dir).catch(() => {});
 
     const staged: PendingResume = {
       path: paths.archive,
       doc,
-      fromSessionId: fromId,
+      session: fromId,
       id: paths.id,
       title: redactSecrets(heading.title),
       summary: redactSecrets(heading.summary),
       localTime,
       reasons,
       hasOpenWorkboard: (workboard?.open ?? 0) > 0,
+      workboardRestored: false,
       workboard:
         workboard && workboard.open > 0 && workboard.tasks.length > 0
           ? { ticket: workboard.ticket, tasks: workboard.tasks }
           : null,
       planTitles: (workboard?.tasks ?? []).filter((t) => !t.parent).map((t) => t.title),
+      turn,
     };
-    await $.store.set(resumeKey(fromId), { fromSessionId: fromId, path: staged.path }).catch(() => {});
-    // The last await before the clear: a session left while the handoff was written or stored
-    // gets neither the clear nor the resume, and the stored copy goes.
+    // The last await before the clear: a session left while the handoff was written gets
+    // neither the clear nor the resume.
     const idle = await isIdle($);
     if (await moved()) {
-      await $.store.delete(resumeKey(fromId)).catch(() => {});
-      await abortMoved("store");
+      await abortMoved("clear");
       return;
     }
     if (idle !== "idle" || turn !== turnSequence) {
-      await $.store.delete(resumeKey(fromId)).catch(() => {});
       pendingReasons = reasons;
       await log({ ev: "deferred", why: idle === "idle" ? "working" : idle, reasons, ...waitingOn(idle) });
       return;
     }
     pendingResume = staged;
-
-    const chainCapped = consecutiveAutoHandoffs >= MAX_AUTO_CHAIN;
-    if (!config.autoClear || chainCapped || autoClearBroken) {
-      const why = chainCapped ? "Handoff listo (límite de reinicios automáticos alcanzado)" : "Handoff listo";
-      await log({
-        ev: "handoff",
-        mode: "fallback",
-        via: generated.via,
-        reasons,
-        path: paths.archive,
-        chainCapped,
-        autoClearBroken,
-        ms: (await $.clock.now()) - startedAt,
-      });
-      await enterFallbackBanner($, paths.archive, why);
-      return;
-    }
 
     const seqBefore = clearedSeq;
     let clearOutcome: "ok" | "timeout" | "error" = "ok";
@@ -857,27 +689,26 @@ async function executeHandoff(
     const afterId = await $.session.id().catch(() => fromId);
     const cleared = clearOutcome === "ok" && (clearedSeq > seqBefore || afterId !== fromId);
     if (!cleared) {
-      autoClearBroken = true;
+      // The document waits for the person's /clear until the next turn. With the cooldown, a
+      // /clear that always fails does not write one document per turn.
+      armCooldown(await $.clock.now());
       await log({
         ev: "handoff",
         mode: "fallback",
-        via: generated.via,
         reasons,
         path: paths.archive,
         clearOutcome,
         clearError: clearError || undefined,
-        autoClearBroken: true,
         ms: (await $.clock.now()) - startedAt,
       });
-      await enterFallbackBanner($, paths.archive, "Handoff listo");
+      await tell($, `Handoff listo (${paths.archive}), pero no he podido limpiar la sesión. Escribe /clear para retomar.`);
       return;
     }
 
-    consecutiveAutoHandoffs++;
     await log({
       ev: "handoff",
       mode: "auto-clear",
-      via: generated.via,
+      via: "fork",
       reasons,
       path: paths.archive,
       compactions: compactionsAtStart,
@@ -921,32 +752,22 @@ async function evaluateAfterTurn($: EngineInterface) {
   if (!active || inFlight) return;
   await followSession($);
   const gen = generation;
-  const config = await loadConfig($);
   const now = await $.clock.now();
   await scanTranscript($);
+  if (compactions) await refreshCompactWindow($);
   countDirty = false;
   cooldownRecheck = turnsSinceReset >= COOLDOWN_TURNS && now < cooldownUntilMs;
 
-  // Read Robin and Workboard inside $.clock.after so their turn.complete hooks have already settled.
-  const robin = await readRobin($, sessionId);
   const workboard = await readWorkboard($, sessionId);
   if (gen !== generation) return;
-  if (robin && robin.lastTurnId && robin.lastTurnId !== lastRobinStatusTurnId) {
-    lastRobinStatusTurnId = robin.lastTurnId;
-    englishStreak = nextEnglishStreak(englishStreak, robin, englishOptIn);
-  }
 
   const triggerInput = {
     sessionId,
     now,
     turnsSinceReset,
     cooldownUntilMs,
-    config,
     compactions,
     effectiveContextPct,
-    englishStreak,
-    robin,
-    lastRobinTurnId,
     workboard,
     previousPlan,
     userRequested: requestedText !== null,
@@ -956,15 +777,10 @@ async function evaluateAfterTurn($: EngineInterface) {
   // Computed before previousPlan moves on below, which consumes the switch.
   const newPlan = fresh.includes("workboard-plan-switch") ? null : newPlanTitle(triggerInput, handedOffPlan);
   if (workboard?.tasks.length && workboard.sessionId === sessionId) handedOffPlan = [];
-  if (robin && fresh.includes("robin-lost")) lastRobinTurnId = robin.lastTurnId;
   if (workboard?.tasks.length) previousPlan = workboard;
-  // State moved on first: a turn ending during the rewrite below cannot name the plan again.
   if (newPlan) {
-    const planTitle = newPlan.full !== newPlan.title ? await shortenTitle($, newPlan.full, newPlan.title) : newPlan.title;
-    // A /clear during the rewrite starts another session: never give it this plan's name.
-    if (gen !== generation) return;
-    await renameSession($, planTitle);
-    await appendLog($, { ev: "plan-named", title: planTitle });
+    await renameSession($, newPlan);
+    await appendLog($, { ev: "plan-named", title: newPlan });
   }
 
   const armed = fresh.filter((r) => !pendingReasons.includes(r));
@@ -980,11 +796,7 @@ async function evaluateAfterTurn($: EngineInterface) {
   if (idle !== "idle") {
     if (idle === "draft" && !draftToastShown) {
       draftToastShown = true;
-      try {
-        $.ui.toast("Handoff pendiente: esperando a que termines tu borrador.");
-      } catch {
-        // no UI
-      }
+      toast($, "Handoff pendiente: esperando a que termines tu borrador.");
     }
     return;
   }
@@ -993,7 +805,7 @@ async function evaluateAfterTurn($: EngineInterface) {
   if (gen !== generation) return;
   const reasons = [...pendingReasons];
   pendingReasons = [];
-  await executeHandoff($, reasons, workboard, config, gen);
+  await executeHandoff($, reasons, workboard, gen);
 }
 
 // Only a restart loads an updated mod: the version this process loaded is the manifest
@@ -1060,11 +872,7 @@ async function announceReloaded($: EngineInterface) {
   if (typeof from !== "string") return;
   await $.store.delete(key).catch(() => {});
   await appendLog($, { ev: "reloaded", from, version: loadedVersion });
-  try {
-    $.ui.toast(reloadedMessage(from, loadedVersion));
-  } catch {
-    // no UI
-  }
+  toast($, reloadedMessage(from, loadedVersion));
 }
 
 async function warnRestart($: EngineInterface, why: string) {
@@ -1072,11 +880,7 @@ async function warnRestart($: EngineInterface, why: string) {
   const { running, installed } = stale;
   restartWarned = installed;
   const message = staleMessage(running, installed);
-  try {
-    $.ui.toast(message);
-  } catch {
-    // no UI
-  }
+  toast($, message);
   await $.ui.notify(message, { title: "Handoff" }).catch(() => {});
   await appendLog($, { ev: "reload-unavailable", running, installed, why });
 }
@@ -1109,11 +913,7 @@ async function reloadIfStale($: EngineInterface) {
   );
   if (!marked) return warnRestart($, "store");
   await appendLog($, { ev: "reload-requested", running, installed });
-  try {
-    $.ui.toast(reloadingMessage(running, installed));
-  } catch {
-    // no UI
-  }
+  toast($, reloadingMessage(running, installed));
   await $.command.run({ command: "reload-plugins" }).catch((err) => warnRestart($, `failed: ${logDetail(err)}`));
 }
 
@@ -1136,7 +936,7 @@ async function activate($: EngineInterface, cwd: string) {
       // A /resume changes the session without session.end: follow it before counting.
       await followSession($);
       await scanTranscript($);
-      if (working) return;
+      if (working || settling) return;
       const cooledDown = cooldownRecheck && (await $.clock.now()) >= cooldownUntilMs;
       if (cooledDown) {
         cooldownRecheck = false;
@@ -1159,12 +959,6 @@ export const register: Register = (on) => {
     else if (id) await $.store.delete(titleKey(id)).catch(() => {});
     return r;
   });
-  on("engine.create", async (_, e, next) => ({
-    ...(await next(e)),
-    handoff: {
-      status: async () => ({ active, inFlight, compactions, autoClearBroken, pendingResumePath: pendingResume?.path ?? null }),
-    },
-  }));
 
   on("session.start", async ($, e, next) => {
     const r = await next(e);
@@ -1185,19 +979,6 @@ export const register: Register = (on) => {
     return r;
   });
 
-  on("session.compact", async ($, e, next) => {
-    const r = await next(e);
-    if (!active) return r;
-    if (isRealCompaction(e, r)) {
-      eventCompactions++;
-      if (recount()) {
-        background($, "log", () => appendLog($, { ev: "compaction", n: compactions, source: "event", trigger: e.trigger }));
-      }
-      if (!working) scheduleEvaluate($);
-    }
-    return r;
-  });
-
   on("session.end", async ($, e, next) => {
     if (e.reason === "resume") {
       resetSessionState(await $.clock.now().catch(() => Date.now()), false);
@@ -1214,9 +995,16 @@ export const register: Register = (on) => {
       $.clock.after(50, () => {
         background($, "follow", () => followSession($));
       });
-      $.ui.invalidate("ui.render");
       // Only a clear of the session the handoff was written in resumes it.
-      if (pendingResume && pendingResume.fromSessionId === e.sessionId) {
+      if (pendingResume && pendingResume.session === e.sessionId && pendingResume.turn !== turnSequence) {
+        // A /clear queued behind a turn the document never saw.
+        const { path } = pendingResume;
+        background($, "resume", async () => {
+          await dropPendingResume($, "work-continued");
+          await tell($, `No retomo el handoff: hubo un turno después de escribirlo. La conversación sigue en /resume, y el documento en ${path}.`);
+        });
+      } else if (pendingResume && pendingResume.session === e.sessionId) {
+        pendingResume.cleared = true;
         $.clock.after(150, () => {
           background($, "resume", () => resumeAfterClear($, 0));
         });
@@ -1229,8 +1017,6 @@ export const register: Register = (on) => {
 
   on("prompt.submit", async ($, e, next) => {
     if (e.origin.kind === "composer" || e.origin.kind === "bridge") {
-      consecutiveAutoHandoffs = 0;
-      englishOptIn = isEnglishOptIn(e.text);
       draftToastShown = false;
       if (active && !e.isMeta && !e.attachments?.length && isHandoffRequest(e.text, e.command)) {
         // Consume before the manual skill renders. No turn will complete for a
@@ -1240,13 +1026,20 @@ export const register: Register = (on) => {
           if (e.origin.kind === "composer") requestedText = e.text;
           return { drop: "Handoff en curso." };
         }
-        if (pendingResume?.fromSessionId === sessionId) return { drop: "Handoff listo. Ejecuta /clear para retomar." };
+        if (pendingResume?.session === sessionId) return { drop: "Handoff listo. Ejecuta /clear para retomar." };
         requestedText = e.origin.kind === "composer" ? e.text : "";
         // A request leaves a row of its own, so the report can find one that never became a handoff.
         await appendLog($, { ev: "requested", via: e.origin.kind });
-        scheduleEvaluate($);
+        $.clock.after(50, () => {
+          background($, "evaluate", () => queueEvaluate($));
+        });
         return { drop: "Handoff solicitado. Empezará cuando la sesión quede libre." };
       }
+    } else if (e.origin.kind === "plugin" && e.origin.name === "courier" && (inFlight || pendingResume?.cleared)) {
+      // Courier hands a dropped message back and sends it again after the next turn, which is
+      // the resumed session's first. Any other mod may not retry, so its prompt goes through.
+      await appendLog($, { ev: "courier-held" });
+      return { drop: "Handoff en curso." };
     } else if (e.origin.kind === "scheduled-trigger") {
       wakeupPending = false;
     } else if (e.origin.kind === "task-notification") {
@@ -1271,10 +1064,12 @@ export const register: Register = (on) => {
     return next(e);
   });
 
-  on("turn.start", async (_, e, next) => {
+  on("turn.start", async ($, e, next) => {
     if (!e.agentId) {
       working = true;
       turnSequence++;
+      // The /clear failed and the work went on: that document no longer tells where it stopped.
+      if (pendingResume && !inFlight && !pendingResume.cleared) background($, "resume", () => dropPendingResume($, "work-continued"));
     }
     return next(e);
   });
@@ -1324,39 +1119,12 @@ export const register: Register = (on) => {
     const r = await next(e);
     if (e.agentId || !active) return r;
     working = false;
+    settling = false;
     if (e.isAborted) return r;
     turnsSinceReset++;
-    await refreshCompactWindow($);
     // Always evaluate outside turn.complete: hook ordering between mods is undefined, and
     // $.command.run rejects inside a hook the turn is waiting on.
-    scheduleEvaluate($);
+    evaluateSettled($);
     return r;
-  });
-
-  on("ui.render", { component: "AbovePrompt" }, async ($, e, next) => {
-    const theirs = await next(e);
-    if (!active || !bannerPath || e.props.hasSurvey) return theirs;
-    const { Box, Text, Button } = $.ui.resolve(e);
-    const bar = Box({
-      flexDirection: "row",
-      columnGap: 1,
-      children: [
-        Text({
-          color: "warning",
-          wrap: "truncate-end",
-          children: [`Handoff listo (${bannerPath}) · ejecuta /clear para reiniciar y retomar`],
-        }),
-        Button({
-          key: "handoff-dismiss",
-          label: "Descartar",
-          hotkey: "x",
-          onPress: () => {
-            bannerPath = null;
-            $.ui.invalidate("ui.render");
-          },
-        }),
-      ],
-    });
-    return Box({ flexDirection: "column", children: [theirs, bar] });
   });
 };

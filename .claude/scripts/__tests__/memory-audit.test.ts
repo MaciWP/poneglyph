@@ -27,7 +27,7 @@ function fixture() {
   }
   add("memory-global", "shared", "Global detail");
   add("-clean", "local", "See [[shared]].");
-  return { home, projects, add, run, marker: consolidationMarker(config) };
+  return { projects, add, run, marker: consolidationMarker(config) };
 }
 
 it("resolves global links, counts errors and distinguishes unknown from missing directories", () => {
@@ -38,14 +38,6 @@ it("resolves global links, counts errors and distinguishes unknown from missing 
   expect(rows).toContainEqual(expect.objectContaining({ slug: "-clean", errors: 0, cwdStatus: "unknown", orphan: false }));
   expect(rows).toContainEqual(expect.objectContaining({ slug: "-gone", errors: 1, cwdStatus: "orphan", orphan: true }));
   expect(run()).toContain("cwd desconocido: 1");
-});
-
-it("keeps the read-only --bundle export available for all estates", () => {
-  const { run, home } = fixture();
-  const dir = join(home, "export");
-  run("--bundle", dir);
-  expect(readdirSync(dir)).toHaveLength(2);
-  expect(read(join(dir, "-clean-1.md"))).toContain("===== FILE: local.md =====");
 });
 
 it("prepares only warnings, preserves notes and never overwrites a previous run", () => {

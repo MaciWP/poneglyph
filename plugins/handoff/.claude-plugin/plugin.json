@@ -1,6 +1,6 @@
 {
   "name": "handoff",
-  "version": "0.2.23",
-  "description": "Writes a structured handoff document, clears the session and resumes on request, language drift, lost Robin canary, Workboard plan switch or compaction pressure.",
+  "version": "0.3.0",
+  "description": "Writes a structured handoff document, clears the session and resumes on request, when a Workboard plan ends or changes, or before the second compaction.",
   "author": { "name": "Oriol Macias" }
 }

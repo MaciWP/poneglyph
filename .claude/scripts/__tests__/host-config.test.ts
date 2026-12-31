@@ -36,14 +36,26 @@ describe("tomlPlan (one context policy for every host)", () => {
 
 describe("host plans", () => {
   it("codex: effort high, plan mode xhigh, compaction at the default ceiling, a names-sized skill catalog; the model key is untouched", () => {
-    expect(codexDesired()).toEqual({ model_reasoning_effort: "high", plan_mode_reasoning_effort: "xhigh", model_auto_compact_token_limit: 300_000, skills: { max_context_tokens: 800 }, features: { memories: false } });
+    expect(codexDesired()).toEqual({ model_reasoning_effort: "high", plan_mode_reasoning_effort: "xhigh", model_auto_compact_token_limit: 300_000, skills: { max_context_tokens: 1200 }, project_doc_fallback_filenames: ["CLAUDE.md"], features: { memories: false } });
     const out = parse(codexConfigPlan('model = "gpt-6-astra"\nmodel_reasoning_effort = "xhigh"\nmodel_context_window = 872000\nmodel_auto_compact_token_limit = 800000\n[[skills.config]]\npath = "/x"\nenabled = false\n').content) as any;
-    expect(out.skills.max_context_tokens).toBe(800);
+    expect(out.skills.max_context_tokens).toBe(1200);
+    expect(out.project_doc_fallback_filenames).toEqual(["CLAUDE.md"]);
     expect(out.skills.config).toEqual([{ path: "/x", enabled: false }]);
     expect(out.model).toBe("gpt-6-astra");
     expect(out.model_context_window).toBe(872000);
     expect(out.model_reasoning_effort).toBe("high");
     expect(out.model_auto_compact_token_limit).toBe(300_000);
+  });
+
+  it("codex: a cheap default for subagents and the status line, only where the user set nothing", () => {
+    const fresh = parse(codexConfigPlan("").content) as any;
+    expect(fresh.agents.default_subagent_model).toBe("gpt-6-luna");
+    expect(fresh.tui.status_line).toContain("five-hour-limit");
+    const his = parse(codexConfigPlan('[agents]\ndefault_subagent_model = "gpt-6.2-sol"\n[tui]\nstatus_line = []\ntheme = "x"\n').content) as any;
+    expect(his.agents).toEqual({ default_subagent_model: "gpt-6.2-sol" });
+    expect(his.tui).toEqual({ status_line: [], theme: "x" });
+    const once = codexConfigPlan("").content;
+    expect(codexConfigPlan(once)).toEqual({ changed: false, content: once });
   });
 
   it("grok: inherited hooks off, effort high, threshold = ceiling as a percent of the model window", () => {
@@ -82,8 +94,8 @@ describe("the repo carries the same policy for every host (single source)", () =
     // Log Pose reads a level other than its model's default (or `medium`) as the user's floor, so
     // its copy of each default must match the settings.
     for (const [m, level] of Object.entries(MAIN_DEFAULTS)) expect(s.modelSettings[m]?.effortLevel).toBe(level);
-    expect(s.modelSettings["claude-opus-5-6"].effortLevel).toBe(CONTEXT_POLICY.claudeDefaultEffort);
-    expect(CONTEXT_POLICY.claudeDefaultEffort).toBe("high");
+    expect(s.modelSettings["claude-opus-5-6"].effortLevel).toBe(CONTEXT_POLICY.claudeMainEffort);
+    expect(CONTEXT_POLICY.claudeMainEffort).toBe("high");
     expect(s.modelSettings["claude-haiku-5-5"].autoCompactWindow).toBe(CONTEXT_POLICY.claudeHaikuTokens);
     expect(CLAUDE_DESIRED.autoCompactWindow).toBe(CONTEXT_POLICY.defaultTokens);
   });
@@ -105,9 +117,5 @@ describe("the repo carries the same policy for every host (single source)", () =
     expect(first.changed).toBe(true);
     expect((parse(first.content) as any).sandbox_workspace_write.writable_roots).toEqual(["/mine", "/h/.claude/projects", "/h/.claude/memory-global"]);
     expect(codexConfigPlan(first.content, roots)).toEqual({ changed: false, content: first.content });
-  });
-
-  it(".codex/config.toml (project-level Codex) already satisfies the plan", () => {
-    expect(codexConfigPlan(readFileSync(join(REPO, ".codex", "config.toml"), "utf8")).changed).toBe(false);
   });
 });

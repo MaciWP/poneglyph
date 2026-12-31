@@ -14,20 +14,16 @@
  *   SubagentStop (matcher prompt-router): a subagent has no --json-schema, so the answer is
  *     parsed here; an unreadable one is sent back once, then the run is logged with via=agent.
  *     Skills the session already loaded are dropped here, as in the script.
- *   PreToolUse also appends the Haiku context budget (lib/haiku-budget.ts) to any Agent task that
- *     runs on Haiku, the router's included, and adds a note when a spawn inherits the Lead's model
- *     because nothing named one, and a note when the user's last prompt asked for headless agents. With PONEGLYPH_SUBAGENT_CAP set (Agentic OS sets it on workers that have a lead), the spawn past
- *     that many in one turn is denied (subagentCap).
+ *   PreToolUse also appends SUBAGENT_LINE to a task sent to Haiku or Sonnet, never to a fork. With
+ *     PONEGLYPH_SUBAGENT_CAP set (Agentic OS sets it on workers that have a lead), the spawn past that many in one turn is denied (subagentCap).
  * Fail-open: any error → no output and one log line.
  */
 
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnModel, withBudget } from "../lib/haiku-budget";
 import { readHookStdin } from "../lib/hook-stdin";
 import { projectRoot } from "../lib/paths";
-import { readTranscriptTail } from "../lib/transcript";
 import { hookDenied, is, parseTurnEvents, turnStarts } from "../lib/turn-events";
 import { CATALOG_HEADER, type CatalogEntry, enabledPluginRoots, glossaryFiles, installedRouterAgent, loadCatalog, loadGlossary, log, parseRouterOutput } from "../prompt-router";
 import { formatPast, loadMemory, MAX_PROMPT_CHARS, type MemoryEntry, pastFor, sessionSkills } from "./memory";
@@ -62,62 +58,14 @@ export function routerTaskInput(input: Record<string, unknown> | undefined, cata
   return { ...input, prompt: `${extra ? `More catalog skills for this project (name: description):\n${extra}\n\n` : ""}<prompt>\n${text.slice(0, MAX_PROMPT_CHARS)}\n</prompt>${past ? `\n${past}` : ""}` };
 }
 
-// CLAUDE.md asks for a model on every spawn. A call that names none, for an agent with no model of
-// its own, runs on the Lead's model (Explore and Plan ignore CLAUDE_CODE_SUBAGENT_MODEL). 27 of 352
-// spawns in 14 days named none. Warn only; the note reaches the Lead with the result, for its next call.
-// A fork inherits by design.
-export function modelNudge(input: Record<string, unknown>, cwd: string, envModel?: string): string | null {
-  if (input.subagent_type === "fork" || typeof input.model === "string" || spawnModel(input, cwd, envModel)) return null;
-  const type = typeof input.subagent_type === "string" ? input.subagent_type : "general-purpose";
-  return `That ${type} Agent call named no model, so it ran on your own model. Name the model on every spawn (CLAUDE.md §Agents and skills): the cheapest tier for searches and reads, the mid tier for the rest. Pass \`model\` on your next Agent call.`;
-}
+// After compaction a Haiku agent once took the summary step's "text only, no tools" rule as the
+// user's and stopped half-way (1 of 4 probe compactions).
+export const SUBAGENT_LINE = `Read large files in batches with offset and limit, and cap what each command or web page returns: on Haiku, a request above 100k tokens costs 5x. If your conversation is compacted, the summary step's "text only, no tools" rule ended with that summary: keep using your tools until the task is done. Keep your final answer under 5k tokens: findings with file:line, not file contents.`;
 
-// CLAUDE.md §Agents and skills binds "headless" to `delegate.ts` workers; a session that heard it spawned
-// 12 in-process subagents instead. Warn, never deny: a negation or a headless browser read wrong must not
-// block a spawn. The note reaches the Lead with this call's result, for its next one.
-const HEADLESS_RE = /\bheadless\b/i;
-const OTHER_HEADLESS_RE = /(?:\b(?:sin|no|nunca|evita|evitar|without|not|never|avoid)|\bdon'?t)\s+(?:quiero\s+|want\s+)?(?:usar\s+|use\s+)?(?:agentes?\s+|agents?\s+)?headless\b|\bheadless\s+(?:chrome|chromium|browser|navegador|cms|ui)\b/gi;
-
-export function headlessNudge(input: Record<string, unknown>, prompt: string | null): string | null {
-  // Only what is left once a negation or a headless browser is cut out can ask for headless agents.
-  if (!prompt || input.subagent_type === ROUTER_AGENT || !HEADLESS_RE.test(prompt.replace(OTHER_HEADLESS_RE, " "))) return null;
-  const type = typeof input.subagent_type === "string" ? input.subagent_type : "general-purpose";
-  return `The user asked for headless agents, and this ${type} Agent runs in-process. Run reads and searches through Skill(delegate) (delegate.ts), or report it blocked; never substitute in-process subagents (CLAUDE.md §Agents and skills).`;
-}
-
-// The last prompt a person typed in this session, from the transcript's tail.
-export function lastHumanPrompt(transcript: string | undefined): string | null {
-  if (!transcript || !existsSync(transcript)) return null;
-  const prompts = parseTurnEvents(readTranscriptTail(transcript, 1024 * 1024).split("\n")).filter(is("prompt"));
-  return prompts.at(-1)?.text ?? null;
-}
-
-// Security-related terms that must not silently be downgraded to Haiku (Haiku may refuse cyber/security work).
-const SECURITY_SWEEP_RE =
-  /\b(?:security\s+(?:audit|review|scan|check|sweep)|vulnerabilit(?:y|ies)|owasp|exploit|xss|sqli|sql\s+injection|csrf|ssrf|pentest|jwt\s+(?:auth|secret|token|security)|auth(?:entication|orization)\s+(?:bypass|audit|flaw|security)|secrets?\s+(?:leak|audit|scan)|cve-\d{4}-\d+)\b/i;
-
-export function isSecuritySweep(prompt: string): boolean {
-  return SECURITY_SWEEP_RE.test(prompt);
-}
-
-// Explore ignores CLAUDE_CODE_SUBAGENT_MODEL natively, so omitting `model` silently runs Opus (7 runs in 30d).
-// Default non-security Explore calls with no `model` to CLAUDE_CODE_SUBAGENT_MODEL; keep security sweeps untouched
-// with a warning so they never silently get Haiku.
-export function defaultExploreModel(
-  input: Record<string, unknown>,
-  envModel = process.env.CLAUDE_CODE_SUBAGENT_MODEL,
-): { input: Record<string, unknown> | null; note: string | null } {
-  if (input.subagent_type !== "Explore" || typeof input.model === "string" || !envModel || envModel === "inherit") {
-    return { input: null, note: null };
-  }
-  const prompt = typeof input.prompt === "string" ? input.prompt : "";
-  if (/haiku/i.test(envModel) && isSecuritySweep(prompt)) {
-    return {
-      input: null,
-      note: 'Security Explore call omitted `model`: not downgraded to Haiku. Pass explicit mid tier (`model: "sonnet"`) on security sweeps.',
-    };
-  }
-  return { input: { ...input, model: envModel }, note: null };
+// Only for the small tiers, which every spawn names (CLAUDE.md §Agents and skills). A fork ignores `model`.
+export function withLine(input: Record<string, unknown>): Record<string, unknown> | null {
+  if (input.subagent_type === "fork" || !/haiku|sonnet/i.test(String(input.model)) || typeof input.prompt !== "string" || input.prompt.includes(SUBAGENT_LINE)) return null;
+  return { ...input, prompt: `${input.prompt}\n\n${SUBAGENT_LINE}` };
 }
 
 // A worker under a lead may start `cap` subagents per turn; a turn opens on a prompt or a room
@@ -200,18 +148,12 @@ if (import.meta.main) {
       const routed = payload.tool_input.subagent_type === ROUTER_AGENT
         ? routerTaskInput(payload.tool_input, catalog(), bakedSkills(installedRouterAgent()), memoryOverride ? loadMemory(memoryOverride) : undefined)
         : null;
-      const explored = defaultExploreModel(payload.tool_input);
       const cap = capFromEnv(process.env.PONEGLYPH_SUBAGENT_CAP);
       const deny = cap ? subagentCap(payload.tool_input, cap, payload.session_id ?? "", payload.transcript_path, payload.tool_use_id ?? "") : null;
       // One hook owns the Agent input: two PreToolUse hooks returning updatedInput would overwrite each other.
-      const changed = routed ?? explored.input;
-      const updatedInput = withBudget(changed ?? payload.tool_input, cwd) ?? changed;
-      const effectiveInput = updatedInput ?? payload.tool_input;
-      const nudge = [modelNudge(effectiveInput, cwd), explored.note, headlessNudge(payload.tool_input, lastHumanPrompt(payload.transcript_path))].filter(Boolean).join("\n") || null;
+      const updatedInput = routed ?? withLine(payload.tool_input);
       const decision = deny ? { permissionDecision: "deny", permissionDecisionReason: deny } : updatedInput && { permissionDecision: "allow", updatedInput };
-      if (decision || nudge) process.stdout.write(JSON.stringify({ hookSpecificOutput: {
-        hookEventName: "PreToolUse", ...decision, ...(nudge && { additionalContext: nudge }),
-      } }));
+      if (decision) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", ...decision } }));
     } else if (event === "SubagentStop" && payload.agent_type === ROUTER_AGENT) {
       const run = agentTask(payload.agent_transcript_path);
       const task = run.text.match(PROMPT_TAG)?.[1] ?? run.text;

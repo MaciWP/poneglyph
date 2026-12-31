@@ -24,11 +24,13 @@ const agent = parseAgentFile(`---\nname: prompt-router\n---\nBody.\n\n${routerCo
 
 // Replies as Haiku wrote them in the 2026-10-15 probe, plus the edge cases the parser guards.
 const CASES: { prompt: string; reply: object | string; loaded?: string[] }[] = [
-  { prompt: "revisa la PR de esta rama y deja los comentarios sin publicar", reply: { fixes: [], process: { "dev-workflow": "", "drillme-clarify": "", "natural-writing": "", "changes-verify": "" }, skills: [{ why: "revisa la PR de esta rama", name: "pr-review" }], effort: "" } },
+  { prompt: "revisa la PR de esta rama y deja los comentarios sin publicar", reply: { fixes: [], process: { "dev-workflow": "", "drillme-clarify": "", "natural-writing": "" }, skills: [{ why: "revisa la PR de esta rama", name: "pr-review" }], effort: "" } },
   { prompt: "implementa la exportación a CSV del listado y sus tests", reply: { fixes: [], process: { "dev-workflow": "implement the CSV export and its tests", "natural-writing": "\"\"" }, skills: [], effort: "" } },
   { prompt: "escribe el mensaje para el canal del equipo sobre isentic", reply: { fixes: [{ heard: "isentic", meant: "Agentic OS" }, { heard: "canal", meant: "channel" }], process: { "natural-writing": "write the team channel message" }, skills: [{ why: "x", name: "ghost" }], effort: "" } },
   { prompt: "haz el commit con /dev-workflow y revisa la PR que abrimos", reply: { fixes: [], process: { "dev-workflow": "yes" }, skills: [{ why: "commit", name: "poneglyph-work:commit-message" }, { why: "PR", name: "pr-review" }], effort: "" }, loaded: ["pr-review"] },
   { prompt: "sin JSON en la respuesta del modelo para nada", reply: "I can't decide." },
+  // A path is no order, a skill loaded under its bare name is loaded, a version is no fix.
+  { prompt: "lee docs/pr-review.md con codex 6.3 y haz el commit", reply: { fixes: [{ heard: "codex 6.3", meant: "Codex" }], skills: [{ why: "x", name: "pr-review" }, { why: "y", name: "poneglyph-work:commit-message" }] }, loaded: ["commit-message"] },
   // Sonnet in the eval v3 test split: an object, a correction in prose, then the corrected object.
   // A fix onto a catalog name, by the sound of one of its parts.
   { prompt: "usa trillme y luego haz el comit del cambio", reply: { fixes: [{ heard: "trillme", meant: "drillme-clarify" }, { heard: "comit", meant: "poneglyph-work:commit-message" }, { heard: "luego", meant: "pr-review" }], skills: [] } },
@@ -46,7 +48,7 @@ describe("log-pose mirrors the router hook", () => {
       expect(mod.skills).toEqual(hook.skills);
       expect(mod.fixes).toEqual(hook.fixes);
       // Same candidate, fix and deep-skill lines; the frame differs on purpose (no late-note line).
-      const body = (note: string) => note.split("\n").filter((l) => /^(- Skill\(|Probable dictation|`dev-workflow`|Candidate skills|<prompt-router re=)/.test(l));
+      const body = (note: string) => note.split("\n").filter((l) => /^(- Skill\(|Probable dictation|Candidate skills|<prompt-router re=)/.test(l));
       expect(body(buildNote(mod, c.prompt, ""))).toEqual(body(buildRouterNote({ ...hook, effort: "" }, c.prompt)));
       // With what each candidate does: the mod reads it from the agent file, the hook from its catalog.
       expect(body(buildNote(mod, c.prompt, "", agent.purposes))).toEqual(body(buildRouterNote({ ...hook, effort: "" }, c.prompt, "claude", new Map(catalog.map((e) => [e.name, purposeOf(e.description)])))));

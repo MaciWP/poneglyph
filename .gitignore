@@ -5,9 +5,6 @@ bun.lockb
 # Build output
 dist/
 build/
-# Exception: .claude/skills/build/ is the Phase 3 implementation skill, not build output
-!.claude/skills/build/
-!.claude/skills/build/**
 
 # Session data (local only)
 data/sessions/*.jsonl
@@ -72,7 +69,6 @@ tmpclaude-*-cwd
 .claude/plans/_skill-explorer-*/
 
 # Learning inbox + load-layer log (may contain transcript snippets; never commit).
-# Exception: best-of-n-log.md is versioned pilot evidence (feature 019).
 .claude/learned/*
 
 # Runtime data directories
@@ -89,14 +85,7 @@ nul
 
 # Generated reports
 *.html
-!docs/diagrams/poneglyph.html
-!docs/diagrams/flow.html
-!docs/diagrams/dev.html
 poneglyph-analysis.md
-# Exception: the whole html-report skill templates dir is SOURCE (approved designs,
-# the templates meant to be used), never generated renders. Whole-dir exception so new
-# templates are versioned without re-arming the *.html rule (it ate deliverables 2x).
-!.claude/skills/html-report/templates/**
 
 # Specs (design documents, not part of distributed config)
 .specs/

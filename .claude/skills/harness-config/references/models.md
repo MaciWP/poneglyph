@@ -43,7 +43,16 @@ remembered. Look up the model first: the session, `settings.global.json`, or the
 | xAI | No text prompting guide found. Closest: https://docs.grok.com/build/agents-window/agent-sdk/reference/instructions.md |
 | DeepSeek | None found. Use the table above |
 
-What the last read of each guide changed for this setup: `.claude/docs/model-uplift-playbook.md` §4.
+What the last read of each guide changed here (how far each was read: [lookup.md](lookup.md) §Upstream marks):
+
+| Model | Watch for | Do |
+|---|---|---|
+| Opus 5.6 | A level thinks less than the same one on 5.5; may start before saying the plan; may stop over minor side effects; long slow commands; terse writing | Test levels again; ask for a one-line plan first; say what needs approval and what does not; drop style rules that cut grammar |
+| Sonnet 5.6 | API default `medium` (5.5: `high`); follows format rules to the letter; may change what nobody asked for | Recheck old format rules; ask for the smallest change |
+| Fable 5.2 | Stops early at `low` and `medium`; takes "never" as absolute; piles up cautions | Delete cautions whose reason is gone; give rules scope and reason |
+| GPT-6.3 Astra | May not need broad orders on format, code style or frontend | Remove them one at a time and compare; say how to verify unattended work |
+| GPT-6.2 in Codex | Wants to know what the reviewer will look for | Keep `AGENTS.md` to what it cannot infer; say when subagents are allowed |
+| Gemini 4 Carbon | Explores and verifies at length | Agree on the intent before a long run; give it a check to run |
 
 ## Use it
 
@@ -51,4 +60,4 @@ What the last read of each guide changed for this setup: `.claude/docs/model-upl
    what only one model needs goes in that harness's own file.
 2. Open the guide and take only the behaviour seen here. The sample prompts are for apps that call the
    API: the harness already sends its own, and Anthropic says Claude Code does not need them.
-3. Model names and versions go in the playbook, never in the piece.
+3. Model names and versions go in the table above, never in the piece.

@@ -40,10 +40,10 @@ Cases stay in the repository: run them again when the model that reads the piece
 |---|---|
 | HELPS | Keep it. Read any case it names as worse |
 | SAME | Only with `--against`. Keep the shorter version. First be sure the piece HELPS against nothing |
-| NOT PROVEN | Read the failed replies, change one thing, repeat. After two rounds, drop it or ask |
+| NOT PROVEN | Read the replies in the file the run names: the failed ones with their reasons, and a few that passed. A wrong check is fixed, not the piece. Change one thing, repeat. After two rounds, drop it or ask |
 | NOT NEEDED | Do not add it. For an existing piece, propose removing it only after harder cases |
 | WORSE | Undo |
-| INVALID | Fix what broke; there is no result |
+| INVALID | Fix what broke; there is no result. If the skill never loaded, repeat with `--load` |
 
 ## Limits
 
@@ -54,5 +54,7 @@ Cases stay in the repository: run them again when the model that reads the piece
   `--allow-expensive` and the user's yes. For another harness, say that it was not measured there.
 - A rule is loaded as plain text: check its `paths` separately.
 - A task that edits or browses needs `--allow-tools "Edit,Write"`. Files it needs go in the prompt, or in a
-  `scaffold_script` of the case, which runs as you and only with `--scaffold`.
+  `scaffold_script` of the case, which runs as you and only with `--scaffold`. A run whose cases need one of the two and lack it is refused.
+- `--max-cost` caps each side, so with `--against` the total can be twice as much.
+- With `--against` and another skill, both sides carry the name of the first one: it compares their content.
 - Each case costs three runs per side, on the user's plan. Say how many before a large batch.

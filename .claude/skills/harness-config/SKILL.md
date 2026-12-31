@@ -19,7 +19,7 @@ catch up with what is new. Harnesses: [Claude Code](references/claude-code.md),
 | In | Out |
 |---|---|
 | Project memory, rules, skills, commands, output styles, hooks, mods, agents, MCP entries, plugins, settings, permissions, status line | Application code; writing an MCP server |
-| Whether a piece or tool is worth having, and why it fails | Open research → `deep-research` |
+| Whether a piece or tool is worth having, and why it fails | Open research → `delegate` |
 | What a harness supports today, what is new and what to adopt | The text of a loose prompt → `prompt-design` |
 
 ## Definition of Done

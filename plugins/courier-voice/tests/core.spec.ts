@@ -1,55 +1,48 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { namesOf, senderOf, voiceOf } from "../hooks/core.ts";
+import { titlesOf, voiceOf } from "../hooks/core.ts";
 
-const courier = { kind: "plugin", name: "courier" };
 const ID = "90da386d-37a8-4e7a-a4b8-d040a6dad21e";
-const server = `[Agentic OS message ceabc9f7 from ${ID}]\nLead → Cabina. Informe 2 recibido.\nSigue con la fase 3.\n\nReply only if the message asks for one: /x/aos message reply ceabc9f7 --agent b --text-file <file>. Use /x/aos help for coordination and file reservations.`;
-const local = `[Agentic OS message m1 from user]\nHola.\n\nReply with: aos message reply m1 --text-file <file>. Use aos help for coordination and file reservations.`;
+const ROOM = '[Agentic OS room "Sala "A"" · post 3c1e4ab9 from @reviewer]\n';
+const POST = "**@lead: el plan aguanta.** Falta uno.\nTo you: answer it.\nDetalle.";
+const HOW = "\n\nPost in the room: /x/aos room post --agent b --text-file <file>. Read the room: /x/aos room read --agent b.";
 
-test("the server's format: the sender by name, the body without header or reply line", () => {
-  expect(voiceOf(courier, server, new Map([[ID, "Lead"]]))).toEqual({
-    title: "Agentic OS · Lead",
-    first: "Lead → Cabina. Informe 2 recibido.",
-    body: "Lead → Cabina. Informe 2 recibido.\nSigue con la fase 3.",
-  });
+test("an agent's message: its short id, without the header or the reply line", () => {
+  const text = `[Agentic OS message ceabc9f7 from ${ID}]\nInforme 2 recibido.\nSigue con la fase 3.\n\nReply only if the message asks for one: /x/aos message reply ceabc9f7 --agent b --text-file <file>. Use /x/aos help for coordination and file reservations.`;
+  expect(voiceOf(text)).toEqual({ title: "Agentic OS · 90da386d", first: "Informe 2 recibido.", body: "Informe 2 recibido.\nSigue con la fase 3.", from: ID });
+  expect(voiceOf(text, new Map([[ID, "Mod courier"]])).title).toBe("Agentic OS · Mod courier");
+  const user = voiceOf(text.replace(ID, "user"));
+  expect([user.title, user.from]).toEqual(["Agentic OS · tú", undefined]);
 });
 
-test("this mod's own format, the engine's frame, and a sender with no known name", () => {
-  expect(voiceOf(courier, `The courier plugin sent a message: ${local}`)).toEqual({ title: "Agentic OS · tú", first: "Hola.", body: "Hola." });
-  expect(voiceOf(courier, server).title).toBe("Agentic OS · 90da386d");
+test("a room post: folded it starts at the post, expanded it keeps the crew's notes", () => {
+  const before = "Crew budget, a challenge for all of you: $28.\nAlso in the room since your last turn, for your information (do not answer them):\n- 1a @lead: Aviso.\n\n";
+  for (const audience of [
+    "To you: answer it.",
+    "To everyone: answer only if you add something of your own, in one post at most.",
+    "To @lead, @dev: for your information; do not answer it.",
+    "Ready for you: Q1. With no item in progress, take the first as the room says (`**Taking Q1.**`).",
+  ])
+    for (const notes of [`${before}${audience}\n`, `${audience}\n`])
+      expect(voiceOf(ROOM + notes + POST + HOW)).toEqual({ title: 'Agentic OS · Sala "A" · @reviewer', first: "@lead: el plan aguanta. Falta uno.", body: notes + POST });
+  // Without notes, a post that quotes one of them keeps its own first line.
+  expect(voiceOf(ROOM + POST + HOW).first).toBe("@lead: el plan aguanta. Falta uno.");
 });
 
-test("a header that does not match keeps the whole text under a plain title", () => {
-  expect(voiceOf(courier, "Un mensaje sin cabecera.\nSegunda línea.")).toEqual({ title: "Agentic OS", first: "Un mensaje sin cabecera.", body: "Un mensaje sin cabecera.\nSegunda línea." });
+test("an unknown header keeps the whole text, and asterisks that are not bold stay", () => {
+  const text = "**/*/*.ts y 2 ** 3\nPost in the room: última línea.";
+  expect(voiceOf(text)).toEqual({ title: "Agentic OS", first: "**/*/*.ts y 2 ** 3", body: text });
 });
 
-test("any other origin is not courier's to draw", () => {
-  for (const origin of [undefined, { kind: "composer" }, { kind: "plugin", name: "other" }, { kind: "task-notification" }, { kind: "unclassified" }, { kind: "peer" }])
-    expect(voiceOf(origin, server)).toBeNull();
-});
-
-test("namesOf keeps agents with an id and a name", () => {
-  expect([...namesOf({ agents: [{ id: "a", name: " Lead " }, { id: "b", name: "" }, { id: 3, name: "x" }] })]).toEqual([["a", "Lead"]]);
-  expect(namesOf(null).size).toBe(0);
-});
-
-test("senderOf reads the header's agent id, framed or not", () => {
-  expect(senderOf(server)).toBe(ID);
-  expect(senderOf(`The courier plugin sent a message: ${local}`)).toBe("user");
-  expect(senderOf("sin cabecera")).toBeUndefined();
-});
-
-// courier writes the message and this mod reads it; each installs alone, so the format is checked
-// against courier's own fallback `prompt()`, read from its source.
-test("courier's own fallback format loses its header and reply line", () => {
-  const src = readFileSync(new URL("../../courier/hooks/register.ts", import.meta.url), "utf8");
-  const template = /const prompt = \(m: Message\) =>\s*typeof m\.prompt === "string" \? m\.prompt : `([^`]+)`;/.exec(src)?.[1];
-  expect(template).toBeDefined();
-  const text = template!.replaceAll("\\n", "\n").replaceAll("${m.id}", "m9").replaceAll("${m.from}", ID).replaceAll("${m.text}", "Cuerpo.\nOtra línea.");
-  expect(voiceOf(courier, text, new Map([[ID, "Lead"]]))).toEqual({ title: "Agentic OS · Lead", first: "Cuerpo.", body: "Cuerpo.\nOtra línea." });
-});
-
-test("a server name with control characters is cleaned", () => {
-  expect(namesOf({ agents: [{ id: "a", name: "Le\u001b[31mad\u0007" }] }).get("a")).toBe("Le[31mad");
+// courier writes a text of its own for a server that sends none; each mod installs alone, so the
+// format is read from its source.
+test("titles: one clean line per agent; a private session, an empty title or a broken answer gives none", () => {
+  const people = [
+    { id: "a", harness: "claude", title: " Mod \u001b[31mcourier\nsegunda línea" },
+    { id: "b", harness: "claude", title: "claude" },
+    { id: "c", harness: "agy", title: null },
+    { id: "d", harness: "codex", title: " \n" },
+    null,
+  ];
+  expect([...titlesOf({ people })]).toEqual([["a", "Mod [31mcourier"]]);
+  for (const broken of [null, {}, { people: "x" }]) expect(titlesOf(broken).size).toBe(0);
 });

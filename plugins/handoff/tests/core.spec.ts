@@ -6,20 +6,14 @@ import {
   effectiveContext,
   evaluateTriggers,
   formatFilesSection,
-  formatTranscriptTail,
   formatWorkboardSection,
   handoffHeading,
   newPlanTitle,
-  TITLE_MAX,
   chainTitle,
   handoffPaths,
   handoffWriterPrompt,
-  isEnglishOptIn,
   isHandoffRequest,
-  isRealCompaction,
   logDetail,
-  nextEnglishStreak,
-  readConfig,
   redactSecrets,
   REQUIRED_SECTIONS,
   resumeMarker,
@@ -29,28 +23,11 @@ import {
   staleMessage,
   triggerLabel,
   validateHandoffDoc,
-  type RobinSnapshot,
   type WorkboardSnapshot,
   scanCompactBoundaries,
   releasedTaskIds,
   applyTaskStates,
 } from "../hooks/core.ts";
-
-const cfg = readConfig(() => undefined);
-
-const robin = (over: Partial<RobinSnapshot> = {}): RobinSnapshot => ({
-  sessionId: "s1",
-  streak: 0,
-  lost: false,
-  lastVerdict: "ok",
-  lastLang: "es",
-  lastWords: 30,
-  lastEn: 0,
-  lastEs: 8,
-  lastTurnId: "t1",
-  updatedAt: 1000,
-  ...over,
-});
 
 const board = (over: Partial<WorkboardSnapshot> = {}): WorkboardSnapshot => ({
   sessionId: "s1",
@@ -68,35 +45,6 @@ const board = (over: Partial<WorkboardSnapshot> = {}): WorkboardSnapshot => ({
   ...over,
 });
 
-test("readConfig parses defaults and environment overrides safely", () => {
-  expect(cfg).toEqual({
-    compactLimit: 2,
-    preCompactPct: 80,
-    englishStreak: 2,
-    onPlanEnd: false,
-    autoClear: true,
-    writerTimeoutS: 180,
-  });
-  const custom = readConfig((k) => ({
-    HANDOFF_COMPACT_LIMIT: "1",
-    HANDOFF_PRE_COMPACT_PCT: "75",
-    HANDOFF_ENGLISH_STREAK: "3",
-    HANDOFF_ON_PLAN_END: "1",
-    HANDOFF_AUTO_CLEAR: "0",
-    HANDOFF_WRITER_TIMEOUT_S: "60",
-  })[k]);
-  expect(custom).toEqual({
-    compactLimit: 1,
-    preCompactPct: 75,
-    englishStreak: 3,
-    onPlanEnd: true,
-    autoClear: false,
-    writerTimeoutS: 60,
-  });
-  // Invalid values fall back to defaults.
-  expect(readConfig((k) => ({ HANDOFF_COMPACT_LIMIT: "0", HANDOFF_PRE_COMPACT_PCT: "999", HANDOFF_WRITER_TIMEOUT_S: "5" })[k])).toEqual(cfg);
-});
-
 test("effectiveContext matches hud's compaction-window math", () => {
   expect(effectiveContext({ tokens: 240_000, percent: 24, window: 1_000_000 }, 300_000)).toEqual({
     percent: 80,
@@ -106,33 +54,6 @@ test("effectiveContext matches hud's compaction-window math", () => {
     percent: 60,
     window: 200_000,
   });
-});
-
-test("isRealCompaction counts only real main-conversation compactions", () => {
-  expect(isRealCompaction({ trigger: "auto" }, {})).toBe(true);
-  expect(isRealCompaction({ trigger: "manual" }, {})).toBe(true);
-  expect(isRealCompaction({ trigger: "precompute" }, {})).toBe(false);
-  expect(isRealCompaction({ trigger: "auto", agentId: "sub-1" }, {})).toBe(false);
-  expect(isRealCompaction({ trigger: "auto" }, { skip: "vetoed" })).toBe(false);
-});
-
-test("nextEnglishStreak reuses Robin counts, ignores wait/skip, and respects explicit English opt-in", () => {
-  const strongEn = robin({ lastLang: "en", lastWords: 25, lastEn: 6, lastEs: 1 });
-  const weakEn = robin({ lastLang: "en", lastWords: 12, lastEn: 2, lastEs: 0 });
-  const waitEn = robin({ lastVerdict: "wait", lastLang: "en", lastWords: 25, lastEn: 6, lastEs: 0 });
-
-  expect(nextEnglishStreak(0, strongEn, false)).toBe(1);
-  expect(nextEnglishStreak(1, strongEn, false)).toBe(2);
-  // Weak / short English does not accumulate.
-  expect(nextEnglishStreak(1, weakEn, false)).toBe(0);
-  // Waiting turn leaves streak untouched.
-  expect(nextEnglishStreak(1, waitEn, false)).toBe(1);
-  // Explicit user opt-in and implicit English user prompts reset streak.
-  expect(isEnglishOptIn("Write the PR description in English please")).toBe(true);
-  expect(isEnglishOptIn("Responde en inglés para el cliente")).toBe(true);
-  expect(isEnglishOptIn("Arregla el bug del login")).toBe(false);
-  expect(nextEnglishStreak(1, strongEn, true)).toBe(0);
-  expect(nextEnglishStreak(1, robin({ lastLang: "en", lastPromptLang: "en", lastWords: 25, lastEn: 6, lastEs: 0 }), false)).toBe(0);
 });
 
 test("newPlanTitle names new work that gets no handoff", () => {
@@ -148,40 +69,34 @@ test("newPlanTitle names new work that gets no handoff", () => {
     now: 1000,
     turnsSinceReset: 1,
     cooldownUntilMs: 1000 + COOLDOWN_MS,
-    config: cfg,
     compactions: 0,
     effectiveContextPct: 30,
-    englishStreak: 0,
-    robin: null,
-    lastRobinTurnId: null,
     workboard: next,
     previousPlan: done,
   };
   expect(evaluateTriggers(held)).toEqual([]);
-  expect(newPlanTitle(held, [])?.title).toBe("Revisar el servidor de correo");
+  expect(newPlanTitle(held, [])).toBe("Revisar el servidor de correo");
   // Turns alone or time alone still hold it back.
-  expect(newPlanTitle({ ...held, turnsSinceReset: COOLDOWN_TURNS }, [])?.title).toBe("Revisar el servidor de correo");
-  expect(newPlanTitle({ ...held, now: held.cooldownUntilMs }, [])?.title).toBe("Revisar el servidor de correo");
+  expect(newPlanTitle({ ...held, turnsSinceReset: COOLDOWN_TURNS }, [])).toBe("Revisar el servidor de correo");
+  expect(newPlanTitle({ ...held, now: held.cooldownUntilMs }, [])).toBe("Revisar el servidor de correo");
   // Outside the cooldown the trigger itself fires and nothing is held.
   const free = { ...held, turnsSinceReset: COOLDOWN_TURNS, now: held.cooldownUntilMs };
   expect(evaluateTriggers(free)).toEqual(["workboard-plan-switch"]);
-  expect(newPlanTitle(free, [])?.title).toBeUndefined();
+  expect(newPlanTitle(free, [])).toBe(null);
   // No switch, another session's board, or no open feature: nothing to name.
-  expect(newPlanTitle({ ...held, previousPlan: next }, [])?.title).toBeUndefined();
-  expect(newPlanTitle({ ...held, workboard: { ...next, sessionId: "s2" } }, [])?.title).toBeUndefined();
-  expect(newPlanTitle({ ...held, workboard: board({ tasks: [{ id: "X", title: "Otra", state: "completed" }], planSwitchSeq: 1, open: 0 }) }, [])?.title).toBeUndefined();
+  expect(newPlanTitle({ ...held, previousPlan: next }, [])).toBe(null);
+  expect(newPlanTitle({ ...held, workboard: { ...next, sessionId: "s2" } }, [])).toBe(null);
+  expect(newPlanTitle({ ...held, workboard: board({ tasks: [{ id: "X", title: "Otra", state: "completed" }], planSwitchSeq: 1, open: 0 }) }, [])).toBe(null);
 
   // A resumed session's first board, in or out of the cooldown: compared with the handed-off plan.
   for (const first of [{ ...held, previousPlan: null }, { ...free, previousPlan: null }]) {
-    expect(newPlanTitle(first, ["Notas de inventario"])?.title).toBe("Revisar el servidor de correo");
-    expect(newPlanTitle(first, ["revisar  el servidor de correo "])?.title).toBeUndefined();
-    expect(newPlanTitle(first, [])?.title).toBeUndefined();
+    expect(newPlanTitle(first, ["Notas de inventario"])).toBe("Revisar el servidor de correo");
+    expect(newPlanTitle(first, ["revisar  el servidor de correo "])).toBe(null);
+    expect(newPlanTitle(first, [])).toBe(null);
   }
-  // A feature title over the limit comes back whole too, for the haiku rewrite.
+  // A feature title over the limit is cut at a word.
   const long = "Revisar el servidor de correo de la oficina y migrar los buzones antiguos al nuevo dominio corporativo";
-  const named = newPlanTitle({ ...held, workboard: board({ tasks: [{ id: "M", title: long, state: "pending" }] }) }, []);
-  expect(named?.full).toBe(long);
-  expect(named!.title.endsWith("…") && named!.title.length <= TITLE_MAX).toBe(true);
+  expect(newPlanTitle({ ...held, workboard: board({ tasks: [{ id: "M", title: long, state: "pending" }] }) }, [])).toEndWith("al nuevo…");
 });
 
 test("only standalone handoff requests are consumed", () => {
@@ -194,32 +109,27 @@ test("only standalone handoff requests are consumed", () => {
   expect(isHandoffRequest("/handoff", { name: "other", args: "" })).toBe(false);
 });
 
-test("evaluateTriggers fires pre-compact before N, backstop at N, canary, drift, plan switch, and optional plan end", () => {
+test("evaluateTriggers fires at 70% after the first compaction, at the second one, and on a plan switch or end", () => {
   const base = {
     sessionId: "s1",
     now: 500_000,
     turnsSinceReset: COOLDOWN_TURNS,
     cooldownUntilMs: 0,
-    config: cfg,
     compactions: 0,
     effectiveContextPct: 50,
-    englishStreak: 0,
-    robin: robin(),
-    lastRobinTurnId: null,
     workboard: board(),
     previousPlan: board(),
   };
   expect(evaluateTriggers(base)).toEqual([]);
 
   // Cooldown blocks triggers until BOTH time AND turns have elapsed.
-  expect(evaluateTriggers({ ...base, now: 1000, cooldownUntilMs: 1000 + COOLDOWN_MS, englishStreak: 2 })).toEqual([]);
+  expect(evaluateTriggers({ ...base, now: 1000, cooldownUntilMs: 1000 + COOLDOWN_MS, compactions: 2 })).toEqual([]);
   expect(evaluateTriggers({ ...base, userRequested: true, turnsSinceReset: 0, compactions: 2 })).toEqual(["user-request"]);
-  expect(evaluateTriggers({ ...base, now: 500_000, cooldownUntilMs: 1000, turnsSinceReset: COOLDOWN_TURNS - 1, englishStreak: 2 })).toEqual([]);
+  expect(evaluateTriggers({ ...base, now: 500_000, cooldownUntilMs: 1000, turnsSinceReset: COOLDOWN_TURNS - 1, compactions: 2 })).toEqual([]);
 
-  // Pre-compact fires at compactions = N - 1 (1) AND effectiveContext >= 80%.
-  expect(evaluateTriggers({ ...base, compactions: 1, effectiveContextPct: 79 })).toEqual([]);
-  expect(evaluateTriggers({ ...base, compactions: 1, effectiveContextPct: 80 })).toEqual(["pre-compact"]);
-  // Backstop at compactions >= N even if context is low right after compaction.
+  expect(evaluateTriggers({ ...base, compactions: 1, effectiveContextPct: 69 })).toEqual([]);
+  expect(evaluateTriggers({ ...base, compactions: 1, effectiveContextPct: 70 })).toEqual(["pre-compact"]);
+  // The second compaction fires even if it left the context low.
   expect(evaluateTriggers({ ...base, compactions: 2, effectiveContextPct: 25 })).toEqual(["compact-limit"]);
 
   // Simultaneous triggers merge cleanly into one list.
@@ -228,20 +138,11 @@ test("evaluateTriggers fires pre-compact before N, backstop at N, canary, drift,
       ...base,
       compactions: 1,
       effectiveContextPct: 85,
-      englishStreak: 2,
-      robin: robin({ lost: true, streak: 2, lastTurnId: "t9" }),
       workboard: board({ planSwitchSeq: 1, planCompletedSeq: 1 }),
     }),
-  ).toEqual(["robin-lost", "english-drift", "workboard-plan-switch", "pre-compact"]);
+  ).toEqual(["workboard-plan-switch", "workboard-plan-end", "pre-compact"]);
 
-  // Plan end only fires when onPlanEnd is enabled.
-  expect(
-    evaluateTriggers({
-      ...base,
-      config: { ...cfg, onPlanEnd: true },
-      workboard: board({ planCompletedSeq: 1 }),
-    }),
-  ).toEqual(["workboard-plan-end"]);
+  expect(evaluateTriggers({ ...base, workboard: board({ planCompletedSeq: 1 }) })).toEqual(["workboard-plan-end"]);
 });
 
 test("redactSecrets scrubs keys, bearer tokens, private keys and credential env assignments", () => {
@@ -304,8 +205,7 @@ test("the resume message opens with what a person needs: title, local time, orig
 
 test("trigger reasons read in Spanish, joined in order", () => {
   expect(triggerLabel(["user-request"])).toBe("lo pediste");
-  expect(triggerLabel(["compact-limit", "english-drift"])).toBe("dos compactaciones, deriva de idioma");
-  expect(triggerLabel(["robin-lost", "workboard-plan-switch", "pre-compact"])).toBe("canario perdido, cambio de plan, antes de compactar");
+  expect(triggerLabel(["compact-limit", "pre-compact"])).toBe("dos compactaciones, antes de compactar");
 });
 
 test("the heading keeps a concrete title and summary and replaces a generic or missing one from Goal", () => {
@@ -365,20 +265,14 @@ test("the writer asks for a concrete title, a human summary and Spanish content 
 
 test("the chain keeps its title unless the task moved on, and a plan switch always names it afresh", () => {
   const kept = "Parser de facturas";
-  expect(chainTitle({ Title: "parser de FACTURAS" }, kept)).toEqual({ title: kept, changed: false, full: kept });
-  expect(chainTitle({ Title: "Handoff" }, kept)).toEqual({ title: kept, changed: false, full: kept });
-  expect(chainTitle({ Title: "Exportación de cobros" }, kept)).toEqual({ title: "Exportación de cobros", changed: true, full: "Exportación de cobros" });
-  expect(chainTitle({ Title: "Parser de facturas: tests" }, kept, true)).toEqual({ title: "Parser de facturas: tests", changed: true, full: "Parser de facturas: tests" });
-  expect(chainTitle({ Title: "Handoff" }, kept, true)).toEqual({ title: kept, changed: false, full: kept });
-  expect(chainTitle({ Title: "Handoff", Goal: "Migrar los cobros a SEPA. Luego, el informe." }, kept, true)).toEqual({ title: "Migrar los cobros a SEPA.", changed: true, full: "Migrar los cobros a SEPA." });
-  // `full` carries the uncut text, so a caller can tell a title that ends in «…» from a short one.
+  expect(chainTitle({ Title: "parser de FACTURAS" }, kept)).toEqual({ title: kept, changed: false });
+  expect(chainTitle({ Title: "Handoff" }, kept)).toEqual({ title: kept, changed: false });
+  expect(chainTitle({ Title: "Exportación de cobros" }, kept)).toEqual({ title: "Exportación de cobros", changed: true });
+  expect(chainTitle({ Title: "Parser de facturas: tests" }, kept, true)).toEqual({ title: "Parser de facturas: tests", changed: true });
+  expect(chainTitle({ Title: "Handoff" }, kept, true)).toEqual({ title: kept, changed: false });
+  expect(chainTitle({ Title: "Handoff", Goal: "Migrar los cobros a SEPA. Luego, el informe." }, kept, true)).toEqual({ title: "Migrar los cobros a SEPA.", changed: true });
   const long = "Publicar en workboard el plan R «Planificar la reforma de la cocina» con R1 y R2 pendientes y sin ejecutar nada más";
-  const cut = chainTitle({ Title: long }, kept);
-  expect(cut.title).toEndWith("R1 y R2…");
-  expect(cut.full).toBe(long);
-  // Even when the cut equals the chain's stored title, and when the Goal stands in for the title.
-  expect(chainTitle({ Title: long }, cut.title).full).toBe(long);
-  expect(chainTitle({ Goal: `${long}. Y algo más.` }, "").full).toBe(`${long}.`);
+  expect(chainTitle({ Title: long }, kept).title).toEndWith("R1 y R2…");
   // The writer is told to compare with Goal, and to complete a title an older version cut.
   expect(handoffWriterPrompt([], kept)).toContain("Compare it with your `## Goal`");
   expect(handoffWriterPrompt([], kept)).not.toContain("complete the words");
@@ -427,7 +321,7 @@ test("assembleHandoff + validateHandoffDoc enforce all 8 required sections and e
   expect(res.missing).toContain("empty:Next step");
 });
 
-test("handoffPaths, formatFilesSection, formatWorkboardSection, formatTranscriptTail and resumePrompt", () => {
+test("handoffPaths, formatFilesSection, formatWorkboardSection and resumePrompt", () => {
   const paths = handoffPaths("/home/me", "/Users/oriol/repo", "2026-12-10T14:30:00.000Z", "s1-abcdefgh");
   expect(paths).toEqual({
     dir: "/home/me/.cache/poneglyph/handoff/Users-oriol-repo",
@@ -436,7 +330,6 @@ test("handoffPaths, formatFilesSection, formatWorkboardSection, formatTranscript
   });
   expect(formatFilesSection([], "")).toBe("None.");
   expect(formatWorkboardSection(null)).toBe("None.");
-  expect(formatTranscriptTail([{ role: "user", text: "hi" }, { role: "assistant", text: "hello" }])).toBe("[USER]\nhi\n\n[ASSISTANT]\nhello");
   const resume = (hasOpenWorkboard: boolean, workboardRestored: boolean) =>
     resumePrompt({ ...RESUME, path: paths.archive, hasOpenWorkboard, workboardRestored });
   expect(resume(true, false)).toContain("mcp__workboard__progress");

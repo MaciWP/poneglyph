@@ -1,8 +1,8 @@
 import type { EngineInterface, Register, RenderElement } from "claude-code";
 import {
-  type Decision, type Effort, type LastTurn, LEVELS, type Outcome, type Reply, type StepUsage,
-  appendCapped, buildNote, extractRouter, cacheBroke, classifierPrompt, decide, effortNote, extraCatalog, extraGlossary, floorOf, formatPast,
-  isContinuation, learnedPath, markOf, unmarked, logLine, MAIN_MODELS, WORKER_SKIPS, mergeGlossaries, parseAgentFile, parseMemory, parseReply, pastFor, PHASE_SKILLS, phaseHint, purposeOf, routable, settingsEffort, typedText, skillFrontmatter, skillsInHistory, withFloor,
+  type Decision, type Effort, type LastTurn, LEVELS, type Outcome, type Reply,
+  appendCapped, buildNote, extractRouter, classifierPrompt, decide, effortNote, extraCatalog, extraGlossary, floorOf, formatPast, fromPeer,
+  isContinuation, isManaged, learnedPath, markOf, unmarked, logLine, MAIN_MODELS, WORKER_SKIPS, mergeGlossaries, parseAgentFile, parseMemory, parseReply, pastFor, PHASE_SKILLS, phaseHint, PLAN_CHECK, purposeOf, tierBlock, headlessBlock, routable, settingsEffort, typedText, skillFrontmatter, skillsInHistory, withFloor,
 } from "./core.ts";
 
 // One Sonnet call per typed prompt, before step 0: dictation fixes, skill candidates and
@@ -14,7 +14,9 @@ import {
 const TOOL = "mcp__log-pose__set";
 const MODEL = "sonnet";
 const TIMEOUT_MS = 8000;
-const GAP_MS = 5 * 60_000;
+// While a turn runs, a skill already suggested waits this many typed prompts before it is named again:
+// a first suggestion was used 44 % of the time, a repeated one 19 % (75 days to 2026-12-29).
+const REPEAT_AFTER = 10;
 const DESCRIPTION = "Sets the reasoning effort for the rest of this task when log-pose picked the wrong level. `auto` hands the choice back to log-pose. It applies from the next step.";
 const INPUT_SCHEMA = {
   type: "object",
@@ -26,9 +28,8 @@ const INPUT_SCHEMA = {
   },
 } as const;
 
-type Step = StepUsage & { model: string; messages: number; at: number; effort: Effort };
-
 let cwd = "";
+let home = "";
 let config = "";
 let logFile = "";
 let session = "";
@@ -37,6 +38,14 @@ let extra: { name: string; description: string }[] = [];
 let purposes = new Map<string, string>();
 const loaded = new Set<string>();
 const hinted = new Set<string>();
+// Typed prompts so far, and at which one each skill was last suggested.
+let prompts = 0;
+const suggested = new Map<string, number>();
+// What the user typed for the running task, and whether its headless block was already given.
+let asked = "";
+let headlessTold = false;
+// Whether the plan in hand was already sent back for its check.
+let planTold = false;
 let previous = "";
 // The main turn running now and the last one that ended, for the next follow-up's `<last-turn>`.
 // Only turns a typed prompt opened count: a task notification's turn is not the work the next
@@ -50,10 +59,7 @@ let override: { effort: Effort; reason: string } | null = null;
 let pending: Decision | null = null;
 const decisions = new Map<string, Decision>();
 let mainTurn = "";
-let mode: "rewrite" | "steer" = "rewrite";
 let worker = false;
-let breaks = 0;
-let last: Step | null = null;
 let rewrote = false;
 let sessionEffort: unknown = null;
 let sessionModel = MAIN_MODELS[0]!;
@@ -96,7 +102,6 @@ function flush($: EngineInterface): Promise<void> {
   if (!session || !unwritten.length) return writing;
   const file = session, lines = unwritten.splice(0).join("\n");
   writing = writing.then(async () => {
-    const home = await $.env.get("HOME");
     if (home) await append($, `${home}/.cache/poneglyph/log-pose/${file}.jsonl`, lines);
   }).catch(() => {});
   return writing;
@@ -116,6 +121,11 @@ async function follow($: EngineInterface) {
   session = id;
   loaded.clear();
   hinted.clear();
+  prompts = 0;
+  suggested.clear();
+  asked = "";
+  headlessTold = false;
+  planTold = false;
   for (const name of skillsInHistory(await $.session.messages().catch(() => []))) loaded.add(name);
   previous = "";
   lastTurn = null;
@@ -125,9 +135,7 @@ async function follow($: EngineInterface) {
   pending = null;
   decisions.clear();
   mainTurn = "";
-  last = null;
-  breaks = 0;
-  await record($, { ev: "session", mode, switched: true });
+  await record($, { ev: "session", switched: true });
 }
 
 async function skillsIn($: EngineInterface, dir: string, prefix = "") {
@@ -164,6 +172,9 @@ async function projectSkills($: EngineInterface, dir: string) {
   return out.filter((s) => overrides[s.name] !== "off" && overrides[s.name] !== "user-invocable-only");
 }
 
+// The session's model, without the `[1m]` its id may carry.
+const modelNow = async ($: EngineInterface) => (await $.session.model().catch(() => "")).replace(/\[.*\]$/, "");
+
 // `why`: what left the call without a reply, for the session log only (the router log's schema is Agentic OS's).
 type Classified = { outcome: Outcome; ms: number; reply: Reply | null; past: number; raw?: string; input?: number; output?: number; read?: number; write?: number; why?: string };
 
@@ -180,8 +191,8 @@ async function classify($: EngineInterface, text: string, prev: string, pastBefo
   const agent = typeof file === "string" ? parseAgentFile(file, arm.fallback) : null;
   if (!agent) return { outcome: "error", ms: await elapsed(), reply: null, past: 0, why: "agent file missing or without a catalog" };
   const memory = pastBefore > 0 ? parseMemory(String(await $.fs.read(`${config}/router-memory.jsonl`).catch(() => ""))).filter((e) => e.at < pastBefore) : [];
-  const past = pastFor(text, agent.known, memory);
   const known = new Set([...agent.known, ...extra.map((e) => e.name)]);
+  const past = pastFor(text, known, memory);
   purposes = new Map([...extra.map((e) => [e.name, purposeOf(e.description)] as [string, string]), ...agent.purposes]);
   // The hook reads the glossaries live; terms added since the last sync go in the prompt.
   const glossary = mergeGlossaries(await Promise.all([`${config}/hooks/router/glossary.json`, `${config}/router-glossary.json`].map(async (f) => String(await $.fs.read(f).catch(() => "")))));
@@ -251,29 +262,26 @@ export const register: Register = (on) => {
   on("session.start", async ($, e, next) => {
     const r = await next(e);
     // Native Windows may have no HOME; the hook's homedir() reads USERPROFILE there.
-    const home = (await $.env.get("HOME")) || (await $.env.get("USERPROFILE")) || "";
+    home = (await $.env.get("HOME")) || (await $.env.get("USERPROFILE")) || "";
     config = (await $.env.get("CLAUDE_CONFIG_DIR")) || `${home}/.claude`;
     session = await $.session.id();
     await bindProject($, e.cwd, (await $.env.get("CLAUDE_PROJECT_DIR")) || e.cwd);
     // A resumed session already loaded skills; the hook read them from the transcript.
     for (const name of skillsInHistory(await $.session.messages().catch(() => []))) loaded.add(name);
-    // Without the per-message effort beta a rewrite would reset the cache: steer with words instead.
-    if (await $.env.get("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS")) mode = "steer";
     worker = !!(await $.env.get("AOS_PARENT_ID"));
     // The first prompt's floor, before a step names the session's level: the session model's own,
-    // since the main models' levels differ (Opus 5.6 `high`, the others `medium`).
-    const model = (await $.session.model().catch(() => "")).replace(/\[.*\]$/, "");
+    // since `/effort` keeps one per model.
+    const model = await modelNow($);
     sessionModel = MAIN_MODELS.includes(model) ? model : MAIN_MODELS[0]!;
     sessionEffort = settingsEffort(await $.settings.read().catch(() => ({})), sessionModel);
     // A session without built-in tools (`--tools ""`) refuses it; routing still works without the override tool.
     await $.tool.register({ name: "set", description: DESCRIPTION, inputSchema: INPUT_SCHEMA }).catch(() => {});
     // `prompt`: whether the agent file still has the sections the mod's prompt is built from.
     const agent = parseAgentFile(String(await $.fs.read(`${config}/agents/prompt-router.md`).catch(() => "")));
-    await record($, { ev: "session", interactive: e.isInteractive, surface: e.surface, mode, extra: extra.length, prompt: agent?.kind ?? "missing" });
+    await record($, { ev: "session", interactive: e.isInteractive, surface: e.surface, extra: extra.length, prompt: agent?.kind ?? "missing" });
     return r;
   });
 
-  // /clear, a resume or the exit: the ending session's rows go to its own file.
   // A remote surface (the desktop app) joins after `session.start`, which saw no surface: the row
   // dates when it joined against the first prompt, the order the drawing mods depend on.
   on("session.attach", async ($, e, next) => {
@@ -282,6 +290,7 @@ export const register: Register = (on) => {
     return r;
   });
 
+  // /clear, a resume or the exit: the ending session's rows go to its own file.
   on("session.end", async ($, e, next) => {
     await record($, { ev: "end", reason: e.reason });
     await flush($);
@@ -320,16 +329,43 @@ export const register: Register = (on) => {
   // first such call is refused with the hint, and its repeat passes.
   for (const tool of Object.keys(PHASE_SKILLS)) {
     on("tool.call", { tool: tool as never }, async ($, e, next) => {
+      const input = e as unknown as Record<string, unknown>;
+      const tier = tool === "Agent" ? tierBlock(input, asked) : null;
+      if (tier) {
+        await record($, { ev: "guard", guard: "tier", agent: input.subagent_type ?? null, model: input.model ?? null });
+        return { deny: tier };
+      }
       if (e.agentId) return next(e);
+      const headless = tool === "Agent" && !headlessTold ? headlessBlock(input, asked) : null;
+      if (headless) {
+        headlessTold = true;
+        hinted.add("delegate"); // the refusal names it and promises that the repeat passes
+        await record($, { ev: "guard", guard: "headless", agent: input.subagent_type ?? null });
+        return { deny: headless };
+      }
       const file = await $.fs.read(`${config}/agents/prompt-router.md`).catch(() => "");
       const known = (typeof file === "string" ? parseAgentFile(file)?.known : null) ?? new Set<string>();
-      const hint = phaseHint(tool, e as unknown as Record<string, unknown>, loaded, known, hinted);
+      const hint = phaseHint(tool, input, loaded, known, hinted);
       if (!hint) return next(e);
       hinted.add(hint.skill);
       await record($, { ev: "hint", skill: hint.skill, tool, blocked: true });
       return { deny: hint.text };
     });
   }
+
+  // A plan is refused once with the check, before any settings hook sees it. The repeat passes, and so
+  // does a new version of a plan the user turned down; once one is approved, the next is a new plan.
+  on("tool.call", { tool: "ExitPlanMode" }, async ($, e, next) => {
+    if (e.agentId) return next(e);
+    if (!planTold) {
+      planTold = true;
+      await record($, { ev: "guard", guard: "plan" });
+      return { deny: PLAN_CHECK };
+    }
+    const r = await next(e);
+    if (!r.deny && !r.isError) planTold = false;
+    return r;
+  });
 
   on("prompt.submit", async ($, e, next) => {
     const evalCases = await $.env.get("LOG_POSE_EVAL");
@@ -345,17 +381,33 @@ export const register: Register = (on) => {
       await bindProject($, root, root);
     }
     await follow($);
-    // A prompt typed over a running turn joins its task: it keeps the turn's level and suggests no
-    // skills, which would ask for a second `Router:` line about the same work; its fixes still count.
+    // A prompt typed over a running turn joins its task and keeps the turn's level. It gets its own
+    // skills: read blind, 37 of 44 fitted the prompt, against 4 of 40 decoys (2026-12-29).
     const mid = e.turnId !== undefined;
     const kept = () => (mid ? decisions.get(e.turnId!) ?? current() : current());
-    const origin = e.origin.kind;
+    const origin = fromPeer(e.text) ? "peer" : e.origin.kind;
     if (!mid) nextTyped = origin === "composer" || origin === "bridge";
+    // What the agent guards read. `sdk` is a `claude -p` prompt; a plugin's or a peer's text is not the
+    // user's. "sigue" keeps the task, so its words still count; one over a running turn adds to it.
+    if (origin === "composer" || origin === "bridge" || origin === "sdk") {
+      const said = typedText(e.text);
+      if (mid) asked += `\n${said}`;
+      else if (!isContinuation(said)) asked = said;
+      if (!isContinuation(said)) headlessTold = false;
+    }
     if (origin !== "composer" && origin !== "bridge") {
       pending = kept();
       await record($, { ev: "other", origin, effort: pending?.effort ?? null });
       return next(e);
     }
+    // A slower call of an older prompt must not decide over this one. Prompts over a running turn decide
+    // nothing, so each keeps its own note.
+    const mine = mid ? seq : ++seq;
+    prompts++;
+    const typed = typedText(e.text);
+    // A skill the user runs as a command loads without a `Skill` call.
+    const command = /^\/([\w:-]+)/.exec(typed)?.[1];
+    if (command) loaded.add(command);
     const mark = mid ? null : markOf(e.text);
     if (mark) {
       // The turn alone: the next unmarked prompt is classified again from the kept decision. A Haiku
@@ -365,20 +417,17 @@ export const register: Register = (on) => {
       if (mark === "_") return next(e);
       const stripped = unmarked(e.text);
       previous = routable(stripped) ?? previous;
-      // Steer mode writes no level per step, so a word asks for the depth instead.
-      return next({ ...e, text: stripped, ...(mode === "steer" ? { context: [...(e.context ?? []), "Please think hard before responding."] } : {}) });
+      return next({ ...e, text: stripped });
     }
-    const typed = typedText(e.text);
     const text = routable(typed);
     if (!text || isContinuation(typed)) {
       pending = kept();
       await record($, { ev: "submit", origin, call: false, skip: isContinuation(typed) ? "continuation" : typed.startsWith("/") ? "command" : "short", effort: pending?.effort ?? null, mid });
       return next(e);
     }
-    const mine = ++seq;
     const r = await classify($, text, previous, Infinity, LIVE, lastTurn);
     // A newer prompt already decided; its call still cost, so both logs keep it.
-    if (mine !== seq) {
+    if (!mid && mine !== seq) {
       await record($, { ev: "submit", origin, call: true, outcome: "superseded", ms: r.ms, mid, why: "a newer prompt" });
       await routerLog($, { session, outcome: "superseded", ms: r.ms, skills: [], fixes: 0, effort: "-", past: r.past, input: r.input, output: r.output, read: r.read, write: r.write });
       return next(e);
@@ -390,17 +439,19 @@ export const register: Register = (on) => {
         if (!decision.override) override = null;
       }
     }
-    pending = kept();
+    if (mine === seq) pending = kept();
+    const managed = isManaged(await modelNow($));
     const floor = floorOf(sessionEffort, sessionModel);
     const shown = pending && withFloor(pending, floor);
-    if (shown && shown.effort !== pending!.effort && !warned) {
+    if (managed && shown && shown.effort !== pending!.effort && !warned) {
       warned = true;
       try { await $.ui.toast(`log-pose: the session runs at ${floor}, a floor over every level log-pose picks; /effort medium hands the level back.`); } catch { /* no UI */ }
     }
-    const steer = mode === "steer" && shown ? (shown.effort === "low" ? " Answer directly without deliberating." : shown.effort === "medium" ? "" : " Please think hard before responding.") : "";
-    const skills = mid ? [] : (r.reply?.skills ?? []).filter((s) => !(worker && WORKER_SKIPS.includes(s.name)));
-    const note = buildNote({ fixes: r.reply?.fixes ?? [], skills, labels: null }, text, pending && !mid ? effortNote(pending, override?.reason, floor) + steer : "", purposes);
-    await record($, { ev: "submit", origin, call: true, outcome: r.outcome, ms: r.ms, labels: r.reply?.labels ?? null, skills: skills.map((s) => s.name), fixes: r.reply?.fixes ?? [], effort: decision?.effort ?? null, floor, override: override?.effort ?? null, mode, mid, read: r.read ?? null, write: r.write ?? null, why: r.why ?? null });
+    const fresh = (name: string) => name !== "drillme-clarify" && prompts - (suggested.get(name) ?? -REPEAT_AFTER) >= REPEAT_AFTER;
+    const skills = (r.reply?.skills ?? []).filter((s) => !(worker && WORKER_SKIPS.includes(s.name)) && (!mid || fresh(s.name)));
+    for (const s of skills) suggested.set(s.name, prompts);
+    const note = buildNote({ fixes: r.reply?.fixes ?? [], skills, labels: null }, text, managed && pending && !mid ? effortNote(pending, override?.reason, floor) : "", purposes);
+    await record($, { ev: "submit", origin, call: true, outcome: r.outcome, ms: r.ms, labels: r.reply?.labels ?? null, skills: skills.map((s) => s.name), fixes: r.reply?.fixes ?? [], effort: decision?.effort ?? null, floor, override: override?.effort ?? null, mid, read: r.read ?? null, write: r.write ?? null, why: r.why ?? null });
     await routerLog($, { session, outcome: r.outcome, ms: r.ms, skills: skills.map((s) => s.name), fixes: r.reply?.fixes.length ?? 0, effort: decision?.effort ?? "-", floor: floor ?? "-", past: r.past, input: r.input, output: r.output, read: r.read, write: r.write });
     return next(note ? { ...e, context: [...(e.context ?? []), note] } : e);
   });
@@ -424,24 +475,12 @@ export const register: Register = (on) => {
     sessionEffort = e.effort;
     sessionModel = e.model;
     // Once the mod has written a level, every main step names one: a per-message level holds
-    // until changed. Without a decision, or in steer mode, that is the session's own level.
+    // until changed. Without a decision that is the session's own level.
     const reset = rewrote ? (e.effort as Effort) : undefined;
-    const effort = mode === "rewrite" && d ? withFloor(d, floorOf(e.effort, e.model)).effort : reset;
+    const effort = d ? withFloor(d, floorOf(e.effort, e.model)).effort : reset;
     if (effort && effort !== e.effort) rewrote = true;
     const r = yield* next(effort ? { ...e, effort } : e);
     const u = r.usage;
-    const now = await $.clock.now();
-    const step: Step | null = u ? { input: u.input_tokens, read: u.cache_read_input_tokens, write: u.cache_creation_input_tokens, model: e.model, messages: e.messageCount, at: now, effort: effort ?? (e.effort as Effort) } : null;
-    // Cache guard: step 0 of a prompt whose level changed, against the previous main step.
-    if (step && last && e.index === 0 && step.effort !== last.effort && step.model === last.model && step.messages >= last.messages && now - last.at <= GAP_MS) {
-      if (cacheBroke(last, step)) breaks++;
-      else breaks = 0;
-      if (breaks >= 2 && mode === "rewrite") {
-        mode = "steer";
-        await $.ui.toast("log-pose: the cache broke twice on an effort change; it now steers with words instead.");
-      }
-    }
-    if (step) last = step;
     if (typedTurn) ran = { steps: ran.steps + 1, tools: ran.tools + r.toolUses.length, level: effort ?? (typeof e.effort === "string" ? e.effort : ran.level) };
     await record($, {
       ev: "step", turnId: e.turnId, index: e.index, effortIn: e.effort, effortOut: effort ?? null, stop: r.stopReason, tools: r.toolUses.length,

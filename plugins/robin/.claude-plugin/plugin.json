@@ -1,7 +1,6 @@
 {
   "name": "robin",
-  "version": "0.2.2",
-  "description": "Draws each answer's closing ROBIN line as a box in the chat and watches the canary: a missing line, an English answer or two misses in a row turn the box red, tell Claude on the next prompt and land in a per-session log.",
-  "author": { "name": "Oriol Macias" },
-  "types": "./types/index.d.ts"
+  "version": "0.3.0",
+  "description": "Draws each answer's closing ROBIN line as a box in the chat; when the line is missing, says so there and tells Claude on the next prompt.",
+  "author": { "name": "Oriol Macias" }
 }

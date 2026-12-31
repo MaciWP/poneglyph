@@ -9,7 +9,7 @@
 //   (a) runs `claude -p` / `claude --print` without `--model`,
 //   (b) names a Fable/Opus model (`--model` or `--fallback-model`) without `--allow-expensive`
 //       (for the CLI, a leading `: --allow-expensive;`), each call by its own options,
-//   (c) runs a repo headless script (evals/run.ts, compare.ts, probe-activation.ts) with an
+//   (c) runs a repo headless script (evals/prove.ts, evals/log-pose-v3.ts) with an
 //       expensive `--model` and no `--allow-expensive`.
 // Everything else is silent (exit 0, no output). PreToolUse is best-effort (#6305): the
 // braces are `scripts/lib/headless.ts`, which gives every script a cheap default on its own.
@@ -19,7 +19,7 @@ import { nestedOf, tokenize } from "./lib/remote-git";
 
 export type Judgement = { allow: true } | { allow: false; reason: string };
 
-const HEADLESS_SCRIPT_RE = /(evals\/run\.ts|evals\/compare\.ts|probe-activation\.ts)/;
+const HEADLESS_SCRIPT_RE = /(?:^|evals[\\/])(prove|log-pose-v3)\.ts$/;
 
 function flagValue(toks: string[], flag: string): string | undefined {
   const i = toks.indexOf(flag);
@@ -88,7 +88,7 @@ const scriptBodies = (cmd: string) =>
 // `--allow-expensive` of its own and fails on it, so a no-op that carries it (`: --allow-expensive;`)
 // is the permission for the whole command.
 export function judgeCommand(cmd: string, granted = false): Judgement {
-  if (!/\bclaude\b|probe-activation|evals\/(run|compare)\.ts/.test(cmd)) return { allow: true };
+  if (!/\bclaude\b/.test(cmd) && !/\b(prove|log-pose-v3)\.ts\b/.test(cmd)) return { allow: true };
   // `2>&1` holds an `&` that separates nothing.
   const nested: string[] = [];
   let line = cmd.replace(/\d*>&\d|&>/g, " ").replace(/\$\{[^{}]*\}/g, "VALUE");

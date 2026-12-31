@@ -24,6 +24,30 @@ export function queuedPromptOf(event: unknown): string | null {
   return typeof a.prompt === "string" && a.prompt.trim() ? a.prompt : null;
 }
 
+// Payloads that reach UserPromptSubmit but are NOT typed by the human:
+// background-task notifications, system reminders, local-command caveats.
+const NON_PROMPT_PREFIXES = [
+  "[SYSTEM NOTIFICATION",
+  "<task-notification>",
+  "<system-reminder>",
+  "Caveat:",
+] as const;
+
+export function isNonHumanPayload(prompt: string): boolean {
+  const p = prompt.trimStart();
+  return NON_PROMPT_PREFIXES.some((prefix) => p.startsWith(prefix));
+}
+
+// The header agentic-os writes above a message for a host that shows it as the user's own prompt
+// (Codex's queue, a paste). A room post is never his order: it quotes other agents' posts.
+const AGENT_HEADER = /^[ \t]*\[Agentic OS (?:message \S+ from (?!user\])|room )/m;
+
+/** What the user himself wrote in a prompt: all of it, up to the first message from another agent. */
+export function ownWords(prompt: string): string {
+  const at = prompt.search(AGENT_HEADER);
+  return at === -1 ? prompt : prompt.slice(0, at);
+}
+
 // The text the human typed, or null when a "user" event is not a prompt: tool results
 // come back as user events too, and meta or compaction-summary events are harness text.
 // A prompt with an image or a pasted block is an array of text/image blocks, not a string.

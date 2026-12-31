@@ -44,9 +44,8 @@ test("pathsIn names each candidate once; pathOf takes only what looks like a pat
   expect(pathOf(".env.local")).toEqual({ path: ".env.local" });
 });
 
-test("shownText is what the terminal shows; a checklist, drawn as plain text, uses it", () => {
+test("shownText is what the terminal shows of a link", () => {
   expect(shownText(link("`__init__.py` y [web](https://e.com)"))).toBe("__init__.py y [web](https://e.com)");
-  expect(parse(link("- [x] Cambiar `a.ts`\n- [ ] Otro"))).toEqual([{ kind: "tasks", items: [{ done: true, text: "Cambiar a.ts" }, { done: false, text: "Otro" }] }]);
 });
 
 test("a linked path in a table keeps its link", () => {

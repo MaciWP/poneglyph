@@ -10,13 +10,15 @@ describe("headless-model-gate: judgeCommand", () => {
     'claude -p --model claude-haiku-5-5 "Reply READY"',
     'claude -p "x" --output-format text --model=claude-sonnet-5-5',
     'claude --print --model claude-sonnet-5-5 "x"',
-    "bun .claude/evals/run.ts", // the script picks its own cheap default
-    "bun .claude/evals/run.ts --model claude-sonnet-5-5",
+    "bun .claude/evals/prove.ts x --baseline", // the script picks its own cheap default
+    "bun .claude/evals/prove.ts x --model claude-sonnet-5-5",
     'claude -p --model claude-fable-5-1 --allow-expensive "x"',
-    "bun .claude/evals/probe-activation.ts after --model claude-fable-5-1 --allow-expensive",
+    "bun .claude/evals/prove.ts x --model claude-fable-5-1 --allow-expensive",
     'timeout 60 claude -p --model claude-haiku-5-5 "x"', // a wrapper with a cheap model
     "echo -n claude -p", // a flag before claude, but echo is the command
     "ls 5 claude -p",
+    "bun src/improve.ts --model opus", // another project's script
+    "bun scripts/my-prove.ts --model opus",
     'echo "claude -p is documented here" > notes.md', // mentions claude but does not run it headless… wait: it contains -p? no, echo is the command',
     // Each call is judged with its own options, and an operator inside quotes cuts nothing.
     'claude -p --model claude-haiku-5-5 "x" && claude -p --model claude-sonnet-5-5 "y"',
@@ -49,9 +51,9 @@ describe("headless-model-gate: judgeCommand", () => {
     ['claude -p --model claude-fable-5-1 "x"', /--allow-expensive/],
     ['claude -p --model opus "x"', /--allow-expensive/],
     ['claude -p --model claude-sonnet-5-5 --fallback-model claude-opus-5 "x"', /--allow-expensive/],
-    ["bun .claude/evals/run.ts --model claude-fable-5-1", /never the default/],
-    ["bun .claude/evals/compare.ts x --model=claude-opus-5", /never the default/],
-    ["cd scratch && bun probe-activation.ts after claude-fable-5-1 --model claude-fable-5-1", /never the default/],
+    ["bun .claude/evals/prove.ts x --model claude-fable-5-1", /never the default/],
+    ["bun .claude/evals/log-pose-v3.ts --arm x --model=claude-opus-5", /never the default/],
+    ["cd scratch && bun prove.ts after claude-fable-5-1 --model claude-fable-5-1", /never the default/],
     ['C:\\Users\\Oriol\\.local\\bin\\claude.exe -p "x"', /without --model/],
     // Wrappers and env assignments before the command word still run claude.
     ['timeout 1500 claude -p --model opus "x"', /--allow-expensive/],
@@ -66,7 +68,7 @@ describe("headless-model-gate: judgeCommand", () => {
     ['claude doctor && claude -p "y"', /without --model/],
     ['claude -p "y" | claude -p --model claude-haiku-5-5 "x"', /without --model/],
     ['claude -p --model claude-opus-5 --allow-expensive "x" && claude -p --model claude-opus-5 "y"', /--allow-expensive/],
-    ['bun .claude/evals/run.ts && claude -p --model opus "y"', /--allow-expensive/],
+    ['bun .claude/evals/prove.ts x --baseline && claude -p --model opus "y"', /--allow-expensive/],
     ['for i in 1 2; do claude -p --model opus "y"; done', /--allow-expensive/],
     ["cat > $S/run.sh <<'EOF'\ncd repo\nclaude -p --model opus x\nEOF\nzsh $S/run.sh", /--allow-expensive/],
     ["cat > run <<'EOF'\n#!/bin/zsh\nclaude -p x\nEOF", /without --model/],

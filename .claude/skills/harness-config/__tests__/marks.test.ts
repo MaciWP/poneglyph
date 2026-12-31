@@ -4,9 +4,9 @@ import { resolve } from "node:path";
 import { skillFrontmatter } from "../../../../plugins/log-pose/hooks/core";
 
 // harness-config keeps one record of how far upstream changes were reviewed. Before it, the
-// playbook heading and lookup.md each carried their own stamp, free to drift apart. These
+// per-model notes and lookup.md each carried their own stamp, free to drift apart. These
 // tests lock the single record: the marks table exists and covers every supported host, the
-// skill reads it, and the playbook points to it with no stamp. Each host has one reference
+// skill reads it, and models.md points to it with no stamp. Each host has one reference
 // file, so a task reads only its own. The catch-up mode was once a
 // user-only skill that Log Pose could never propose, so the skill must stay model-invocable.
 const root = resolve(import.meta.dir, "..", "..", "..", "..");
@@ -14,7 +14,7 @@ const read = (rel: string) => readFileSync(resolve(root, rel), "utf8").replace(/
 
 const lookup = read(".claude/skills/harness-config/references/lookup.md");
 const skill = read(".claude/skills/harness-config/SKILL.md");
-const playbook = read(".claude/docs/model-uplift-playbook.md");
+const models = read(".claude/skills/harness-config/references/models.md");
 
 function markRows(): string[][] {
   const section = lookup.split("## Upstream marks")[1];
@@ -55,10 +55,9 @@ describe("upstream marks: one record, read by harness-config", () => {
     for (const ref of refs) expect(existsSync(resolve(root, ".claude/skills/harness-config", ref))).toBe(true);
   });
 
-  it("the playbook heading points to the marks and keeps no stamp of its own", () => {
-    const heading = playbook.split("\n").find((l) => l.startsWith("## 4."));
-    expect(heading).toBeDefined();
-    expect(heading).toContain("§Upstream marks");
-    expect(heading).not.toMatch(/\d+\.\d+\.\d+|\d{4}-\d{2}-\d{2}/);
+  it("the per-model table points to the marks and keeps no stamp of its own", () => {
+    const table = models.slice(models.indexOf("What the last read"), models.indexOf("## Use it"));
+    expect(table).toContain("§Upstream marks");
+    expect(table).not.toMatch(/\d+\.\d+\.\d+|\d{4}-\d{2}-\d{2}/);
   });
 });

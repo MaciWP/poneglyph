@@ -22,6 +22,9 @@ own file. What the official page already explains is not here.
 - A narrower deny rule widens what the agent may do. Say so before changing it.
 - Secrets never go in a committed file. Name the environment variable.
 - `.gitignore` does not stop a harness from loading a file that is on disk.
+- Text that exists is not text that loads: check `instructions-loaded.log` in
+  `.claude/learned/`, or in `~/.claude/learned/<project>/` if the repo does not ignore that folder.
+- Date the problem first: count the cases before and after the last change that tackled it.
 
 ## Sync
 
@@ -44,3 +47,4 @@ own file. What the official page already explains is not here.
 - Write it in TypeScript run with bun. `#!/usr/bin/env bash` fails on Windows.
 - This repo's project `.claude/settings.json` has no hooks. They go in `settings.global.json`.
 - Prefer a reminder to a Stop block, which costs a whole extra turn.
+- After changing a hook, replay real calls from the transcripts through its functions before paying for probes.

@@ -4,7 +4,7 @@
 //
 //   bun .claude/evals/prove.ts <name> --baseline            the task today, before writing the piece
 //   bun .claude/evals/prove.ts <piece> [--against <path|git ref>] [--reserved] [--runs 3]
-//        [--cases <dir>] [--allow-tools "A,B"] [--max-cost 5] [--model X] [--effort X] [--load] [--scaffold] [--dry-run]
+//        [--cases <dir>] [--allow-tools "A,B"] [--max-cost 5, per side] [--model X] [--effort X] [--load] [--scaffold] [--dry-run]
 //
 // <piece>: a skill folder, an output style, an agent, or any .md whose text loads every session
 // (CLAUDE.md, a rule). Hooks and mods are code: test them with payloads and `claude plugin test`.
@@ -18,7 +18,7 @@
 // the skill apart from whether it starts by itself.
 // --scaffold runs the cases' own scripts as you: only for cases you wrote or read.
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { withoutGitEnv } from "../scripts/check-config";
 import { resolveHeadlessModel } from "../scripts/lib/headless";
@@ -50,7 +50,13 @@ export function wrap(piece: string, name: string, dir: string, load = false) {
   const kind = kindOf(piece);
   const onStart = (command: string) => put("hooks/hooks.json", JSON.stringify({ hooks: { SessionStart: [{ hooks: [{ type: "command", command }] }] } }));
   if (kind === "skill" && load) onStart(`echo 'Before you start on the request, load Skill(prove:${name}) and follow it.'`);
-  if (kind === "skill") return cpSync(piece, join(dir, "skills", name), { recursive: true, filter: (f) => basename(f) !== "__tests__" });
+  if (kind === "skill") {
+    const copy = join(dir, "skills", name);
+    cpSync(piece, copy, { recursive: true, dereference: true, filter: (f) => basename(f) !== "__tests__" });
+    // Another skill given to --against takes this name too, so --load and the loaded check find it.
+    const text = readFileSync(join(copy, "SKILL.md"), "utf8");
+    return writeFileSync(join(copy, "SKILL.md"), text.replace(FRONTMATTER, (head) => head.replace(/^name:.*$/m, `name: ${name}`)));
+  }
   const text = readFileSync(piece, "utf8");
   if (kind === "agent") return put(`agents/${name}.md`, text);
   if (kind === "style") {
@@ -61,19 +67,45 @@ export function wrap(piece: string, name: string, dir: string, load = false) {
   onStart('cat "${CLAUDE_PLUGIN_ROOT}/context.md"');
 }
 
-export const isReserved = (promptMd: string) => /^tags:.*\breserved\b/m.test(FRONTMATTER.exec(promptMd)?.[0] ?? "");
+// A case can keep its fields in prompt.md, in case.yaml or in both, and then prompt.md wins.
+export function fieldsOf(dir: string): { tags: string[]; tools: string[]; scaffold: boolean } {
+  const yaml = (text: string): any => Bun.YAML.parse(text) ?? {};
+  const own = yaml((FRONTMATTER.exec(readFileSync(join(dir, "prompt.md"), "utf8"))?.[0] ?? "").replace(/^---\r?$/gm, ""));
+  const extra = existsSync(join(dir, "case.yaml")) ? yaml(readFileSync(join(dir, "case.yaml"), "utf8")) : {};
+  const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : String(v ?? "").split(",")).map((x) => x.trim()).filter(Boolean);
+  return { tags: list(own.tags ?? extra.tags), tools: list(own.allowed_tools ?? extra.execution?.allowed_tools), scaffold: Boolean(extra.context?.scaffold_script) };
+}
+
+// The other tools leave the session unless --allow-tools names them, and the only notice is in the
+// native progress output: the case would fail for lack of a tool, not because of the piece.
+const FREE_TOOL = /^(Read|Glob|Grep|Skill|Agent|TodoWrite|Task\w*)$/;
+export function notGranted(source: string, names: string[], scaffold: boolean, tools: string[]): string[] {
+  const needs = new Map<string, string[]>();
+  const need = (what: string, name: string) => needs.set(what, [...(needs.get(what) ?? []), name]);
+  const toolName = (t: string) => t.replace(/\(.*/s, "").trim();
+  const granted = new Set(tools.map(toolName));
+  for (const n of names) {
+    const fields = fieldsOf(join(source, n));
+    if (fields.scaffold && !scaffold) need("--scaffold", n);
+    for (const t of new Set(fields.tools.map(toolName))) if (!FREE_TOOL.test(t) && !granted.has(t)) need(`--allow-tools ${t}`, n);
+  }
+  return [...needs].map(([what, where]) => `${what} (${where.join(", ")})`);
+}
 
 // Added to every skill trial to show whether the skill loaded; never part of the score.
 const FIRED = "skill-loaded";
-interface Grader { name: string; passed: boolean; scored: boolean; weight: number }
-export interface Run { score: number; error: string | null; graders: Grader[]; tracePath?: string }
+interface Grader { name: string; passed: boolean; scored: boolean; weight: number; explanation?: string }
+export interface Run { score: number; error: string | null; graders: Grader[]; tracePath?: string; skippedPaidGraders?: boolean }
 
 // The native score counts the FIRED check when there is a single arm, so the score is taken again.
+// Past --max-cost the judge is skipped and its checks read as failed: that run has no score.
 export function scored(run: Run): Run {
+  if (run.skippedPaidGraders) return { ...run, error: run.error ?? "not graded: --max-cost reached" };
   const graders = run.graders.map((g) => (g.name === FIRED ? { ...g, scored: false } : g));
   const counted = graders.filter((g) => g.scored);
   const total = counted.reduce((a, g) => a + g.weight, 0);
-  return { ...run, graders, score: total ? counted.reduce((a, g) => a + (g.passed ? g.weight : 0), 0) / total : run.score };
+  if (!total) return { ...run, graders, error: run.error ?? "the case has no check of the result" };
+  return { ...run, graders, score: counted.reduce((a, g) => a + (g.passed ? g.weight : 0), 0) / total };
 }
 
 function lastResult(run: Run): any {
@@ -105,6 +137,17 @@ export function wordsOf(piece: string): number {
     .reduce((sum, f) => sum + countWords(readFileSync(join(piece, f), "utf8")), 0);
 }
 export interface CaseRuns { name: string; on: Run[]; off: Run[] }
+
+// Every failed run of both sides, with each grader's reason and the whole reply: without them a
+// wrong grader reads the same as a wrong answer. `passed` gives the other runs instead, since a
+// grader can also be wrong when it passes.
+export function failures(cases: CaseRuns[], sides: [string, string], passed = false): string {
+  return cases.flatMap((c) => [c.on, c.off].flatMap((runs, side) => runs.flatMap((r, i) => {
+    if ((r.score >= 1 && !r.error) !== passed) return [];
+    const why = r.graders.filter((g) => g.scored && !g.passed).map((g) => `- ${g.name}: ${g.explanation ?? "no reason given"}`);
+    return [[`## ${c.name}, ${sides[side]}, run ${i + 1}`, "", ...(r.error ? [`- run broke: ${r.error}`] : []), ...why, "", reply(r) || "(no reply)", ""].join("\n")];
+  }))).join("\n");
+}
 
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 const gap = (cases: { on: number[]; off: number[] }[]) => mean(cases.map((c) => mean(c.on) - mean(c.off)));
@@ -151,24 +194,63 @@ export function judge(cases: CaseRuns[], size?: { now: number; before: number })
   const empty = !cases.length || cases.some((c) => !c.on.length || !c.off.length);
   if (errors.length || empty) return { verdict: "INVALID", on, off, p: 1, why: errors.length ? `${errors.length} runs broke (${errors[0]!.error}): fix that first` : "an arm has no runs" };
   const p = luck(scores);
-  const worse = cases.filter((_, i) => mean(scores[i]!.on) < mean(scores[i]!.off)).map((c) => c.name);
-  if (p < 0.05 && on < off) return { verdict: "WORSE", on, off, p, why: "drop it or undo the change" };
-  if (p < 0.05) return { verdict: "HELPS", on, off, p, why: worse.length ? `but look at ${worse.join(", ")}, which got worse` : "keep it" };
+  const worse = cases.filter((_, i) => mean(scores[i]!.on) < mean(scores[i]!.off));
+  // A skill that did not load cannot explain a difference, nor show that two versions are equal.
+  const absent = (runs: Run[]) => runs.some((r) => r.graders.some((g) => g.name === FIRED)) && !runs.some((r) => r.graders.some((g) => g.name === FIRED && g.passed));
+  const better = cases.filter((_, i) => mean(scores[i]!.on) > mean(scores[i]!.off));
+  const lower = p < 0.05 && on < off;
+  // One version that stopped loading does explain a loss.
+  // A difference needs the skill loaded in at least half of the cases that make it.
+  const mostly = (cs: CaseRuns[], blind: (c: CaseRuns) => boolean) => cs.filter(blind).length > cs.length / 2;
+  const unread = lower ? mostly(worse, (c) => absent(c.on) && (!size || absent(c.off))) : p < 0.05 ? mostly(better, (c) => absent(c.on)) : absent(cases.flatMap((c) => c.on)) || (size && absent(cases.flatMap((c) => c.off)));
+  if (unread) return { verdict: "INVALID", on, off, p, why: "the skill did not load where it had to, so its content was not measured: repeat with --load. Not loading is right only if every case must leave it alone" };
+  if (lower) return { verdict: "WORSE", on, off, p, why: "drop it or undo the change" };
+  const names = (cs: CaseRuns[]) => cs.map((c) => c.name).join(", ");
+  if (p < 0.05) return { verdict: "HELPS", on, off, p, why: worse.length ? `but look at ${names(worse)}, which got worse` : "keep it" };
   if (size) {
+    if (on + off === 0) return { verdict: "NOT PROVEN", on, off, p, why: "both versions fail everything: read the replies, then fix the checks or the cases" };
+    const lost = cases.filter((_, i) => mean(scores[i]!.off) - mean(scores[i]!.on) >= 0.5 || (scores[i]!.on.length > 1 && Math.max(...scores[i]!.on) < Math.min(...scores[i]!.off))).map((c) => c.name);
+    if (lost.length) return { verdict: "NOT PROVEN", on, off, p, why: `the average hides a loss in ${lost.join(", ")}: read it, and repeat with more --runs before replacing it` };
+    if (scores.some((c) => c.on.length < 2 || c.off.length < 2)) return { verdict: "NOT PROVEN", on, off, p, why: "one run per side cannot show that two versions are equal: repeat with --runs 3" };
     const loss = worstLikely(scores);
     if (loss < -LOSS_ALLOWED) return { verdict: "NOT PROVEN", on, off, p, why: `a loss of up to ${Math.round(-loss * 100)} points can still hide: add cases or --runs before replacing it` };
     const easy = on >= 0.95 && off >= 0.95 ? ". Both get everything right: be sure these cases fail without the piece" : "";
     return { verdict: "SAME", on, off, p, why: (size.now < size.before ? "shorter and no loss seen: keep the new one" : "no gain and not shorter: keep the previous one") + easy };
   }
-  if (off >= 0.95) return { verdict: "NOT NEEDED", on, off, p, why: "it already works without it: do not add it, or find a case that fails today" };
+  if (off >= 0.95) return { verdict: "NOT NEEDED", on, off, p, why: better.length ? `it nearly always works without it, but look at ${names(better)}: repeat it with more --runs` : "it already works without it: do not add it, or find a case that fails today" };
   return { verdict: "NOT PROVEN", on, off, p, why: "the difference can be luck: change the piece, or add cases or --runs" };
+}
+
+const pct = (n: number) => `${Math.round(n * 100)}%`;
+
+// What --baseline concludes from today's runs alone.
+export function today(cases: CaseRuns[]): string {
+  const score = mean(cases.map((c) => mean(c.on.map((r) => r.score))));
+  const failing = cases.filter((c) => c.on.some((r) => r.score < 1)).map((c) => c.name);
+  const next = score < 0.95 ? "There is something to fix: write the smallest piece that fixes those failures"
+    : failing.length ? `It nearly always works, but ${failing.join(", ")} failed: repeat it with more --runs before deciding`
+      : "It already works: do not create the piece, or find a case that fails";
+  return `TODAY: ${pct(score)}. ${next}`;
 }
 
 const flag = (argv: string[], name: string) => (argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined);
 
-const FLAGS = ["--baseline", "--against", "--reserved", "--runs", "--cases", "--allow-tools", "--max-cost", "--model", "--effort", "--load", "--scaffold", "--dry-run", "--allow-expensive"];
-// A mistyped flag would run, and pay for, something else than what was asked.
-export const unknownFlags = (argv: string[]) => argv.filter((a) => a.startsWith("--") && !FLAGS.includes(a) && !a.startsWith("--model="));
+const VALUED = ["--against", "--runs", "--cases", "--allow-tools", "--max-cost", "--model", "--effort"];
+const SWITCHES = ["--baseline", "--reserved", "--load", "--scaffold", "--dry-run", "--allow-expensive"];
+// Everything after the piece. A mistyped option would run, and pay for, something else than what was asked.
+export function badOptions(argv: string[]): string[] {
+  const bad: string[] = [];
+  for (let i = 1; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (VALUED.includes(a)) {
+      if (!argv[i + 1] || argv[i + 1]!.startsWith("--")) bad.push(`${a}: no value`);
+      else i++;
+    } else if (a === "--model=") bad.push(`${a}: no value`);
+    else if (!SWITCHES.includes(a) && !a.startsWith("--model=")) bad.push(`${a}: unknown`);
+  }
+  if (argv.includes("--baseline") && argv.includes("--against")) bad.push("--baseline with --against: choose one");
+  return bad;
+}
 
 // A path as it is, or the piece as it was at a git ref of its own repo, which may not be this one.
 export async function previous(piece: string, against: string, tmp: string): Promise<string> {
@@ -189,22 +271,26 @@ export async function previous(piece: string, against: string, tmp: string): Pro
 }
 
 async function main(argv: string[]) {
-  const { model, dryRun } = resolveHeadlessModel(argv, "probe");
+  const { model, dryRun } = resolveHeadlessModel(argv);
   if (!argv[0] || argv[0].startsWith("--")) throw new Error("usage: prove.ts <name> --baseline | <piece> [--against <path|git ref>] [--reserved] [--runs 3]");
-  const unknown = unknownFlags(argv);
-  if (unknown.length) throw new Error(`unknown option: ${unknown.join(", ")}. Known: ${FLAGS.join(" ")}`);
+  const bad = badOptions(argv);
+  if (bad.length) throw new Error(`${bad.join("; ")}. Options: ${[...VALUED, ...SWITCHES].join(" ")}`);
   const baseline = argv.includes("--baseline");
   const piece = resolve(argv[0]);
   const name = nameOf(piece);
   const kind = baseline ? undefined : kindOf(piece);
   const source = resolve(flag(argv, "--cases") ?? join(REPO, ".claude", "evals", "pieces", name));
   const reserved = argv.includes("--reserved");
-  const folders = existsSync(source) ? readdirSync(source).filter((f) => statSync(join(source, f)).isDirectory() && existsSync(join(source, f, "prompt.md"))) : [];
-  const names = folders.filter((f) => isReserved(readFileSync(join(source, f, "prompt.md"), "utf8")) === reserved);
+  const folders = existsSync(source) ? readdirSync(source).filter((f) => ["prompt.md", "case.yaml"].some((file) => existsSync(join(source, f, file)))) : [];
+  const noPrompt = folders.filter((f) => !existsSync(join(source, f, "prompt.md")));
+  if (noPrompt.length) throw new Error(`move the request to prompt.md in: ${noPrompt.join(", ")}`);
+  const names = folders.filter((f) => fieldsOf(join(source, f)).tags.includes("reserved") === reserved);
   if (!names.length) throw new Error(`no ${reserved ? "reserved " : ""}cases in ${source}`);
   const against = flag(argv, "--against");
   const effort = flag(argv, "--effort");
   const tools = flag(argv, "--allow-tools")?.split(",").map((t) => t.trim()).filter(Boolean) ?? [];
+  const missing = notGranted(source, names, argv.includes("--scaffold"), tools);
+  if (missing.length) throw new Error(`these cases need: ${missing.join(", ")}`);
 
   const tmp = mkdtempSync(join(tmpdir(), "prove-"));
   const kept: string[] = [];
@@ -232,6 +318,7 @@ async function main(argv: string[]) {
         arm.forEach((r, i) => { if (r.tracePath) kept.push(dirname(dirname(r.tracePath))); arm[i] = scored(r); });
       }
       if (result.partial) throw new Error(`run cut short: ${result.partialReason}`);
+      if (result.cases.length !== names.length) throw new Error(`${result.cases.length} of ${names.length} cases ran: ${error ?? "a case file did not load"}`);
       return result;
     };
     const old = against ? await previous(piece, against, tmp) : undefined;
@@ -245,7 +332,6 @@ async function main(argv: string[]) {
       on: c.arms.with,
       off: before ? before.cases.find((b: any) => b.name === c.name)?.arms.with ?? [] : c.arms.without ?? [],
     }));
-    const pct = (n: number) => `${Math.round(n * 100)}%`;
     const rate = (runs: Run[], g: string) => pct(mean(runs.map((r) => Number(r.graders.find((x) => x.name === g)?.passed ?? false))));
     const label = against ? "before" : "without";
     const score = (runs: Run[]) => pct(mean(runs.map((r) => r.score)));
@@ -254,7 +340,18 @@ async function main(argv: string[]) {
       for (const g of c.on[0]?.graders ?? []) console.log(`  ${g.name}: ${rate(c.on, g.name)}${g.scored ? (baseline ? "" : ` / ${rate(c.off, g.name)}`) : " (not in the score)"}`);
       // What went wrong, to adjust the piece. A reserved case stays unread.
       const bad = reserved ? undefined : c.on.find((r) => r.score < 1);
-      if (bad) console.log(`  a failed reply: ${reply(bad).slice(0, 700).replaceAll("\n", "\n    ")}`);
+      if (bad) {
+        for (const g of bad.graders.filter((x) => x.scored && !x.passed)) console.log(`  why ${g.name} failed: ${g.explanation ?? "no reason given"}`);
+        console.log(`  a failed reply: ${reply(bad).slice(0, 700).replaceAll("\n", "\n    ")}`);
+      }
+    }
+    if (!reserved) {
+      const sides: [string, string] = [baseline ? "today" : "with", label];
+      const dir = join(homedir(), ".cache", "poneglyph", "prove");
+      mkdirSync(dir, { recursive: true });
+      const file = join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${name}.md`);
+      writeFileSync(file, `# Failed\n\n${failures(cases, sides) || "None.\n"}\n# Passed\n\n${failures(cases, sides, true) || "None.\n"}`);
+      console.log(`\nevery reply, whole, the failed ones first with their reasons: ${file}`);
     }
     const spent = (runs: Run[]) => {
       const u = usage(runs);
@@ -268,8 +365,7 @@ async function main(argv: string[]) {
     if (size) console.log(`size: ${size.before} → ${size.now} words`);
     if (baseline) {
       const broken = cases.flatMap((c) => c.on).filter((r) => r.error);
-      const today = mean(cases.map((c) => mean(c.on.map((r) => r.score))));
-      console.log(`\n${broken.length ? `INVALID: ${broken.length} runs broke (${broken[0]!.error})` : `TODAY: ${pct(today)}. ${today >= 0.95 ? "It already works: do not create the piece, or find a case that fails" : "There is something to fix: write the smallest piece that fixes those failures"}`}`);
+      console.log(`\n${broken.length ? `INVALID: ${broken.length} runs broke (${broken[0]!.error})` : today(cases)}`);
       if (broken.length) process.exitCode = 1;
     }
     const v = judge(cases, size);

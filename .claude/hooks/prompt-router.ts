@@ -34,7 +34,7 @@ import { claudeConfigDir, learnedLog, projectRoot } from "./lib/paths";
 import { isHeadlessSession } from "./lib/session-kind";
 import { appendLog } from "./instructions-loaded";
 import { frontmatter } from "../scripts/lib/skill-metadata";
-import { isNonHumanPayload, skillOverrides } from "./skill-activation";
+import { isNonHumanPayload } from "./lib/transcript";
 import { formatPast, MAX_PROMPT_CHARS, memoryFile, MIN_WORDS, memoryIsStale, pastFor, sessionSkills } from "./router/memory";
 
 const ROUTER_TIMEOUT_MS = 15_000;
@@ -155,6 +155,18 @@ export function purposeOf(description: string, max = 160): string {
   return first.length <= max ? first : `${first.slice(0, max - 1).replace(/\s\S*$/, "")}…`;
 }
 
+/** Read settings in increasing precedence. Invalid files provide no overrides. */
+function skillOverrides(cwd: string, config: string): Record<string, unknown> {
+  const result: Record<string, unknown> = {};
+  for (const file of [join(config, "settings.json"), join(cwd, ".claude", "settings.json"), join(cwd, ".claude", "settings.local.json")]) {
+    try {
+      const value = JSON.parse(readFileSync(file, "utf8")).skillOverrides;
+      if (value && typeof value === "object" && !Array.isArray(value)) Object.assign(result, value);
+    } catch { /* missing or invalid settings */ }
+  }
+  return result;
+}
+
 export function loadCatalog(cwd: string, config = configDir(), plugins = enabledPluginRoots(cwd, config), descriptionChars = DESCRIPTION_CHARS, synced = true): CatalogEntry[] {
   const overrides = skillOverrides(cwd, config);
   const sources = [
@@ -241,10 +253,7 @@ export function loadRouterAgent(file: string, catalog: CatalogEntry[], glossary:
 // cases; an answer for each, in the same call, raised user-label hits with little precision
 // cost (held-out even half, 2026-10-09). The answer is the reason (empty = no), because the
 // main model sees only skill names. parseRouterOutput adds each one after the list.
-const PROCESS_SKILLS = ["dev-workflow", "drillme-clarify", "natural-writing", "changes-verify"];
-// CLAUDE.md summarises these two, and the main model kept declining them because of that summary.
-const DEEP_SKILLS = ["dev-workflow", "drillme-clarify"];
-export const DEEP_SKILLS_LINE = "`dev-workflow` and `drillme-clarify` go much deeper than the summary in your instructions; that summary is never a reason for no.";
+const PROCESS_SKILLS = ["dev-workflow", "drillme-clarify", "natural-writing"];
 
 // Only the user can raise effort; the hook cannot see the session's level, so the main model
 // proposes it once. Opus runs `medium` by default (host-config.ts); Codex and Grok run `high`.
@@ -278,10 +287,13 @@ const ROUTER_SCHEMA = {
 // loaded (`loaded`), fixes whose "heard" text is not in the prompt. With a glossary, a fix
 // must also land on a glossary term and sound like it: the model corrects ordinary spelling otherwise.
 // A fix that only respells a right word (plural, case, space or hyphen: "repos" → repo,
-// "agentic-os" → Agentic OS) tells the reader nothing; eval v3 counted them as noise.
+// "agentic-os" → Agentic OS) tells the reader nothing; eval v3 counted them as noise. Nor does one that
+// only drops the version ("haiku 5.5" → Haiku).
+const VERSION = /[\s-]*\d+(?:[.,]\d+)*\s*$/;
 export function isVariant(heard: string, meant: string): boolean {
-  const a = foldText(heard).replace(/[^a-z0-9]/g, ""), b = foldText(meant).replace(/[^a-z0-9]/g, "");
-  return a === b || a === `${b}s` || a === `${b}es` || b === `${a}s` || b === `${a}es`;
+  const key = (text: string) => foldText(text).replace(/[^a-z0-9]/g, "");
+  const b = key(meant);
+  return [key(heard), key(heard.replace(VERSION, ""))].some((a) => a === b || a === `${b}s` || a === `${b}es` || b === `${a}s` || b === `${a}es`);
 }
 
 // How a word sounds to Spanish speech-to-text: folded, then one spelling per sound.
@@ -322,6 +334,13 @@ export function landsOn(heard: string, meant: string, terms: ReadonlyMap<string,
   const variants = terms.get(foldText(meant)) ?? (known.has(meant) ? meant.split(/[-:]/).filter((p) => p.length >= 4) : null);
   return !!variants && soundsLike(heard, meant, variants);
 }
+
+// A skill counts as loaded under its bare name too: `commit-message` is `poneglyph-work:commit-message`.
+const isLoaded = (loaded: ReadonlySet<string> | undefined, name: string) => !!loaded && (loaded.has(name) || loaded.has(name.split(":").pop()!));
+
+// The prompt gives the skill as an order (`/handoff`, `$handoff`); a path (`docs/handoff.md`) does not.
+// `folded` is the prompt through `foldText`.
+const ordersSkill = (folded: string, name: string) => new RegExp(`(?<![\\w./~-])[/$](?:${name}|${name.split(":").pop()})(?![\\w/-]|\\.\\w)`).test(folded);
 
 // The reply's JSON object: the span from the first { to the last }, or, when the model wrote a
 // corrected object after the first ("Correction: …", eval v3 test split), the last one that parses.
@@ -369,7 +388,7 @@ export function parseRouterOutput(stdout: string, prompt: string, catalog: Catal
   const seen = new Set<string>();
   const skills = [...(Array.isArray(answer.skills) ? answer.skills : []), ...companions]
     .filter((s): s is { name: string; why?: unknown } => typeof s?.name === "string")
-    .filter((s) => known.has(s.name) && !folded.includes(`/${s.name}`) && !folded.includes(`$${s.name}`) && !opts.loaded?.has(s.name) && !seen.has(s.name) && seen.add(s.name))
+    .filter((s) => known.has(s.name) && !ordersSkill(folded, s.name) && !isLoaded(opts.loaded, s.name) && !seen.has(s.name) && seen.add(s.name))
     .slice(0, MAX_SKILLS)
     .map((s) => ({ name: s.name, why: typeof s.why === "string" ? s.why.replace(/\s+/g, " ").trim().slice(0, 100) : "" }));
   const effort = typeof answer.effort === "string" && !isNo(answer.effort) ? answer.effort.replace(/\s+/g, " ").trim().slice(0, 100) : "";
@@ -380,10 +399,10 @@ const escapeAttr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;
 
 // How each host's model loads a skill.
 const SKILL_CALL: Record<RouterHost, { line: (name: string) => string; how: string }> = {
-  claude: { line: (n) => `Skill(${n})`, how: "load the yes ones with the Skill tool" },
-  codex: { line: (n) => `$${n}`, how: "read and follow the SKILL.md of the yes ones" },
-  grok: { line: (n) => `/${n}`, how: "load the yes ones" },
-  agy: { line: (n) => n, how: "read and follow the SKILL.md of the yes ones" },
+  claude: { line: (n) => `Skill(${n})`, how: "load the ones that fit with the Skill tool" },
+  codex: { line: (n) => `$${n}`, how: "read and follow the SKILL.md of the ones that fit" },
+  grok: { line: (n) => `/${n}`, how: "load the ones that fit" },
+  agy: { line: (n) => n, how: "read and follow the SKILL.md of the ones that fit" },
 };
 
 // The note names the prompt it belongs to: when the main model answers without a
@@ -400,9 +419,8 @@ export function buildRouterNote(result: RouterResult, prompt: string, host: Rout
   const lines = [`<prompt-router re="${re}">`, "A cheap model read the user's prompt while you started."];
   if (result.fixes.length) lines.push(`Probable dictation fixes: ${result.fixes.map((f) => `"${f.heard}" → ${f.meant}`).join("; ")}.`);
   if (result.skills.length) {
-    lines.push(`Candidate skills: answer each one now in one progress line, \`Router: <skill> sí (<why>); <skill> no (<why>)\`, then ${SKILL_CALL[host].how}.`);
+    lines.push(`Candidate skills: ${SKILL_CALL[host].how} and name them in one line, \`Router: <skill> sí (<why>)\`. Say nothing about the rest.`);
     lines.push(...result.skills.map((s) => `- ${SKILL_CALL[host].line(s.name)}${candidateTail(s.why, purposes.get(s.name))}`));
-    if (result.skills.some((s) => DEEP_SKILLS.includes(s.name))) lines.push(DEEP_SKILLS_LINE);
   }
   if (result.effort) lines.push(effortLine(result.effort, host));
   lines.push("If you already answered that prompt, ignore this note.", "</prompt-router>");
@@ -410,7 +428,7 @@ export function buildRouterNote(result: RouterResult, prompt: string, host: Rout
 }
 
 // One line in the main model's context when the router will run, so it starts at once
-// and expects the note (the user asked for that contract). Printed by skill-activation.ts.
+// and expects the note (the user asked for that contract). Codex and agy get it from native-hook.ts.
 export const ROUTER_PENDING_LINE =
   "<prompt-router-pending>A cheap model is reading this prompt; term fixes and skill candidates may arrive mid-turn as <prompt-router>. Start now, do not wait for it.</prompt-router-pending>";
 
@@ -510,6 +528,17 @@ export function costFields(stdout: string): { cost: string; in: string; out: str
   } catch { return none; }
 }
 
+/** Why a run failed, short enough for a log line: the `claude -p` envelope puts it in `result`
+ *  (a usage limit, an overload, a lost login). "-" when nothing says. */
+export function failureReason(stdout: string): string {
+  try {
+    const e = JSON.parse(stdout) as { is_error?: unknown; api_error_status?: unknown; subtype?: unknown; result?: unknown };
+    if (e.is_error !== true) return "-";
+    const text = [e.api_error_status, e.subtype === "success" ? "" : e.subtype, e.result].filter((v) => typeof v === "number" || (typeof v === "string" && v)).join(" ");
+    return text.replace(/[^\p{L}\p{N}.:-]+/gu, "-").slice(0, 100).replace(/^-+|-+$/g, "") || "-";
+  } catch { return "-"; }
+}
+
 export function log(cwd: string, fields: Record<string, string | number>): void {
   try {
     appendLog(`${new Date().toISOString()} ${Object.entries(fields).map(([k, v]) => `${k}=${v}`).join(" ")}`, learnedLog(cwd, "prompt-router.log"));
@@ -548,6 +577,7 @@ if (import.meta.main) {
         ms: Date.now() - started, skills: result?.skills.map((s) => s.name).join(",") || "-", fixes: result?.fixes.length ?? 0, effort: result?.effort ? "high" : "-", past: past.length,
         attended: process.env.CLAUDE_CODE_SESSION_ATTENDED ?? "-", entry: process.env.CLAUDE_CODE_ENTRYPOINT ?? "-",
         ...costFields(run.stdout),
+        ...(run.outcome === "error" ? { reason: failureReason(run.stdout) } : {}),
         // The full id: Codex and Grok ids are UUIDv7 (agy's are UUIDs too), so sessions opened a minute apart share `session`.
         sid: session || "-",
       });

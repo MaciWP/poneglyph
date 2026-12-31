@@ -1,8 +1,7 @@
 #!/usr/bin/env bun
-// bun .claude/scripts/budget.ts [--bodies] [--update | --tighten]
-// Prints the always-loaded budget table (and per-skill bodies with --bodies); --update
-// rewrites the ratchet snapshot after a deliberate size decision; --tighten
-// only lowers it, locking every saving the measurement shows.
+// bun .claude/scripts/budget.ts [--update | --tighten]
+// Prints the always-loaded budget table; --update rewrites the ratchet snapshot after a
+// deliberate size decision; --tighten only lowers it, locking every saving the measurement shows.
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compare, loadSnapshot, measure, renderTable, saveSnapshot, slack, tighten } from "./lib/budget";
@@ -16,13 +15,6 @@ const current = measure(repoRoot);
 const snapshot = loadSnapshot(snapshotDir);
 
 console.log(renderTable(current, snapshot));
-
-if (args.has("--bodies")) {
-  console.log("\n| Skill | SKILL.md bytes | Snapshot |\n|---|---|---|");
-  for (const [k, v] of Object.entries(current.skillBodies).sort((a, b) => b[1] - a[1])) {
-    console.log(`| ${k} | ${v} | ${snapshot?.skillBodies[k] ?? "—"} |`);
-  }
-}
 
 if (args.has("--update")) {
   console.log(`\nSnapshot written: ${saveSnapshot(snapshotDir, current)}`);

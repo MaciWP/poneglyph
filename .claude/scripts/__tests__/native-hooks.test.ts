@@ -18,22 +18,25 @@ describe("host-owned configuration preservation", () => {
     expect(result.hooks.SessionStart).toEqual(foreign.hooks.SessionStart);
     expect(result.description).toBe(foreign.description);
     expect(mergeNativeHooks(result, desired)).toEqual(result);
-    const removed = mergeNativeHooks(result, desired, false);
-    expect(removed.hooks.PreToolUse).toEqual(foreign.hooks.PreToolUse);
-    expect(removed.hooks.SessionStart).toEqual(foreign.hooks.SessionStart);
-    expect(removed.hooks.Stop).toEqual([]);
     expect(foreign.hooks.PreToolUse).toHaveLength(1);
   });
 
   it("T5.4 hooks every tool call and the prompt on both hosts, and merges idempotently", () => {
     const desired = nativeHookConfig("codex", "/source");
     expect(desired.hooks.PreToolUse.map((g: any) => g.matcher)).toEqual([undefined]);
-    expect(Object.keys(desired.hooks)).toEqual(["PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop"]);
+    expect(Object.keys(desired.hooks)).toEqual(["PreToolUse", "UserPromptSubmit", "Stop"]);
     const merged = mergeNativeHooks({}, desired);
     expect(mergeNativeHooks(merged, desired)).toEqual(merged);
     const grok = nativeHookConfig("grok", "/source");
     expect(grok.hooks.PreToolUse.map((g: any) => g.matcher)).toEqual([undefined]);
-    expect(Object.keys(grok.hooks)).toEqual(["PreToolUse", "PostToolUse", "UserPromptSubmit"]);
+    expect(Object.keys(grok.hooks)).toEqual(["PreToolUse", "UserPromptSubmit"]);
+  });
+
+  it("drops the loop-guard hook an older version installed, and keeps the foreign one beside it", () => {
+    const old = { hooks: { PostToolUse: [{ hooks: [{ type: "command", command: 'bun "/old/.claude/hooks/loop-guard.ts" --host codex --event PostToolUse' }, { type: "command", command: "local" }] }] } };
+    expect(mergeNativeHooks(old, nativeHookConfig("codex", "/source")).hooks.PostToolUse).toEqual([{ hooks: [{ type: "command", command: "local" }] }]);
+    old.hooks.PostToolUse[0].hooks.pop();
+    expect(mergeNativeHooks(old, nativeHookConfig("codex", "/source")).hooks).not.toHaveProperty("PostToolUse");
   });
 
   it("rejects malformed settings and a previous core's hook before overwriting", () => {
@@ -50,7 +53,7 @@ describe("host-owned configuration preservation", () => {
     expect(hookFilePlan(file, desired).status).toBe("missing");
     installHookFile(file, desired);
     const before = readFileSync(file, "utf8");
-    expect(Object.keys(JSON.parse(before).hooks)).toEqual(["PreToolUse", "PostToolUse", "UserPromptSubmit"]);
+    expect(Object.keys(JSON.parse(before).hooks)).toEqual(["PreToolUse", "UserPromptSubmit"]);
     expect(hookFilePlan(file, desired).status).toBe("linked");
     installHookFile(file, desired);
     expect(readFileSync(file, "utf8")).toBe(before);

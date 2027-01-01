@@ -8,7 +8,7 @@ const reply = (body: unknown, status = 200) => ({ value: { status, ok: status < 
 
 // Agentic OS: `wait` answers at once when something is pending and it was not told yet, else after
 // 25 s; a claim takes the message out of the inbox and a release puts it back.
-function world(on: On, opts: { env?: Record<string, string>; claims?: Record<string, number>; drops?: string[]; hold?: boolean; down?: boolean } = {}) {
+function world(on: On, opts: { env?: Record<string, string>; claims?: Record<string, number>; drops?: string[]; hold?: boolean; down?: boolean; header?: string } = {}) {
   const clock = mock.clock(on, { now: Date.parse("2026-10-27T10:00:00Z") });
   mock.env(on, opts.env ?? { AOS_URL: ORIGIN, AOS_AGENT_ID: "agent-1" });
   const w = { clock, down: opts.down ?? false, inbox: [] as string[], log: [] as string[], calls: [] as string[], headers: {}, reason: "", submitted: [] as string[], let: () => {} };
@@ -23,7 +23,7 @@ function world(on: On, opts: { env?: Record<string, string>; claims?: Record<str
       if (body.after !== 0 || !w.inbox.length) await clock.sleep(25_000);
       return reply({ revision: 1, heartbeat: true, pending: w.inbox.length });
     }
-    if (path === "inbox") return reply({ messages: w.inbox.map((id) => ({ id, prompt: `prompt of ${id}` })) });
+    if (path === "inbox") return reply({ messages: w.inbox.map((id) => ({ id, prompt: `${opts.header ?? ""}prompt of ${id}` })) });
     w.headers = e.init?.headers ?? {};
     const [, id = "", action = ""] = path.split("/");
     w.log.push(`${action} ${id}`);
@@ -67,6 +67,21 @@ test("a message is claimed, submitted as the server wrote it and acked", async (
   expect(w.submitted).toEqual(["prompt of m1"]);
   expect(w.headers).toEqual({ "content-type": "application/json", origin: ORIGIN, "x-aos-agent-id": "agent-1" });
 });
+
+for (const [name, header, reminded] of [
+  ["another agent's message", "[Agentic OS message m1 from 91ce3a70]\n", true],
+  ["the user's own message", "[Agentic OS message m1 from user]\n", false],
+  ["a room post", '[Agentic OS room "crew" · post 3 from @lead]\n', false],
+] as const)
+  test(`${name} ${reminded ? "asks" : "does not ask"} to open with the user's own request`, async ($, on) => {
+    const w = world(on, { header });
+    w.inbox = ["m1"];
+    await $.session.start(start);
+    await w.clock.settle();
+    const [text = ""] = w.submitted;
+    expect(text.startsWith(`${header}prompt of m1`)).toBe(true);
+    expect(/how their own latest request stands[^\n]*$/.test(text)).toBe(reminded);
+  });
 
 test("a message another taker claimed is skipped", async ($, on) => {
   const w = world(on, { claims: { m1: 409 } });

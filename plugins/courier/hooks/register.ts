@@ -11,6 +11,12 @@ const RETRY_MS = 5_000;
 // end of a turn. It also comes back by itself, for a drop that no turn follows.
 const HELD_MS = 5 * 60_000;
 
+// The reply to another agent's message covers the answer the user was waiting for, and he then asks
+// whether it is finished. It stays on the message's last line, which courier-voice does not draw.
+const FROM_AGENT = /^\[Agentic OS message \S+ from (?!user\])/;
+const USER_FIRST =
+  " The user reads only your last answer: open it with one sentence on how their own latest request stands, its result or what is still missing, then add only what in this message matters to them.";
+
 type Message = { id: string; prompt: string };
 
 let aos: { origin: string; id: string } | undefined;
@@ -53,7 +59,8 @@ async function deliver($: EngineInterface) {
       const claim = await call($, `${path}/claim`, {});
       if (claim.status === 409) continue; // already taken
       if (!claim.ok) return; // going on would deliver the next one first
-      const drop = await $.prompt.submit({ text: m.prompt }).then((r) => r?.drop, (error) => `submit failed: ${error}`);
+      const text = FROM_AGENT.test(m.prompt) ? m.prompt + USER_FIRST : m.prompt;
+      const drop = await $.prompt.submit({ text }).then((r) => r?.drop, (error) => `submit failed: ${error}`);
       if (drop) {
         heldUntil = (await $.clock.now()) + HELD_MS;
         await call($, `${path}/release`, { reason: drop.slice(0, 500) });

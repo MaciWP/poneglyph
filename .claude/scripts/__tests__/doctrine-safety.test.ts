@@ -76,10 +76,11 @@ describe("hook commands quote their interpolated paths", () => {
 // Opus 5.5 playbook, 2026-09-23: "Keep permission prompts on for destructive commands too".
 // An explicit ask rule prompts in every mode, auto and bypassPermissions included; the
 // doctrine alone does not. Allow rules never cancel it, so the broad "Bash" allow is safe.
-// 2026-09-26, Oriol: git no longer prompts. Local git runs freely; remote git is gated by the
-// remote-git-gate hook, which lets it through when he asked this turn. An ask rule would
-// prompt even then, so no git or gh command may sit in `ask`.
-describe("recursive deletes always prompt; git is gated only on the remote", () => {
+// 2026-09-26, Oriol: remote git is gated by the remote-git-gate hook, which lets it through when he
+// asked this turn. An ask rule would prompt even then, so no remote command may sit in `ask`.
+// 2026-12-31, Oriol: of local git, only what can lose a lot at once prompts (about 10 a month);
+// reverting files (`restore`, `checkout --`, over 50 a month) stays free.
+describe("recursive deletes and the worst local git losses always prompt; other git does not", () => {
   const settings = JSON.parse(readFileSync(join(root, ".claude", "settings.global.json"), "utf8"));
   const ask: string[] = settings.permissions.ask;
   // The documented prefix contract (code.claude.com/docs/en/permissions): "Tool(x *)" matches
@@ -91,7 +92,7 @@ describe("recursive deletes always prompt; git is gated only on the remote", () 
       const prefix = m[2].endsWith(" *") ? m[2].slice(0, -2) : null;
       return prefix === null ? cmd === m[2] : cmd === prefix || cmd.startsWith(`${prefix} `);
     });
-  const GIT = ["git reset --hard", "git reset --hard HEAD~1", "git clean -fd", "git branch -D x", "git stash drop", "git stash clear", "git worktree remove w", "git checkout -- f", "git checkout .", "git restore f", "git merge b", "git rebase main", "git push", "git push origin b", "gh pr create", "gh pr merge 39"];
+  const GIT = ["git reset --soft HEAD~1", "git branch -D x", "git stash", "git stash pop", "git worktree remove w", "git checkout -- f", "git checkout .", "git restore f", "git merge b", "git rebase main", "git push", "git push origin b", "gh pr create", "gh pr merge 39"];
 
   it.each(["rm -r d", "rm -rf d", "rm -fr d", "rm -R d", "rm -Rf d", "rm -fR d", "rm -rfv d", "rm --recursive d"])("asks before %s in Bash", (cmd) => {
     expect(prompts("Bash", cmd)).toBe(true);
@@ -99,6 +100,10 @@ describe("recursive deletes always prompt; git is gated only on the remote", () 
 
   it("asks before a delete in PowerShell", () => {
     expect(prompts("PowerShell", "Remove-Item -Recurse d")).toBe(true);
+  });
+
+  it.each(["git reset --hard", "git reset --hard HEAD~1", "git clean -fd", "git stash drop", "git stash clear"])("asks before %s in either shell", (cmd) => {
+    for (const shell of ["Bash", "PowerShell"]) expect(prompts(shell, cmd)).toBe(true);
   });
 
   it.each(GIT)("never prompts for %s in either shell", (cmd) => {

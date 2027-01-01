@@ -1,12 +1,12 @@
 {
-  "takenAt": "2026-12-30",
+  "takenAt": "2026-12-31",
   "alwaysLoaded": {
-    "CLAUDE.md": 7763,
+    "CLAUDE.md": 7923,
     "output-styles/poneglyph.md": 3641,
     "skills: description + when_to_use": 154
   },
   "informative": {
-    "installed plugins: description + when_to_use (this machine)": 6029,
-    "memory-global/MEMORY.md (this machine)": 1024
+    "installed plugins: description + when_to_use (this machine)": 5211,
+    "memory-global/MEMORY.md (this machine)": 405
   }
 }

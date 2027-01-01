@@ -2,6 +2,7 @@ import type { EngineInterface, Register } from "claude-code";
 import {
   applyTaskStates,
   assembleHandoff,
+  cleanTitle,
   CLEAR_TIMEOUT_MS,
   scanCompactBoundaries,
   releasedTaskIds,
@@ -12,8 +13,12 @@ import {
   evaluateTriggers,
   newPlanTitle,
   chainTitle,
+  handedMessage,
+  handedTitle,
+  formatUserWords,
   handoffHeading,
   handoffPaths,
+  inheritedRules,
   handoffWriterPrompt,
   isHandoffRequest,
   logDetail,
@@ -29,9 +34,12 @@ import {
   staleInstall,
   staleMessage,
   triggerLabel,
+  userWordsReader,
   validateHandoffDoc,
+  type Handed,
   type ResumeInfo,
   type TriggerReason,
+  type UserWords,
   type WorkboardSnapshot,
   type WorkboardTask,
 } from "./core.ts";
@@ -41,6 +49,11 @@ const LIVE_AGENT = new Set(["pending", "running", "waiting"]);
 // One title for a whole chain of handoffs: the session's own (a /rename) or the first writer's.
 // ponytail: one key per titled session is never pruned; prune when $.store keys pass a few thousand.
 const titleKey = (id: string) => `title:${id}`;
+// Where a session was handed off to. While its /clear is on the way, `back`: the name it goes back
+// to if nobody takes the work over.
+const handedKey = (id: string) => `handed:${id}`;
+// The document a session started from, whose rules its own handoff carries on.
+const sourceKey = (id: string) => `source:${id}`;
 
 type PendingResume = ResumeInfo & {
   doc: string;
@@ -49,6 +62,8 @@ type PendingResume = ResumeInfo & {
   planTitles?: string[];
   // The last turn the document covers: a /clear after a later one must not resume from it.
   turn: number;
+  // The old session carries the "(traspasada)" name, which /clear copies to the new one.
+  renamed?: boolean;
   // The /clear landed, and the resume message is on its way to the new session.
   cleared?: boolean;
 };
@@ -108,6 +123,73 @@ let draftToastShown = false;
 let lastIdle = "idle";
 const touchedFiles = new Set<string>();
 let failedCalls: string[] = [];
+
+// A reload of the mod's code starts from empty variables in a session that goes on: its
+// compactions, files and waits would be forgotten. The host keeps this across a reload, and not
+// across a restart, whose past compactions are not this run's.
+type Memory = {
+  session: string;
+  cursor: TranscriptCursor | null;
+  boundaryIds: string[];
+  compactions: number;
+  previousPlan: WorkboardSnapshot | null;
+  handedOffPlan: string[];
+  requestedText: string | null;
+  backgroundTasks: string[];
+  wakeupPending: boolean;
+  turnsSinceReset: number;
+  cooldownUntilMs: number;
+  pendingReasons: TriggerReason[];
+  touchedFiles: string[];
+  failedCalls: string[];
+};
+
+/** Leaves the memory for the copy a reload is about to load. */
+async function keepMemory($: EngineInterface) {
+  const memory: Memory = {
+    session: sessionId,
+    cursor,
+    boundaryIds: [...boundaryIds],
+    compactions,
+    previousPlan,
+    handedOffPlan,
+    requestedText,
+    backgroundTasks: [...backgroundTasks],
+    wakeupPending,
+    turnsSinceReset,
+    cooldownUntilMs,
+    pendingReasons: [...new Set([...pendingReasons, ...retryReasons])],
+    touchedFiles: [...touchedFiles],
+    failedCalls,
+  };
+  await $.state
+    .set({ plugin: "handoff", key: "memory" }, memory)
+    .catch((err) => appendLog($, { ev: "memory-missing", reason: logDetail(err) }));
+}
+
+/** Takes what the copy before this reload left, once. Another version may have written it. */
+async function restoreMemory($: EngineInterface) {
+  const held = (await $.state.get({ plugin: "handoff", key: "memory" })).value as Partial<Memory> | null | undefined;
+  if (!held) return;
+  await $.state.set({ plugin: "handoff", key: "memory" }, null);
+  if (!sessionId || held.session !== sessionId) return;
+  cursor = held.cursor ?? null;
+  for (const id of held.boundaryIds ?? []) boundaryIds.add(id);
+  compactions = held.compactions ?? 0;
+  previousPlan = held.previousPlan ?? null;
+  handedOffPlan = held.handedOffPlan ?? [];
+  requestedText = held.requestedText ?? null;
+  for (const id of held.backgroundTasks ?? []) backgroundTasks.add(id);
+  wakeupPending = held.wakeupPending ?? false;
+  turnsSinceReset = held.turnsSinceReset ?? COOLDOWN_TURNS;
+  cooldownUntilMs = held.cooldownUntilMs ?? 0;
+  pendingReasons = held.pendingReasons ?? [];
+  for (const file of held.touchedFiles ?? []) touchedFiles.add(file);
+  failedCalls = held.failedCalls ?? [];
+  // The turn that ended just before the reload may not have been evaluated.
+  countDirty = true;
+  await appendLog($, { ev: "memory-restored", compactions, files: touchedFiles.size });
+}
 
 function armCooldown(now: number) {
   turnsSinceReset = 0;
@@ -376,6 +458,8 @@ async function followSession($: EngineInterface) {
   }
   // Each log row after this one counts afresh, so the report can sum a session left and re-entered.
   await appendLog($, { ev: "follow", via: ended ?? "id" });
+  // Outside whatever hook asked to follow: a command runs only once that hook is done.
+  if (ended !== "clear") background($, "handed", () => noteHanded($, id));
 }
 
 async function readWorkboard($: EngineInterface, id: string): Promise<WorkboardSnapshot | null> {
@@ -410,6 +494,39 @@ async function renameSession($: EngineInterface, title: string) {
   if (id) await $.store.set(titleKey(id), title).catch(() => {});
 }
 
+async function readHanded($: EngineInterface, id: string) {
+  const value = (await $.store.get(handedKey(id)).catch(() => undefined)) as Partial<Handed & { back: string }> | null | undefined;
+  return value && typeof value === "object" ? value : null;
+}
+
+/** Tells the person that this session was handed off, and where its work goes on now. */
+async function noteHanded($: EngineInterface, id: string) {
+  const mark = await readHanded($, id);
+  if (!mark || (await $.session.id().catch(() => "")) !== id) return;
+  if (!mark.to) {
+    // Left between its new name and the /clear: nobody took the work over.
+    await $.store.delete(handedKey(id)).catch(() => {});
+    if (mark.back) await renameSession($, mark.back);
+    return;
+  }
+  let last = { ...mark, to: mark.to, title: mark.title ?? "", at: mark.at ?? "" };
+  // The session it went to may have been handed off as well.
+  for (const seen = new Set([id]); !seen.has(last.to); ) {
+    seen.add(last.to);
+    const next = await readHanded($, last.to);
+    if (next?.to) last = { ...last, to: next.to, title: next.title ?? last.title };
+  }
+  await appendLog($, { ev: "reopened", to: last.to }, id);
+  await tell($, handedMessage(last));
+}
+
+/** The new session has the work: the old one says so if it is opened again. */
+async function markHanded($: EngineInterface, pr: PendingResume, to: string) {
+  await $.store.set(handedKey(pr.session), { to, title: pr.title, at: pr.localTime }).catch(() => {});
+  await $.store.set(sourceKey(to), pr.path).catch(() => {});
+  await appendLog($, { ev: "handed-to", to, title: pr.title }, pr.session);
+}
+
 async function readGitMeta($: EngineInterface, root: string) {
   const run = (args: string[]) =>
     $.process.run(["git", "-C", root, ...args], { timeoutMs: 5000 }).catch(() => null);
@@ -422,6 +539,35 @@ async function readGitMeta($: EngineInterface, root: string) {
   const head = rev?.exitCode === 0 ? rev.stdout.trim() : ref?.exitCode === 0 && rev?.exitCode === 1 ? "unborn" : "unknown";
   const status = files?.exitCode === 0 ? files.stdout.trimEnd() : "";
   return { branch, head, status };
+}
+
+/** What the person wrote in this session, from its transcript: the session itself forgets it when it compacts. */
+async function readUserWords($: EngineInterface): Promise<{ section: string; count: number }> {
+  const path = (await $.session.info()).transcriptPath;
+  // Just after a /clear, session.info may still name the file of the session before.
+  if (!path || path === clearedPath) throw new Error("no transcript for this session");
+  const size = (await $.fs.stat(path)).size;
+  const read = userWordsReader();
+  const words: UserWords[] = [];
+  let offset = 0;
+  // Read whole however long it is: 93 MB took 0.3 s, and the writer takes twenty.
+  while (offset < size) {
+    const length = Math.min(size - offset, TRANSCRIPT_CHUNK);
+    const { base64 } = await $.fs.read(path, { as: "bytes", offset, length });
+    const bytes = Uint8Array.fromBase64(base64);
+    if (!bytes.length) break;
+    // Whole lines only; a line longer than the chunk is skipped.
+    const end = bytes.lastIndexOf(10) + 1 || bytes.length;
+    words.push(...read(new TextDecoder().decode(bytes.subarray(0, end))));
+    offset += end;
+  }
+  return { section: formatUserWords(words, path), count: words.length };
+}
+
+/** The rules of the document this session came from, or "". */
+async function readInheritedRules($: EngineInterface, id: string): Promise<string> {
+  const source = await $.store.get(sourceKey(id));
+  return typeof source === "string" ? inheritedRules(await $.fs.read(source)) : "";
 }
 
 type Written = { text: string; effort?: string } | { error: string };
@@ -474,6 +620,10 @@ async function resumeAfterClear($: EngineInterface, attempt: number, dest = "") 
     return;
   }
 
+  // The picker shows the chain's title instead of one guessed from the resume message. First of
+  // all, so a resume that fails does not leave the "(traspasada)" name /clear copied.
+  if (attempt === 0) await renameSession($, pr.title);
+
   const archive = await $.fs.read(pr.path).catch(() => "");
   if (archive !== pr.doc) {
     await dropPendingResume($, "archive-unavailable");
@@ -495,13 +645,10 @@ async function resumeAfterClear($: EngineInterface, attempt: number, dest = "") 
   if (Array.isArray(seen) && seen.some((m) => m.role === "user" && m.text.includes(marker))) {
     pendingResume = null;
     await appendLog($, { ev: "resume-duplicate-skipped", attempt, id: pr.id });
+    await markHanded($, pr, dest);
     return;
   }
-  // The picker shows the chain's title instead of one guessed from the resume message.
-  if (attempt === 0) {
-    await renameSession($, pr.title);
-    handedOffPlan = pr.planTitles ?? [];
-  }
+  if (attempt === 0) handedOffPlan = pr.planTitles ?? [];
 
   let dropReason = "";
   try {
@@ -513,6 +660,7 @@ async function resumeAfterClear($: EngineInterface, attempt: number, dest = "") 
   if (!dropReason) {
     pendingResume = null;
     await appendLog($, { ev: "resumed", attempt, id: pr.id, path: pr.path, workboardRestored: pr.workboardRestored });
+    await markHanded($, pr, dest);
     return;
   }
 
@@ -580,10 +728,25 @@ async function executeHandoff(
     const git = await readGitMeta($, root);
     const localTime = await localClock($, startedAt);
     const keptRaw = await $.store.get(titleKey(fromId)).catch(() => undefined);
-    const kept = typeof keptRaw === "string" ? keptRaw.trim() : "";
+    const named = typeof keptRaw === "string" ? keptRaw.trim() : "";
+    const kept = cleanTitle(named);
     // A plan switch is a new task: the writer names it afresh instead of repeating the chain's title.
     const fresh = reasons.includes("workboard-plan-switch");
-    const writerPrompt = handoffWriterPrompt(failedCalls, fresh ? "" : kept, workboard);
+    // Neither is worth losing the handoff for: without them it goes on, and the log says so.
+    const wordsAt = await $.clock.now();
+    const said = await readUserWords($).catch(async (err) => {
+      await log({ ev: "user-words-missing", reason: logDetail(err) });
+      return null;
+    });
+    if (said) await log({ ev: "user-words", n: said.count, ms: (await $.clock.now()) - wordsAt });
+    const rules = await readInheritedRules($, fromId).catch(async (err) => {
+      await log({ ev: "rules-missing", reason: logDetail(err) });
+      return "";
+    });
+    const writerPrompt = handoffWriterPrompt(failedCalls, fresh ? "" : kept, workboard, {
+      words: said?.count ? said.section : "",
+      rules,
+    });
     await log({ ev: "writer-start", reasons });
     await checkInstalledVersion($);
     const restart = !stale
@@ -611,9 +774,9 @@ async function executeHandoff(
     }
 
     const semantic = parseSemanticSections(written.text);
-    const named = chainTitle(semantic, kept, fresh);
-    if (named.changed) await log({ ev: "title-changed" });
-    const heading = { ...handoffHeading(semantic), title: named.title };
+    const chain = chainTitle(semantic, kept, fresh);
+    if (chain.changed) await log({ ev: "title-changed" });
+    const heading = { ...handoffHeading(semantic), title: chain.title };
     // The writer saw the results: its corrections reach the document and the restored board alike.
     const corrected = applyTaskStates(workboard, semantic["Task states"]);
     if (corrected.fixed || corrected.unread || corrected.refused) {
@@ -626,6 +789,7 @@ async function executeHandoff(
       [...touchedFiles],
       git.status,
       workboard,
+      said?.section,
     );
     const check = validateHandoffDoc(doc);
     if (!check.ok) {
@@ -660,14 +824,33 @@ async function executeHandoff(
     };
     // The last await before the clear: a session left while the handoff was written gets
     // neither the clear nor the resume.
-    const idle = await isIdle($);
-    if (await moved()) {
-      await abortMoved("clear");
-      return;
-    }
-    if (idle !== "idle" || turn !== turnSequence) {
+    const blocked = async (stage: string) => {
+      const idle = await isIdle($);
+      if (await moved()) {
+        await abortMoved(stage);
+        return true;
+      }
+      if (idle === "idle" && turn === turnSequence) return false;
       pendingReasons = reasons;
       await log({ ev: "deferred", why: idle === "idle" ? "working" : idle, reasons, ...waitingOn(idle) });
+      return true;
+    };
+    if (await blocked("clear")) return;
+    // Only the current session can be renamed, so before the clear. The mark comes first: if this
+    // session is left halfway, it takes its name back when it is opened again (noteHanded).
+    const earlier = await readHanded($, fromId);
+    const back = named || staged.title;
+    await $.store.set(handedKey(fromId), { back }).catch(() => {});
+    await renameSession($, handedTitle(staged.title));
+    staged.renamed = true;
+    const undoName = async () => {
+      staged.renamed = false;
+      if (await moved()) return;
+      await renameSession($, back);
+      await (earlier ? $.store.set(handedKey(fromId), earlier) : $.store.delete(handedKey(fromId))).catch(() => {});
+    };
+    if (await blocked("rename")) {
+      await undoName();
       return;
     }
     pendingResume = staged;
@@ -701,6 +884,7 @@ async function executeHandoff(
         clearError: clearError || undefined,
         ms: (await $.clock.now()) - startedAt,
       });
+      await undoName();
       await tell($, `Handoff listo (${paths.archive}), pero no he podido limpiar la sesión. Escribe /clear para retomar.`);
       return;
     }
@@ -914,6 +1098,8 @@ async function reloadIfStale($: EngineInterface) {
   if (!marked) return warnRestart($, "store");
   await appendLog($, { ev: "reload-requested", running, installed });
   toast($, reloadingMessage(running, installed));
+  // This mod's own hook does not hear the command it runs itself.
+  await keepMemory($);
   await $.command.run({ command: "reload-plugins" }).catch((err) => warnRestart($, `failed: ${logDetail(err)}`));
 }
 
@@ -925,6 +1111,8 @@ async function activate($: EngineInterface, cwd: string) {
   model = await $.session.model().catch(() => undefined);
   await refreshCompactWindow($);
   await appendLog($, { ev: "active" });
+  await restoreMemory($).catch((err) => appendLog($, { ev: "memory-missing", reason: logDetail(err) }));
+  background($, "handed", () => noteHanded($, sessionId));
   await checkInstalledVersion($);
   await scanTranscript($);
   // A compaction between turns (a manual /compact) and a handoff waiting for the session to
@@ -958,6 +1146,11 @@ export const register: Register = (on) => {
     if (id && title) await $.store.set(titleKey(id), title).catch(() => {});
     else if (id) await $.store.delete(titleKey(id)).catch(() => {});
     return r;
+  });
+
+  on("command.run", { command: "reload-plugins" }, async ($, e, next) => {
+    if (active) await keepMemory($);
+    return next(e);
   });
 
   on("session.start", async ($, e, next) => {
@@ -998,7 +1191,9 @@ export const register: Register = (on) => {
       // Only a clear of the session the handoff was written in resumes it.
       if (pendingResume && pendingResume.session === e.sessionId && pendingResume.turn !== turnSequence) {
         // A /clear queued behind a turn the document never saw.
-        const { path } = pendingResume;
+        const { path, title, renamed } = pendingResume;
+        // The new session copied the "(traspasada)" name; the old one takes its own back when opened.
+        if (renamed) $.clock.after(150, () => background($, "rename", () => renameSession($, title)));
         background($, "resume", async () => {
           await dropPendingResume($, "work-continued");
           await tell($, `No retomo el handoff: hubo un turno después de escribirlo. La conversación sigue en /resume, y el documento en ${path}.`);

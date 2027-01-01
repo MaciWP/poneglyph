@@ -18,6 +18,9 @@ describe("isSensitivePath", () => {
   it("reads absolute, nested and upper-case names, and lets ordinary files through", () => {
     for (const path of ["/w/.env", "/w/apps/api/.env.local", "/w/certs/Key.PEM", "/other/.aws/credentials", "../secrets/a.json", "client_secret.json"]) expect(isSensitivePath(path, "/w")).toBe(true);
     for (const path of ["src/app.ts", "/w/.envrc", "environment.py", "src/client_secret.ts", "docs/.env.example"]) expect(isSensitivePath(path, "/w")).toBe(false);
+    // An SSH key counts from inside its folder too; the rest of `.ssh` stays readable.
+    expect(isSensitivePath("id_ed25519", "/home/me/.ssh")).toBe(true);
+    for (const path of ["/home/me/.ssh/config", "/home/me/.ssh/known_hosts", "src/id_map.ts"]) expect(isSensitivePath(path, "/w")).toBe(false);
     // A project that lives under a folder with such a name is not itself sensitive.
     expect(isSensitivePath("/home/secrets/app/src/a.ts", "/home/secrets/app")).toBe(false);
   });

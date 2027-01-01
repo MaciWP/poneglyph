@@ -69,6 +69,8 @@ type WorldOpts = {
   echoSubmits?: boolean;
   clockFault?: boolean;
   renameFault?: boolean;
+  /** What happens while the session takes its "(traspasada)" name. */
+  duringHandedRename?: "draft" | "leave";
   /** `/reload-plugins` is refused (hot reloading turned off). */
   reloadFault?: boolean;
   /** The version the plugin registry lists beside the running copy; absent, no registry. */
@@ -84,6 +86,9 @@ type WorldOpts = {
   /** The person leaves the session during evaluation, verification or the resume. */
   leaveDuring?: { at: "scan" | "verify" | "id-after-verify" | "read-resume"; how: "clear" | "silent-resume" };
 };
+
+// The names given to live sessions, without the one each handed-off session is left with.
+const names = (w: { commands: string[] }) => w.commands.filter((c) => c.startsWith("rename") && !c.endsWith("(traspasada)"));
 
 const TRANSCRIPT_DIR = "/home/me/.claude/projects/-work-project";
 const boundaryRow = (uuid: string) => JSON.stringify({ type: "system", subtype: "compact_boundary", uuid, compactMetadata: { trigger: "auto" } });
@@ -114,6 +119,13 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
   });
   on("store.delete", (_, e) => (store.delete(e.key), { value: undefined }));
   on("store.keys", () => ({ value: [...store.keys()] }));
+  // What the host keeps for the session across a reload of the mod's code.
+  let hostMemory: unknown;
+  on("state.get", () => ({ value: { value: hostMemory, version: 1 } as never }));
+  on("state.set", (_, e) => {
+    hostMemory = JSON.parse(JSON.stringify(e.value));
+    return { value: { isSet: true, version: 2 } };
+  });
   let draft = opts.draft ?? "";
   let dropsLeft = opts.submitDrops ?? 0;
   let clearCalls = 0;
@@ -223,6 +235,11 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
     commands.push(`${e.command} ${e.args}`.trim());
     if (e.command === "rename" && opts.renameFault) throw new Error("unknown command: rename");
     if (e.command === "reload-plugins" && opts.reloadFault) throw new Error("hot-reloading is off in this session");
+    if (e.command === "rename" && e.args.endsWith("(traspasada)")) {
+      if (opts.duringHandedRename === "draft") draft = "espera, una cosa más";
+      if (opts.duringHandedRename === "leave") sessionId = "s7";
+      opts.duringHandedRename = undefined;
+    }
     if (e.command !== "clear") return { text: "" };
     clearCalls++;
     if (opts.clearBehavior === "throw") throw new Error("unknown command: clear");
@@ -241,10 +258,19 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
   let manifestVersion = "0.2.10";
   on("fs.stat", async (_, e) => {
     await clearOnce("scan");
+    if (huge) return { value: { kind: "file" as const, size: huge.size, mtimeMs: NOW } as never };
     const text = transcripts.get(e.path);
     if (text === undefined) throw new Error(`ENOENT: ${e.path}`);
     return { value: { kind: "file" as const, size: new TextEncoder().encode(text).length, mtimeMs: NOW } as never };
   });
+  // A transcript too big to hold: `text` sits at byte `at`, and each read ends a line.
+  let huge: { size: number; at: number; text: string } | null = null;
+  const blank = new Map<string, string>();
+  const hugeChunk = (length: number, text: string) => {
+    const key = `${length}:${text}`;
+    if (!blank.has(key)) blank.set(key, btoa(`${text}${" ".repeat(length - text.length - 1)}\n`));
+    return blank.get(key)!;
+  };
   const docReads: string[] = [];
   on("fs.read", async (_, e) => {
     if (e.path.endsWith(".md")) {
@@ -258,6 +284,11 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
         throw new Error("EIO: simulated read failure");
       }
       if (bytesReadsBeforeFail > 0) bytesReadsBeforeFail--;
+      if (huge) {
+        const [start, length] = [e.offset ?? 0, e.length ?? 0];
+        const here = start <= huge.at && huge.at < start + length;
+        return { value: { base64: here ? hugeChunk(length, huge.text) : hugeChunk(length, "") } as never };
+      }
       const bytes = new TextEncoder().encode(transcripts.get(e.path) ?? "");
       const from = e.offset ?? 0;
       return { value: { base64: toBase64(bytes.subarray(from, from + (e.length ?? bytes.length))) } as never };
@@ -376,8 +407,12 @@ function world(testEngine: Engine, on: On, opts: WorldOpts = {}) {
     agents,
     forkCalls: () => forkCalls,
     storedKeys: () => [...store.keys()],
+    stored: (key: string) => store.get(key),
     /** A value already in the store when the mod loads (one a previous copy left). */
     seed: (key: string, value: unknown) => store.set(key, value),
+    hugeTranscript: (size: number, at: number, text: string) => (huge = { size, at, text }),
+    hostMemory: () => hostMemory as Record<string, unknown> | null | undefined,
+    seedHostMemory: (value: unknown) => (hostMemory = value),
     clearCalls: () => clearCalls,
     sessionId: () => sessionId,
     install: (version: string) => {
@@ -1322,7 +1357,8 @@ test("the successor reads its own archive and no copy shared by the project is w
   expect(w.chmods).toContain(archive);
   expect(w.docReads).toEqual([archive]);
   expect(w.nativeWrites.some((path) => path.includes("/handoff.md"))).toBe(false);
-  expect(w.storedKeys()).toEqual([]);
+  // Only what this session keeps under its own id.
+  expect(w.storedKeys()).toEqual(["handed:s1", "title:s1"]);
   await w.clock.advance(250);
   await w.clock.settle();
   const read = w.submits[0]?.match(/lee `([^`]+)`/)?.[1] ?? "";
@@ -1415,13 +1451,121 @@ test("a person sees what each handoff is: a toast while writing, a titled docume
   expect(doc).toContain("\n# Parser de facturas en billing.ts\n\n> Se arregla el redondeo del parser de facturas. Falta su test.\n\nHandoff del 10/12 15:00 · sesión s1 · motivo: lo pediste · id 2026-12-10T14-00-00-");
   expect(w.commands).toContain("rename Parser de facturas en billing.ts");
   expect(w.storedKeys()).toContain("title:s2");
-  expect(w.commands.indexOf("clear")).toBeLessThan(w.commands.findIndex((c) => c.startsWith("rename")));
+  expect(w.commands.indexOf("clear")).toBeLessThan(w.commands.indexOf("rename Parser de facturas en billing.ts"));
   expect(w.submits).toHaveLength(1);
   const [first, summary, marker] = w.submits[0]!.split("\n");
   expect(first).toBe("Retomando «Parser de facturas en billing.ts» (10/12 15:00, desde la sesión s1, motivo: lo pediste).");
   expect(summary).toBe("Se arregla el redondeo del parser de facturas. Falta su test.");
   expect(marker).toMatch(/^Handoff 2026-12-10T14-00-00-\d{3}-s1\.$/);
   expect(logOf(w, "s1")).toContain('"title":"Parser de facturas en billing.ts"');
+});
+
+test("the session left behind is named (traspasada) just before the clear, and the new one keeps the clean title", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { forkAnswer: `## Title\nParser de facturas\n${VALID_SEMANTIC}` });
+  await $.session.start(START);
+  for (let i = 0; i < 2; i++) {
+    await w.submitUser("/handoff");
+    await w.clock.advance(300);
+    await w.clock.settle();
+  }
+  const each = ["rename Parser de facturas (traspasada)", "clear", "rename Parser de facturas"];
+  expect(w.commands).toEqual([...each, ...each]);
+  expect(w.prompts[1]).not.toContain("traspasada");
+  expect(docOf(w)).not.toContain("traspasada");
+  expect(logOf(w, "s1")).toContain('"ev":"handed-to","to":"s2","title":"Parser de facturas"');
+});
+
+test("a session already handed off says so when it comes back, and names the last of its chain", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { forkAnswer: `## Title\nVisor\n${VALID_SEMANTIC}` });
+  await $.session.start(START);
+  for (let i = 0; i < 2; i++) {
+    await w.submitUser("/handoff");
+    await w.clock.advance(300);
+    await w.clock.settle();
+  }
+  expect(w.toasts.join()).not.toContain("ya se traspasó");
+  const before = w.commands.length;
+  w.resumeTo("s1", 0);
+  await w.clock.advance(15_000);
+  await w.clock.settle();
+  const notice = "Esta conversación ya se traspasó (10/12 15:00). Sigue en «Visor» (s3).";
+  expect(w.toasts.filter((t) => t === notice)).toHaveLength(1);
+  expect(w.notifies).toContain(notice);
+  expect(logOf(w, "s1")).toContain('"ev":"reopened","to":"s3"');
+  // Told once, and nothing else changes: it can be used.
+  await w.clock.advance(45_000);
+  expect(w.toasts.filter((t) => t === notice)).toHaveLength(1);
+  expect(w.commands).toHaveLength(before);
+  // The last one is nobody's past.
+  w.resumeTo("s3", 0);
+  await w.clock.advance(15_000);
+  expect(logOf(w, "s3")).not.toContain("reopened");
+});
+
+test("a session AOS or the person relaunches with --resume is told at its start", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  w.seed("handed:s1", { to: "s2", title: "Visor", at: "27/12 20:12" });
+  await $.session.start(START);
+  await w.clock.settle();
+  expect(w.toasts).toContain("Esta conversación ya se traspasó (27/12 20:12). Sigue en «Visor» (s2).");
+});
+
+for (const clearBehavior of ["throw", "noop"] as const)
+  test(`a /clear that does not run (${clearBehavior}) gives the session its name back`, { plugins: SIBLINGS }, async ($, on) => {
+    const w = world($, on, { clearBehavior });
+    await $.session.start(START);
+    await $.command.run({ command: "rename", args: "Mi nombre" } as never);
+    await w.submitUser("/handoff");
+    await w.clock.advance(60_000);
+    await w.clock.settle();
+    expect(w.commands).toEqual(["rename Mi nombre", "rename Mi nombre (traspasada)", "clear", "rename Mi nombre"]);
+    expect(w.stored("title:s1")).toBe("Mi nombre");
+    expect(w.storedKeys()).not.toContain("handed:s1");
+  });
+
+test("a draft started while the session is renamed stops the clear and gives the name back", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { duringHandedRename: "draft" });
+  await $.session.start(START);
+  await $.command.run({ command: "rename", args: "Mi nombre" } as never);
+  await w.submitUser("/handoff");
+  await w.clock.advance(300);
+  await w.clock.settle();
+  expect(w.clearCalls()).toBe(0);
+  expect(w.commands.at(-1)).toBe("rename Mi nombre");
+  expect(logOf(w, "s1")).toContain('"ev":"deferred","why":"draft"');
+  expect(w.storedKeys()).not.toContain("handed:s1");
+});
+
+test("a session left while it is renamed gets its name back when it returns", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { duringHandedRename: "leave" });
+  await $.session.start(START);
+  await $.command.run({ command: "rename", args: "Mi nombre" } as never);
+  await w.submitUser("/handoff");
+  await w.clock.advance(300);
+  await w.clock.settle();
+  expect(w.clearCalls()).toBe(0);
+  expect(w.commands.at(-1)).toBe("rename Mi nombre (traspasada)");
+  await w.clock.advance(15_000);
+  w.resumeTo("s1", 0);
+  await w.clock.advance(15_000);
+  await w.clock.settle();
+  expect(w.commands.at(-1)).toBe("rename Mi nombre");
+  expect(w.toasts.join()).not.toContain("ya se traspasó");
+  expect(w.storedKeys()).not.toContain("handed:s1");
+});
+
+test("a new session whose resume fails keeps the clean title, not the (traspasada) one /clear copied", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { leaveDuring: { at: "read-resume", how: "silent-resume" } });
+  await $.session.start(START);
+  await $.command.run({ command: "rename", args: "Mi nombre" } as never);
+  await w.submitUser("/handoff");
+  await w.clock.advance(300);
+  await w.clock.settle();
+  expect(w.submits).toHaveLength(0);
+  expect(w.commands.at(-1)).toBe("rename Mi nombre");
+  expect(w.stored("title:s2")).toBe("Mi nombre");
+  // Nobody took the work over: the old one is not marked as handed off.
+  expect(logOf(w, "s1")).not.toContain("handed-to");
 });
 
 test("a chain of handoffs keeps its title while the task is the same: no time or handoff label in the name", { plugins: SIBLINGS }, async ($, on) => {
@@ -1441,7 +1585,7 @@ test("a chain of handoffs keeps its title while the task is the same: no time or
   }
   expect(w.submits).toHaveLength(3);
   expect(w.prompts.at(-1)).toContain("the session is titled «Parser de facturas en billing.ts»");
-  expect(w.commands.filter((c) => c.startsWith("rename"))).toEqual(Array(3).fill("rename Parser de facturas en billing.ts"));
+  expect(names(w)).toEqual(Array(3).fill("rename Parser de facturas en billing.ts"));
   expect(docOf(w)).toContain("\n# Parser de facturas en billing.ts\n");
   expect(w.submits[2]).toStartWith("Retomando «Parser de facturas en billing.ts»");
   expect(w.submits[2]).toContain("Sigue el trabajo del parser y su test pendiente.");
@@ -1458,7 +1602,7 @@ test("a new task gets a new title, and the chain keeps that one", { plugins: SIB
   await w.submitUser("/handoff");
   await w.clock.advance(300);
   await w.clock.settle();
-  expect(w.commands.filter((c) => c.startsWith("rename"))).toEqual(["rename Parser de facturas en billing.ts", "rename Exportación CSV de clientes"]);
+  expect(names(w)).toEqual(["rename Parser de facturas en billing.ts", "rename Exportación CSV de clientes"]);
   expect(logOf(w, "s2")).toContain('"ev":"title-changed"');
   expect(logOf(w, "s1")).not.toContain('"ev":"title-changed"');
   opts.forkAnswer = VALID_SEMANTIC;
@@ -1466,7 +1610,7 @@ test("a new task gets a new title, and the chain keeps that one", { plugins: SIB
   await w.clock.advance(300);
   await w.clock.settle();
   expect(w.prompts.at(-1)).toContain("the session is titled «Exportación CSV de clientes»");
-  expect(w.commands.filter((c) => c.startsWith("rename")).at(-1)).toBe("rename Exportación CSV de clientes");
+  expect(names(w).at(-1)).toBe("rename Exportación CSV de clientes");
 });
 
 test("a plan switch the post-clear cooldown holds back renames the session without another handoff", { plugins: SIBLINGS }, async ($, on) => {
@@ -1523,12 +1667,12 @@ test("a resumed session that republishes the handed-off plan keeps its name", { 
   await completeTurn($, "t1");
   await w.clock.advance(2_300);
   await w.clock.settle();
-  const renames = w.commands.filter((c) => c.startsWith("rename")).length;
+  const renames = names(w).length;
   await setWorkboard($, { ...plan("Export", true, 1), sessionId: "s2" });
   await completeTurn($, "t2");
   await w.clock.advance(2_300);
   await w.clock.settle();
-  expect(w.commands.filter((c) => c.startsWith("rename"))).toHaveLength(renames);
+  expect(names(w)).toHaveLength(renames);
   expect(logOf(w, "s2")).not.toContain("plan-named");
 });
 
@@ -1585,7 +1729,7 @@ test("a dropped resume that still landed is never sent twice", { plugins: SIBLIN
   await w.clock.advance(6_500);
   await w.clock.settle();
   expect(w.submits).toHaveLength(1);
-  expect(w.commands.filter((c) => c.startsWith("rename"))).toHaveLength(1);
+  expect(names(w)).toHaveLength(1);
   expect(logOf(w, "s2")).toContain('"ev":"resume-duplicate-skipped","attempt":1');
   expect(logOf(w, "s2")).not.toContain('"ev":"resume-failed"');
 });
@@ -2038,4 +2182,158 @@ test("a checkout served in place that moves to another version is reloaded from 
   expect(logOf(w, "s1")).toContain('"ev":"stale-version","running":"0.2.10","installed":"0.2.12"');
   expect(logOf(w, "s1")).toContain('"ev":"reload-requested","running":"0.2.10","installed":"0.2.12"');
   expect(reloads(w)).toBe(2);
+});
+
+const userRow = (text: string) => JSON.stringify({ type: "user", timestamp: "2026-12-10T13:00:00.000Z", message: { role: "user", content: text } });
+const askHandoff = async ($: Engine, w: ReturnType<typeof world>) => {
+  await w.submitUser("/handoff");
+  await w.clock.advance(3_000);
+  await w.clock.settle();
+};
+
+test("what the person said before a compaction reaches the document and the writer, without secrets", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  w.appendTranscript(userRow('no toques agentic-os, password="two fake words"'));
+  w.compactInTranscript("c1");
+  w.appendTranscript(userRow("sigue"));
+  await $.session.start(START);
+  await w.clock.settle();
+  await askHandoff($, w);
+  const doc = docOf(w) ?? "";
+  expect(doc).toContain("## What the user said (verbatim)");
+  expect(doc).toContain("> no toques agentic-os");
+  expect(doc).toContain("> sigue");
+  expect(doc + w.prompts[0]).not.toContain("two fake words");
+  expect(w.prompts[0]).toContain("no toques agentic-os");
+  // The Team policy refuses a process call that carries session text.
+  expect(w.processInputs.join("\n")).not.toContain("agentic-os");
+  expect(w.clearCalls()).toBe(1);
+});
+
+test("a transcript that cannot be read does not stop the handoff, and the log says so", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  w.appendTranscript(userRow("no toques agentic-os"));
+  await $.session.start(START);
+  await w.clock.settle();
+  w.failBytesReadAfter(0);
+  await askHandoff($, w);
+  expect(w.clearCalls()).toBe(1);
+  expect(docOf(w)).not.toContain("What the user said");
+  expect([...w.written].filter(([path]) => path.endsWith(".jsonl")).map(([, text]) => text).join("")).toContain('"ev":"user-words-missing"');
+});
+
+test("a rule written in the first session reaches the writer of every later one", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  await $.session.start(START);
+  await w.clock.settle();
+  for (let n = 1; n <= 3; n++) {
+    await askHandoff($, w);
+    for (const turn of ["a", "b", "c"]) {
+      await startTurn($, `${n}${turn}`);
+      await completeTurn($, `${n}${turn}`);
+      await w.clock.advance(60_000);
+      await w.clock.settle();
+    }
+  }
+  expect(w.prompts).toHaveLength(3);
+  expect(w.prompts[0]).not.toContain("Rules inherited");
+  for (const later of w.prompts.slice(1)) {
+    expect(later).toContain("Rules inherited");
+    expect(later).toContain("Keep commits small.");
+  }
+});
+
+test("a transcript longer than one read is read whole, with a message in each part", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  w.appendTranscript(userRow("orden del principio"));
+  w.appendTranscript(JSON.stringify({ type: "assistant", message: { content: "x".repeat(4 * 1024 * 1024) } }));
+  w.appendTranscript(userRow("orden del final"));
+  await $.session.start(START);
+  await w.clock.settle();
+  await askHandoff($, w);
+  expect(docOf(w)).toContain("> orden del principio");
+  expect(docOf(w)).toContain("> orden del final");
+});
+
+test("/reload-plugins hands the mod's memory to the copy it loads", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  await $.session.start(START);
+  await w.clock.settle();
+  await startTurn($, "t1");
+  await $.tool.call({ tool: "Edit", file_path: "/work/project/src/app.ts", old_string: "a", new_string: "b" } as never);
+  await $.tool.call({ tool: "Bash", command: "bad test" } as never);
+  await $.tool.call({ tool: "Bash", command: "bg-job" } as never);
+  await completeTurn($, "t1");
+  w.compactInTranscript("c1");
+  await w.clock.advance(20_000);
+  await w.clock.settle();
+  await $.command.run({ command: "reload-plugins", args: "" } as never);
+  expect(w.hostMemory()).toMatchObject({
+    session: "s1",
+    compactions: 1,
+    touchedFiles: ["/work/project/src/app.ts"],
+    backgroundTasks: ["bg-1"],
+  });
+  expect(JSON.stringify(w.hostMemory())).toContain("Bash(bad test)");
+});
+
+test("a reloaded copy goes on counting: the second compaction hands off, with the files of before", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { priorBoundaries: 1 });
+  w.seedHostMemory({ session: "s1", compactions: 1, boundaryIds: ["old-0"], touchedFiles: ["/work/project/src/before.ts"], failedCalls: ["Bash(bad test): exit 2"] });
+  await $.session.start(START);
+  await w.clock.settle();
+  expect(w.hostMemory()).toBe(null);
+  w.compactInTranscript("c2");
+  await w.clock.advance(20_000);
+  await w.clock.settle();
+  expect(w.clearCalls()).toBe(1);
+  expect(docOf(w)).toContain("- `/work/project/src/before.ts`");
+  expect(w.prompts[0]).toContain("Bash(bad test): exit 2");
+});
+
+test("a compaction written while the mod reloads is still counted", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { priorBoundaries: 2 });
+  const path = "/home/me/.claude/projects/-work-project/s1.jsonl";
+  w.seedHostMemory({ session: "s1", compactions: 1, boundaryIds: ["old-0"], cursor: { path, offset: boundaryRow("old-0").length + 1 } });
+  await $.session.start(START);
+  await w.clock.settle();
+  await w.clock.advance(20_000);
+  await w.clock.settle();
+  expect(w.clearCalls()).toBe(1);
+});
+
+test("the memory of another session is never taken", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  w.seedHostMemory({ session: "s9", compactions: 2, touchedFiles: ["/work/project/src/other.ts"] });
+  await $.session.start(START);
+  await w.clock.settle();
+  await w.clock.advance(20_000);
+  await w.clock.settle();
+  expect(w.clearCalls()).toBe(0);
+  await askHandoff($, w);
+  expect(docOf(w)).not.toContain("other.ts");
+});
+
+test("the reload the mod asks for after an update hands over its memory too", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on, { installed: "0.2.10" });
+  await $.session.start(START);
+  await w.clock.settle();
+  w.compactInTranscript("c1");
+  await w.clock.advance(20_000);
+  await w.clock.settle();
+  w.install("0.2.11");
+  await w.clock.advance(30_000);
+  await w.clock.settle();
+  expect(reloads(w)).toBe(1);
+  expect(w.hostMemory()).toMatchObject({ session: "s1", compactions: 1 });
+});
+
+test("a message in the middle of a transcript of hundreds of MB is not skipped", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  w.appendTranscript(userRow("orden del principio"));
+  await $.session.start(START);
+  await w.clock.settle();
+  w.hugeTranscript(300 * 1024 * 1024, 100 * 1024 * 1024, `${userRow("orden de en medio")}\n`);
+  await askHandoff($, w);
+  expect(docOf(w)).toContain("> orden de en medio");
 });

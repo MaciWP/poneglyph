@@ -75,6 +75,9 @@ orders a push or PR on Codex and agy when the previous answer closed offering it
 Subagents and runs another agent launched carry no order, and neither does an Agentic OS message or room
 post pasted into the session, unless it says `from user` (`ownWords` in `hooks/lib/transcript.ts`).
 `rm -r` without `-f` runs on Codex: the user's choice.
+On Claude every `rm -r` asks. `scripts/scratch-rm.ts` deletes without asking, and only below a session's scratchpad
+or build output Git ignores in the current repository, unless that repository denies `rm`. No rule names it: its
+own checks are the guard. It finds no scratchpad on Windows.
 
 The headless guard covers its existing command patterns. It does not prove
 authorization or intercept every worker surface. Native hook failures can fail
@@ -87,7 +90,7 @@ to simulate a warning. [Codex hooks](https://learn.chatgpt.com/docs/hooks).
 Grok uses camelCase input and a different denial response; its shell tool is
 `run_terminal_command`. Only PreToolUse blocks, and only its `additionalContext`
 reaches the model, after the tool has run; UserPromptSubmit and Stop output is
-dropped. Keep `[compat.claude] hooks = false` and install the native hook once.
+dropped. Remote git is always denied, as on FreeHand: the tool call carries no user message. Keep `[compat.claude] hooks = false` and install the native hook once.
 Other integrations remain independent.
 
 Codex has no `ask` answer for a hook: it marks the hook failed and lets the call run. The sync sets
@@ -115,12 +118,13 @@ For commands, agy keeps sync-codex's wrappers as `/name` skills. FreeHand gets
 skills of the enabled local plugins: their directories go into a manifest Poneglyph owns (`~/.gemini/poneglyph/skills.json`),
 and `~/.gemini/config/skills.json` gets one `inherits` entry to it, the user's own entries
 kept. `~/.gemini/antigravity-cli/settings.json` gets `usageIndicators: ["context", "quota",
-"reset"]` once, when the key is absent (agy draws them natively, no status-line process); a value
-the user set stays. With no command of the user's in `statusLine`, it also gets `scripts/agy-statusline.ts`, stacked
+"reset"]` (agy draws them natively, no status-line process) and `notifications: true` (a desktop notice when it
+waits or ends its turn), each once, when the key is absent; a value the user set stays. With no command of the user's in `statusLine`, it also gets `scripts/agy-statusline.ts`, stacked
 under the native bar: cost, running subagents and tasks. agy fails the sync when the
 AGENTS.md passes its 24,000-byte read limit. Both run commands without asking, so their shell gate
 also denies a skipped git hook, `rm -rf` (`recursiveRemoval`, a guard, not a boundary) and
-remote git without the user's order. agy's own permissions take no patterns, so its hook also
+remote git without the user's order. agy's own file permissions take a path, not a pattern (only
+`command(regex:…)` does), so its hook also
 keeps the sensitive files of Claude's `permissions.deny` (`hooks/lib/sensitive-paths.ts`) from the
 file tools and from the shell commands that print a file (`cat`, `head`, `grep`; `printedFiles` lists what
 passes). `rm -r` without `-f` answers `force_ask`: agy asks, refuses it in `-p`, and lets it run under
@@ -140,8 +144,8 @@ tier is denied unless the user's message names that model.
 Last probed on agy 1.6.7: a hook's non-zero exit does not block; hooks also run inside subagents, with
 their own `conversationId` and an empty `lastUserInput`; a subagent's report starts a turn with
 `invocationNum` 0 and the user's old message; `metadata.user_markdown` drew nothing in the terminal
-from PreInvocation, PostInvocation or Stop. On FreeHand 0.1.3 (source read, not run): `on_session_start`, `post_bash` and `post_turn`
-discard what a hook prints. FreeHand is an alpha: re-probe both after an update.
+from PreInvocation, PostInvocation or Stop. On FreeHand 0.2.2 (source read, not run): every event except `pre_bash`
+discards what a hook prints. FreeHand is an alpha: re-probe both after an update.
 ponytail: the prompt-router subagent is not installed in either; install it when a crew runs
 agy or FreeHand as its lead.
 

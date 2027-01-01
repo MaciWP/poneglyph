@@ -4,7 +4,7 @@
 // Why: permissions.ask rules prompted on every local revert (`git checkout -- f`) even in
 // bypass sessions, and an ask rule can never be silenced by an explicit request: "a matching ask
 // rule still prompts even when the hook returned allow" (code.claude.com/docs/en/permissions).
-// Oriol's contract: local git runs freely; `git push`, `gh pr create` and `gh pr merge` need his
+// Oriol's contract: local git runs freely, except the few losses in `permissions.ask`; `git push`, `gh pr create` and `gh pr merge` need his
 // this-turn ask (CLAUDE.md §Hard rules) and then run without a prompt. A force push or a remote
 // branch delete needs him to say so in words; a plain "haz push" does not cover it.
 //

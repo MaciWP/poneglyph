@@ -29,30 +29,54 @@ compaction events never reach an installed mod.
 
 1. A fork of the session writes the sections, in at most three minutes. The mod adds the files,
    Git state and plan, removes known secret formats and checks that no required section is empty.
+   It also copies what you said, word for word, from the transcript.
 2. The document goes to `~/.cache/poneglyph/handoff/<project>/<time>-<session>.md` with mode
    `0600`, and is read back. The newest 50 per project stay.
-3. `/clear` runs. The new session gets the chain's title, the open plan and a message that points
-   to the document.
+3. The session is renamed `<title> (traspasada)` and `/clear` runs. The new session gets the
+   chain's title, the open plan and a message that points to the document.
 
 A chain keeps one title: your `/rename`, or the first writer's, until the task changes.
+
+The session forgets most of your messages when it compacts; the transcript does not. So the mod
+copies them without a model: what you typed, also during a turn, your answers to questions, the
+comment you leave when rejecting a tool or a plan, and the text you give to a skill. Pastes,
+settings commands and messages from other agents stay out. Limits: 250 words per message and
+1,200 in all, the first message and then the latest. The document gives the transcript's path for
+the rest.
+
+The rules of a document reach the writer of the next one, so they survive a chain of handoffs.
+
+A session that was handed off says so when it is opened again, with the title and id of the last
+one in its chain. It is only a notice: you can go on there. A copy made with `/branch` has another
+id and gets none.
 
 ## When something fails
 
 - **Writer or file:** the session stays open and the log says why. The next turn tries once more,
   except for a request you typed. A second failure waits for the pause.
-- **`/clear`:** a notice gives the path, and your own `/clear` resumes. If another turn runs first,
-  the document is out of date: it stays on disk and nothing resumes from it.
-- **You change session, start a turn or write a draft meanwhile:** nothing is cleared.
+- **Your messages or the inherited rules cannot be read:** the handoff goes on without them, and
+  the log has a `user-words-missing` or `rules-missing` row.
+- **`/clear`:** the session takes its name back, a notice gives the path, and your own `/clear`
+  resumes. If another turn runs first, the document is out of date: it stays on disk and nothing
+  resumes from it.
+- **You change session, start a turn or write a draft meanwhile:** nothing is cleared, and the
+  session keeps its name. One you left at that moment takes it back when you open it again.
 - **A courier message arrives meanwhile:** it goes back to courier, which sends it again after the
   resumed session's first turn. Messages from other mods always go through.
 - **The resume message is refused:** two retries, after 1 and 5 seconds, never sent twice.
 
-Secret removal is by pattern, so it can miss one. The document gives context, never permission.
+Secret removal is by pattern, so it can miss one, and your copied messages may hold one you typed.
+The document gives context, never permission: an old "commit it" among your messages authorizes
+nothing in the new session.
 
 ## Updates
 
 A running terminal keeps the version it loaded. When the plugin registry lists a newer one and
 the session is idle, the mod runs `/reload-plugins` once; if that fails, it asks you to do it.
+
+A reload keeps what the mod had counted in the session: compactions, edited files, failed commands
+and what it was waiting for. A restart starts from zero. If that memory cannot be passed on, the log
+has a `memory-missing` row.
 
 ## Log and checks
 

@@ -33,7 +33,7 @@ How to work in any repository. The project's own instructions add to this and wi
 - **Authorship.** Author and committer stay the human git identity. No AI credit in commits or PRs unless the user asks this turn.
 - **Security.** Ask before anything that may weaken security or data integrity.
 - **Git hooks** are never skipped or disabled (`--no-verify`, `SKIP=`, `HUSKY=0`, `core.hooksPath`). Fix the cause of a failing one.
-- **Destructive operations.** Never run `rm -rf`, `reset --hard`, a force push, a migration or a schema change yourself: ask, with the reason. Paths the user names for deletion this turn are approved: look inside first, delete only those, and stop to ask if they hold data or secrets the user did not mention.
+- **Destructive operations.** Never run `rm -rf`, `reset --hard`, a force push, a migration or a schema change yourself: ask, with the reason. Only scratchpad folders and Git-ignored build output go without asking, with `bun ~/.claude/scripts/scratch-rm.ts <paths>`; a path it refuses follows the rule. Paths the user names for deletion this turn are approved: look inside first, delete only those, and stop to ask if they hold data or secrets the user did not mention.
 - **Other sessions** may be working in the same repo. Read a file again before you change it or copy from it, and stop only processes you started, by PID.
 - **Sensitive files.** Before editing `.env`, `*.lock`, `package.json`, `.claude/settings*.json`, `secrets/` or `credentials/`, write `sensitive: <reason>`.
 

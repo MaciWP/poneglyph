@@ -96,7 +96,7 @@ const checkTurn = async (cwd: string, session: string | null) => ((await inGitRe
 
 const REMOVAL_REASON = "A recursive forced removal (`rm -rf`) is never run by an agent (CLAUDE.md §Hard rules, destructive operations). Do not retry it in another form. Tell the user what you would remove and why, and let them run it.";
 const REMOVAL_ASK = "Recursive removal: Poneglyph asks before each one, as Claude does.";
-const FREEHAND_REMOTE_REASON = "FreeHand gives hooks no user message, so Poneglyph cannot see an order for this: remote git (push, force push, PR create or merge) never runs from FreeHand (CLAUDE.md §Hard rules). Do not retry it in another form. Tell the user the exact command and let them run it.";
+const neverRemote = (host: "FreeHand" | "Grok") => `${host} gives this hook no user message, so Poneglyph cannot see an order for this: remote git (push, force push, PR create or merge) never runs from ${host} (CLAUDE.md §Hard rules). Do not retry it in another form. Tell the user the exact command and let them run it.`;
 
 const REMOTE_REASON = "This publishes to the remote and the user's message for this turn does not ask for it (CLAUDE.md §Hard rules). Do not retry it in another form. Stop and ask: it runs once a message of his names the action («haz push», «abre la PR», «mergea la PR»; a force push, «haz push --force»). A «sí» to your own offer counts when that offer is the question that closes your answer.";
 
@@ -167,7 +167,7 @@ function shellVerdict(host: "codex" | "agy" | "freehand", typed: string, orders:
   if (hookBypasses(command)) return BYPASS_REASON;
   if (recursiveRemoval(command)) return REMOVAL_REASON;
   if (remoteActions(command).every((action) => orders.includes(action))) return null;
-  return host === "freehand" ? FREEHAND_REMOTE_REASON : REMOTE_REASON;
+  return host === "freehand" ? neverRemote("FreeHand") : REMOTE_REASON;
 }
 
 const injected = (lines: string[]): HookOutput | null => {
@@ -285,7 +285,7 @@ async function handleAgy(event: string, payload: Payload): Promise<HookOutput | 
 export async function handleNativeHook(host: NativeHost, event: string, input: unknown): Promise<HookOutput | null> {
   const payload = object(input);
   if (host === "agy") return handleAgy(event, payload);
-  // FreeHand 0.1.3: only pre_bash acts, its other events drop what a hook prints.
+  // FreeHand 0.2.2: only pre_bash acts, its other events drop what a hook prints.
   if (host === "freehand") {
     if (event !== "pre_bash") return null;
     if (typeof payload.command !== "string") throw new Error("Expected a shell command string.");
@@ -317,7 +317,8 @@ export async function handleNativeHook(host: NativeHost, event: string, input: u
       return reason ? codexDeny(reason) : pendingNotes(host, payload);
     }
     const verdict = judgeCommand(command);
-    return verdict.allow ? pendingNotes(host, payload) : { decision: "deny", reason: verdict.reason };
+    if (!verdict.allow) return { decision: "deny", reason: verdict.reason };
+    return remoteActions(command).length ? { decision: "deny", reason: neverRemote("Grok") } : pendingNotes(host, payload);
   }
   const routable = event === "UserPromptSubmit" && routablePrompt(JSON.stringify(payload), process.env, process.platform, host) !== null;
   const child = event === "UserPromptSubmit" ? startRouter(host, payload, routable) : null;

@@ -207,10 +207,10 @@ describe("sync-agy and sync-freehand on a temporary home", () => {
     expect(status).not.toMatch(/^(missing|stale|local|conflict)\s/m);
   });
 
-  it("agy: usageIndicators and the status line are set when absent; the user's other settings need --backup and stay, and the user's own value wins", () => {
+  it("agy: usageIndicators, notifications and the status line are set when absent; the user's other settings need --backup and stay, and the user's own value wins", () => {
     const home = mkdtempSync(join(tmpdir(), "sync-agy-settings-"));
     const file = join(home, ".gemini", "antigravity-cli", "settings.json");
-    expect(run("agy", home, "--status").stdout.toString()).toMatch(/^missing\s+\S*settings\.json \(usageIndicators, statusLine\)$/m);
+    expect(run("agy", home, "--status").stdout.toString()).toMatch(/^missing\s+\S*settings\.json \(usageIndicators, notifications, statusLine\)$/m);
     mkdirSync(join(file, ".."), { recursive: true });
     writeFileSync(file, JSON.stringify({ colorScheme: "dark", statusLine: { enabled: true } }));
     const refused = run("agy", home, "--execute", "--force");
@@ -219,19 +219,19 @@ describe("sync-agy and sync-freehand on a temporary home", () => {
     expect(run("agy", home, "--execute", "--force", "--backup").exitCode).toBe(0);
     const statusLine = { type: "command", command: bunCommand(ROOT, ".claude/scripts/agy-statusline.ts"), enabled: true, stack_with_default: true };
     // `/statusline` leaves an entry with no command: nothing of his to keep.
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ colorScheme: "dark", statusLine, usageIndicators: ["context", "quota", "reset"] });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ colorScheme: "dark", statusLine, notifications: true, usageIndicators: ["context", "quota", "reset"] });
     expect(run("agy", home, "--status").stdout.toString()).toMatch(/^linked\s+\S*settings\.json/m);
     // Turned off, or with a command of his own, it stays as he left it.
     for (const his of [{ enabled: false }, { command: "~/mine.sh" }]) {
-      writeFileSync(file, JSON.stringify({ usageIndicators: [], statusLine: his }));
+      writeFileSync(file, JSON.stringify({ usageIndicators: [], notifications: false, statusLine: his }));
       expect(run("agy", home, "--execute", "--force").exitCode).toBe(0);
-      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ usageIndicators: [], statusLine: his });
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ usageIndicators: [], notifications: false, statusLine: his });
     }
-    writeFileSync(file, JSON.stringify({ usageIndicators: [], statusLine: { enabled: false } }));
+    writeFileSync(file, JSON.stringify({ usageIndicators: [], notifications: false, statusLine: { enabled: false } }));
     const again = run("agy", home, "--execute", "--force");
     expect(again.exitCode).toBe(0);
-    expect(again.stdout.toString()).toMatch(/^linked\s+\S*settings\.json \(usageIndicators, statusLine\)$/m);
-    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ usageIndicators: [], statusLine: { enabled: false } });
+    expect(again.stdout.toString()).toMatch(/^linked\s+\S*settings\.json \(usageIndicators, notifications, statusLine\)$/m);
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ usageIndicators: [], notifications: false, statusLine: { enabled: false } });
   });
 
   it("agy: a settings.json with comments stops the sync with a fix the user can apply, and is left untouched", () => {

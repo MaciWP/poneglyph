@@ -153,6 +153,15 @@ test("evaluateTriggers fires at 70% after the first compaction, at the second on
   expect(evaluateTriggers({ ...base, workboard: board({ planCompletedSeq: 1 }) })).toEqual(["workboard-plan-end"]);
 });
 
+test("redactSecrets scrubs the keys of other services and the password of an address", () => {
+  // Joined here, so that no secret scan takes them for real ones.
+  for (const [prefix, length] of [["github_pat_", 30], ["glpat-", 20], ["sk_live_", 24], ["AIza", 35]] as const) {
+    expect(redactSecrets(`usa ${prefix + "x1".repeat(length).slice(0, length)} y sigue`)).toBe("usa [REDACTED_KEY] y sigue");
+  }
+  expect(redactSecrets("postgres://app:" + "fake1@db:5432/x")).toBe("postgres://app:[REDACTED]@db:5432/x");
+  expect(redactSecrets("http://localhost:3000/@me git@github.com:a/b")).toBe("http://localhost:3000/@me git@github.com:a/b");
+});
+
 test("redactSecrets scrubs keys, bearer tokens, private keys and credential env assignments", () => {
   const dirty = [
     "key sk-ant-api03-abcdefghijklmnopqrstuvwx",

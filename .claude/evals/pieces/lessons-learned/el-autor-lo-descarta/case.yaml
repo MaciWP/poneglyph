@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: el-autor-lo-descarta
+context:
+  scaffold_script: fixture.sh

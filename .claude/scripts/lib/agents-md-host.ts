@@ -170,8 +170,9 @@ export function hookPlan(host: AgentsHost, file: string, coreRoot: string): Hook
   };
 }
 
-// agy draws the context, the model quota and its reset natively when `usageIndicators` lists them
-// (CHANGELOG 1.5.x; off by default). Set once when absent: a value the
+// agy draws the context, the model quota and its reset natively when `usageIndicators` lists them,
+// and `notifications` tells the desktop when it waits or ends its turn (both off by default).
+// Each is set once when absent: a value the
 // user chose, an empty list included, is theirs and stays.
 export const USAGE_INDICATORS = ["context", "quota", "reset"];
 
@@ -190,8 +191,8 @@ export function settingsPlan(file: string, root: string): HookPlan {
   // `/statusline` can leave an entry with no command, which draws nothing of the user's.
   const line = (existing.statusLine ?? {}) as Json;
   const his = typeof line !== "object" || line.enabled === false || !!line.command;
-  if ("usageIndicators" in existing && his) return { status: "linked", content: "" };
-  const merged = { usageIndicators: USAGE_INDICATORS, ...existing, ...(his ? {} : { statusLine: { ...line, ...statusLineEntry(root) } }) };
+  if ("usageIndicators" in existing && "notifications" in existing && his) return { status: "linked", content: "" };
+  const merged = { usageIndicators: USAGE_INDICATORS, notifications: true, ...existing, ...(his ? {} : { statusLine: { ...line, ...statusLineEntry(root) } }) };
   return { status: exists ? "stale" : "missing", content: JSON.stringify(merged, null, 2) + "\n" };
 }
 
@@ -324,7 +325,7 @@ export function runAgentsHostSync(host: AgentsHost): void {
       for (const file of [now.manifest, now.root]) if (file) console.log(`${file.status.padEnd(8)} ${file.file}`);
       for (const warning of now.warnings) console.log(warning);
     }
-    if (settingsFile) console.log(`${settingsPlan(settingsFile, root).status.padEnd(8)} ${settingsFile} (usageIndicators, statusLine)`);
+    if (settingsFile) console.log(`${settingsPlan(settingsFile, root).status.padEnd(8)} ${settingsFile} (usageIndicators, notifications, statusLine)`);
     const near = docCutWarning(host, links);
     if (near) console.log(near);
     console.log(`Verify in a new ${host.label} session that it loads the doctrine, the skills and the hook.`);

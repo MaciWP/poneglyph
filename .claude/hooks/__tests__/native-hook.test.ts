@@ -177,7 +177,11 @@ describe("native hook: agy and FreeHand shell gate", () => {
     expect((await agy("git push --force", "haz commit y push"))?.decision).toBe("deny");
     expect(await agy("git push --force", "haz push --force")).toBeNull();
     // FreeHand gives no message: never.
-    expect((await freehand("git push"))?.reason).toContain("FreeHand gives hooks no user message");
+    expect((await freehand("git push"))?.reason).toContain("FreeHand gives this hook no user message");
+    // Nor does Grok, in the call; reading the remote is free.
+    const grok = (command: string) => handleNativeHook("grok", "PreToolUse", { toolName: "run_terminal_command", toolInput: { command } });
+    for (const command of ["git push", "git push --force", "gh pr create", "gh pr merge 3"]) expect((await grok(command))?.reason).toContain("never runs from Grok");
+    for (const command of ["git fetch", "git status", "gh pr view 3"]) expect(await grok(command)).toBeNull();
   });
 
   it("finds a recursive forced removal in any statement", () => {

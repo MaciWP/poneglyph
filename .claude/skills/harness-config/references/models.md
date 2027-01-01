@@ -49,6 +49,7 @@ What the last read of each guide changed here (how far each was read: [lookup.md
 |---|---|---|
 | Opus 5.6 | A level thinks less than the same one on 5.5; may start before saying the plan; may stop over minor side effects; long slow commands; terse writing | Test levels again; ask for a one-line plan first; say what needs approval and what does not; drop style rules that cut grammar |
 | Sonnet 5.6 | API default `medium` (5.5: `high`); follows format rules to the letter; may change what nobody asked for | Recheck old format rules; ask for the smallest change |
+| Haiku 5.5 | At `low`, skips searches and checks and stops early; may ignore a message typed mid-task; refuses to write out its reasoning | Use `medium`; give today's date with a search tool; name the check to run |
 | Fable 5.2 | Stops early at `low` and `medium`; takes "never" as absolute; piles up cautions | Delete cautions whose reason is gone; give rules scope and reason |
 | GPT-6.3 Astra | May not need broad orders on format, code style or frontend | Remove them one at a time and compare; say how to verify unattended work |
 | GPT-6.2 in Codex | Wants to know what the reviewer will look for | Keep `AGENTS.md` to what it cannot infer; say when subagents are allowed |

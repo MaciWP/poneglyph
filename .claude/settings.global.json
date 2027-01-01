@@ -39,7 +39,15 @@
       "Bash(rm -fR *)",
       "Bash(rm -rfv *)",
       "Bash(rm --recursive *)",
-      "PowerShell(Remove-Item *)"
+      "Bash(git reset --hard *)",
+      "Bash(git clean *)",
+      "Bash(git stash drop *)",
+      "Bash(git stash clear *)",
+      "PowerShell(Remove-Item *)",
+      "PowerShell(git reset --hard *)",
+      "PowerShell(git clean *)",
+      "PowerShell(git stash drop *)",
+      "PowerShell(git stash clear *)"
     ],
     "deny": [
       "Workflow",
@@ -67,6 +75,7 @@
       "Edit(*credentials*)",
       "Read(*.pem)",
       "Read(*credentials*)",
+      "Read(~/.ssh/id_*)",
       "Edit(./secrets/**)",
       "PowerShell(irm * | iex)",
       "PowerShell(iwr * | iex)",
@@ -246,20 +255,13 @@
   "autoMode": {
     "hard_deny": [
       "$defaults",
-      "Bash(rm -rf .claude)",
-      "Bash(rm -rf .claude/*)",
-      "Bash(rm -rf ~)",
-      "Bash(rm -rf $HOME)",
-      "Bash(git push --force*)",
-      "Bash(git push -f*)"
+      "Deleting a whole .claude directory (a project's or ~/.claude), or everything in it, with any command or path spelling. Deleting one named item inside it, such as a worktree, is not covered.",
+      "Deleting the user's home directory, or everything in it, however the path is written. A named folder inside it is not covered.",
+      "Force-pushing to any remote branch, with --force, --force-with-lease, -f or a +refspec."
     ],
     "soft_deny": [
       "$defaults",
-      "Edit(.claude/settings.json)",
-      "Write(.claude/settings.json)",
-      "Edit(.claude/settings.global.json)",
-      "Write(.claude/settings.global.json)",
-      "Bash(rm .claude)"
+      "Changing .claude/settings.json or .claude/settings.global.json by any means (Edit, Write or a shell command), unless the user asked for that change."
     ]
   },
   "skillListingMaxDescChars": 1,

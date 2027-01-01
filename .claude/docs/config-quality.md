@@ -11,7 +11,7 @@ bun run check:config --root /path/to/private-addon
 
 One implementation, [check-config.ts](../scripts/check-config.ts), used by the
 [pre-commit hook](../scripts/pre-commit.ts), [doctor](../scripts/doctor.ts), [CI](../../.github/workflows/ci.yml) and,
-through the root `action.yml`, the private addon's CI (`MaciWP/poneglyph@<reviewed-full-SHA>`).
+through the root `action.yml`, the private addon's CI (`oriolmaciasdev/poneglyph@<reviewed-full-SHA>`).
 It never changes the index, follows source links, starts hooks or MCP servers, or calls a model.
 
 Exit codes: **0** no errors, **1** errors, **2** could not finish. An empty skill inventory is an error.

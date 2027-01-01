@@ -19,8 +19,11 @@ const DENIES_REMOVAL = /^(?:Bash|PowerShell)(?:$|\((?:\*|rm\b|Remove-Item\b))/i;
 /** Claude Code's temporary folder for this user; null where it is not known (Windows). */
 export function sessionRoot(): string | null {
   const uid = process.getuid?.();
-  try { return uid === undefined ? null : realpathSync(`/tmp/claude-${uid}`); } catch { return null; }
+  try { return uid === undefined ? null : realPath(`/tmp/claude-${uid}`); } catch { return null; }
 }
+
+// The system's own answer, as Git gives it: on Windows it also writes short names (`RUNNER~1`) in full.
+const realPath = (path: string) => realpathSync.native(path);
 
 const statOf = (path: string): Stats | null => {
   try { return lstatSync(path); } catch (error) {
@@ -78,12 +81,12 @@ function regenerableRefusal(path: string, isFolder: boolean, cwd: string): strin
   if (!REGENERABLE.has(basename(path))) return "it is neither below a session scratchpad nor known build output";
   const repo = git(cwd, "rev-parse", "--show-toplevel");
   const owner = git(dirname(path), "rev-parse", "--show-toplevel");
-  if (!repo.ok || !owner.ok || owner.out !== repo.out || !isBelow(realpathSync(repo.out), path)) return "it is not in the current repository";
+  if (!repo.ok || !owner.ok || owner.out !== repo.out || !isBelow(realPath(repo.out), path)) return "it is not in the current repository";
   if (isFolder && !gitEntries(path).next().done) return "it holds a Git repository";
   // Also fails for an ignored folder that holds a tracked file.
   if (!git(repo.out, "check-ignore", "-q", "--", path).ok) return "Git does not ignore it, or it holds tracked files";
   // `check-ignore` compares letter case with the index; a disk that does not would delete `Build/x` as `build`.
-  const tracked = git(repo.out, "ls-files", "--", `:(top,icase,literal)${relative(realpathSync(repo.out), path).split(sep).join("/")}`);
+  const tracked = git(repo.out, "ls-files", "--", `:(top,icase,literal)${relative(realPath(repo.out), path).split(sep).join("/")}`);
   if (!tracked.ok || tracked.out) return "it holds tracked files";
   return removalDenied(repo.out);
 }
@@ -99,7 +102,7 @@ export function judge(typed: string, cwd: string, root: string | null): Judged {
   // `resolve` drops the trailing slash, which would make `link/` mean the folder it points to.
   const full = resolve(cwd, typed);
   let path: string;
-  try { path = join(realpathSync(dirname(full)), basename(full)); } catch {
+  try { path = join(realPath(dirname(full)), basename(full)); } catch {
     return existsSync(dirname(full)) ? { refusal: "its folder could not be read" } : { path: full, stat: null };
   }
   const stat = statOf(path);

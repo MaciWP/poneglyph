@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { judge, run } from "../scratch-rm";
 
 let base: string; // stands for the world: `claude` is the temporary root, `repo` a repository
+let typedBase: string; // the same folder as the system names it: a link on macOS, a short name on Windows
 let root: string;
 let pad: string;
 let repo: string;
@@ -27,7 +28,8 @@ const refusal = (path: string, cwd = repo) => {
 };
 
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), "scratch-rm-")));
+  typedBase = mkdtempSync(join(tmpdir(), "scratch-rm-"));
+  base = realpathSync.native(typedBase);
   root = join(base, "claude");
   pad = join(root, "s", "1", "scratchpad");
   repo = join(base, "repo");
@@ -131,6 +133,12 @@ describe("scratch-rm: build output", () => {
     settings("settings.json", JSON.stringify({ permissions: { deny: ["Read(./.env)", "Bash(git push *)"] } }));
     expect(run(["dist/", join(repo, "pkg", "__pycache__")], repo, root)).toBe(0);
     expect(existsSync(join(repo, "dist")) || existsSync(join(repo, "pkg", "__pycache__"))).toBe(false);
+  });
+
+  it("knows the repository by another spelling of its path", () => {
+    file(join(repo, "dist", "f"));
+    expect(refusal("dist", join(typedBase, "repo"))).toBeNull();
+    expect(refusal(join(typedBase, "repo", "dist"))).toBeNull();
   });
 
   it("refuses an ignored folder that is not known build output, and one Git does not ignore", () => {

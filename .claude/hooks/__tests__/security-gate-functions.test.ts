@@ -2,7 +2,7 @@ import { describe, test, expect, afterAll, setDefaultTimeout } from "bun:test";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
-import { getModifiedFiles, isNaturalLabel, inGitRepo, isTranslationFile, scanFile, scanUnseen, translationLineHasSecret } from "../security-gate";
+import { getModifiedFiles, hasTextExtension, isNaturalLabel, inGitRepo, isOrchestrationPath, isTranslationFile, scanFile, scanUnseen, translationLineHasSecret } from "../security-gate";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
 
 setDefaultTimeout(SPAWN_TEST_TIMEOUT_MS);
@@ -97,6 +97,16 @@ describe("scanFile (exported in-situ)", () => {
     expect(hits.length).toBe(1);
     expect(hits[0]).toMatch(/:5$/); // only the API_KEY line
   });
+});
+
+// A session opened by a handoff has no human prompt, so the gate scans every uncommitted file and one
+// invented value warns again in each. An invented value in code says so: "fake-…", "example-…".
+test("no file of this repo trips the gate", async () => {
+  const root = join(import.meta.dir, "..", "..", "..");
+  const git = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: root });
+  const files = git.stdout.toString().split("\0").filter((f) => f && hasTextExtension(f) && !isOrchestrationPath(f));
+  expect(files.length).toBeGreaterThan(0);
+  expect((await Promise.all(files.map((f) => scanFile(join(root, f))))).flat()).toEqual([]);
 });
 
 describe("scanUnseen: one warning per session and line", () => {

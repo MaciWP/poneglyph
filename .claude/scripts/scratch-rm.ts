@@ -10,7 +10,7 @@
 // `/tmp` and `$TMPDIR` are out on purpose: live sessions keep sockets, locks and git orders there.
 // It cannot tell one session's scratchpad from another's.
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, type Stats } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, type Dirent, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const REGENERABLE = new Set(["__pycache__", "node_modules", "dist", "build", ".next", ".astro", ".pytest_cache", ".ruff_cache", ".mypy_cache", "coverage"]);
@@ -48,6 +48,14 @@ const git = (cwd: string, ...args: string[]) => {
   return { ok: status === 0, out: (stdout ?? "").trim() };
 };
 
+// The `.git` of each repository at or below a folder, links not followed: a folder is a clone, a file a worktree.
+function* gitEntries(folder: string): Generator<Dirent> {
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    if (entry.name.toLowerCase() === ".git") yield entry;
+    else if (entry.isDirectory()) yield* gitEntries(join(folder, entry.name));
+  }
+}
+
 // A repository that denies `rm` to its agents keeps that rule here. A worktree leaves the untracked
 // `settings.local.json` in the main checkout, so both are read.
 function removalDenied(repo: string): string | null {
@@ -66,14 +74,17 @@ function removalDenied(repo: string): string | null {
   return null;
 }
 
-function regenerableRefusal(path: string, cwd: string): string | null {
+function regenerableRefusal(path: string, isFolder: boolean, cwd: string): string | null {
   if (!REGENERABLE.has(basename(path))) return "it is neither below a session scratchpad nor known build output";
   const repo = git(cwd, "rev-parse", "--show-toplevel");
   const owner = git(dirname(path), "rev-parse", "--show-toplevel");
   if (!repo.ok || !owner.ok || owner.out !== repo.out || !isBelow(realpathSync(repo.out), path)) return "it is not in the current repository";
-  if (statOf(join(path, ".git"))) return "it holds a Git repository";
+  if (isFolder && !gitEntries(path).next().done) return "it holds a Git repository";
   // Also fails for an ignored folder that holds a tracked file.
   if (!git(repo.out, "check-ignore", "-q", "--", path).ok) return "Git does not ignore it, or it holds tracked files";
+  // `check-ignore` compares letter case with the index; a disk that does not would delete `Build/x` as `build`.
+  const tracked = git(repo.out, "ls-files", "--", `:(top,icase,literal)${relative(realpathSync(repo.out), path).split(sep).join("/")}`);
+  if (!tracked.ok || tracked.out) return "it holds tracked files";
   return removalDenied(repo.out);
 }
 
@@ -94,9 +105,10 @@ export function judge(typed: string, cwd: string, root: string | null): Judged {
   const stat = statOf(path);
   if (!stat) return { path, stat };
   if (inScratchpad(root, path)) {
-    return stat.isDirectory() && statOf(join(path, ".git"))?.isFile() ? { refusal: "it is a Git worktree: use `git worktree remove`" } : { path, stat };
+    const worktree = stat.isDirectory() && [...gitEntries(path)].some((entry) => entry.isFile());
+    return worktree ? { refusal: "it is or holds a Git worktree: use `git worktree remove`" } : { path, stat };
   }
-  const refusal = regenerableRefusal(path, cwd);
+  const refusal = regenerableRefusal(path, stat.isDirectory(), cwd);
   return refusal ? { refusal } : { path, stat };
 }
 

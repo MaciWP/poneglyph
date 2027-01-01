@@ -96,6 +96,8 @@ describe("scratch-rm: the scratchpad", () => {
   it("refuses a Git worktree, which may hold uncommitted work", () => {
     file(join(pad, "tree", ".git"), "gitdir: /x");
     expect(refusal(join(pad, "tree"))).toContain("worktree");
+    file(join(pad, "parent", "deep", "tree", ".git"), "gitdir: /x");
+    expect(refusal(join(pad, "parent"))).toContain("worktree");
   });
 });
 
@@ -144,10 +146,19 @@ describe("scratch-rm: build output", () => {
     expect(refusal("dist")).toContain("tracked");
   });
 
+  it("refuses one tracked with other letter case, the same folder on macOS and Windows", () => {
+    file(join(repo, "Dist", "f"));
+    git(repo, "add", "-f", "Dist/f");
+    mkdirSync(join(repo, "dist"), { recursive: true });
+    expect(refusal("dist")).toContain("tracked");
+  });
+
   it("refuses one that holds a repository", () => {
     file(join(repo, "dist", "f"));
     git(join(repo, "dist"), "init", "-q");
     expect(refusal("dist")).toContain("Git repository");
+    file(join(repo, "node_modules", "a", "tree", ".git"), "gitdir: /x");
+    expect(refusal("node_modules")).toContain("Git repository");
   });
 
   it("refuses another repository's, a nested one's, and any outside a repository", () => {

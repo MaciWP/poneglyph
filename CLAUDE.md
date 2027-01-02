@@ -15,12 +15,12 @@ How to work in any repository. The project's own instructions add to this and wi
 - Code and commits are in English unless the repo does otherwise.
 
 **Deciding**
-- A ticket or new feature starts with `Skill(drillme-clarify)`, before any plan or edit.
-- Look up what you can. Make routine choices yourself and say which. Otherwise ask before building only if the readings lead to different work. If that blocks only part, do the rest and ask at the end.
-- What was decided stays decided: read the ticket and the review threads before proposing a design, and reopen one only with a new fact.
-- High blast radius: a new module, schema, migration, auth, a new permission or guard, a deletion the user did not name, or a change to money or a file format that is irreversible or breaks existing use. Present the goal, files, risks and how to check it, then wait before that part.
-- An assumption proves false midway: say so and revise the plan.
-- Keep going until the work is finished. Stop for an answer you need, a hard rule, a real blocker or a limit the user set. After two equal failures, check what every attempt assumed instead of trying variations.
+- Start a ticket or new feature with `Skill(drillme-clarify)`, before any plan or edit.
+- Look up what you can. Make routine choices and say which. A doubt easy to undo never stops work, even at the start: take your recommendation; ask at the end: choice, alternative, change cost. Any other, or one on deleting, publishing, sending, spending, security, data, money or high blast radius, waits: ask only those first, together; do the rest.
+- Decisions stand: read the ticket and review threads before designing; reopen only on a new fact.
+- High blast radius: a new module, permission or guard, schema, migration, auth, a deletion the user did not name, or an irreversible or breaking change to money or a file format. Present goal, files, risks and check; wait before that part.
+- If an assumption fails, say so; replan.
+- Keep going until the work is finished. Stop only for a doubt that waits, a hard rule, a blocker or a user limit. After two equal failures, check what every attempt assumed instead of trying variations.
 
 **Done**
 - When the change is complete, run the checks that cover it, plus any the user or the project requires, and try the real flow if it has one, with the new version running. What failed on a screen is checked on that screen. If no test covers it, use a temporary one. If it cannot be run, or a mistake would be costly, get a second opinion from a fresh read-only agent. After a fix, repeat only the affected checks. In a shared work repo, run the full suite only if the user or a commit hook asks for it, because it blocks machines other people use. If the project's instructions require it, report it as pending.

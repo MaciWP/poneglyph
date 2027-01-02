@@ -15,12 +15,14 @@ import {
   chainTitle,
   handedMessage,
   handedTitle,
+  formatLastAnswer,
   formatUserWords,
   handoffHeading,
   handoffPaths,
   inheritedRules,
   handoffWriterPrompt,
   isHandoffRequest,
+  lastAnswerReader,
   logDetail,
   MAX_ARCHIVE_FILES,
   parseSemanticSections,
@@ -28,6 +30,7 @@ import {
   RESUME_BACKOFF_MS,
   resumeMarker,
   resumePrompt,
+  scrub,
   reloadedMessage,
   reloadingMessage,
   registryLists,
@@ -37,6 +40,7 @@ import {
   userWordsReader,
   validateHandoffDoc,
   type Handed,
+  type LastAnswer,
   type ResumeInfo,
   type TriggerReason,
   type UserWords,
@@ -541,14 +545,16 @@ async function readGitMeta($: EngineInterface, root: string) {
   return { branch, head, status };
 }
 
-/** What the person wrote in this session, from its transcript: the session itself forgets it when it compacts. */
-async function readUserWords($: EngineInterface): Promise<{ section: string; count: number }> {
+/** What the person wrote in this session and the agent's last answer, from its transcript: the session forgets the first when it compacts, and the /clear takes the second off the screen. */
+async function readUserWords($: EngineInterface): Promise<{ section: string; count: number; answer: string; answered: boolean }> {
   const path = (await $.session.info()).transcriptPath;
   // Just after a /clear, session.info may still name the file of the session before.
   if (!path || path === clearedPath) throw new Error("no transcript for this session");
   const size = (await $.fs.stat(path)).size;
   const read = userWordsReader();
   const words: UserWords[] = [];
+  const readAnswer = lastAnswerReader();
+  let answer: LastAnswer | null = null;
   let offset = 0;
   // Read whole however long it is: 93 MB took 0.3 s, and the writer takes twenty.
   while (offset < size) {
@@ -558,10 +564,12 @@ async function readUserWords($: EngineInterface): Promise<{ section: string; cou
     if (!bytes.length) break;
     // Whole lines only; a line longer than the chunk is skipped.
     const end = bytes.lastIndexOf(10) + 1 || bytes.length;
-    words.push(...read(new TextDecoder().decode(bytes.subarray(0, end))));
+    const rows = new TextDecoder().decode(bytes.subarray(0, end));
+    words.push(...read(rows));
+    answer = readAnswer(rows);
     offset += end;
   }
-  return { section: formatUserWords(words, path), count: words.length };
+  return { section: formatUserWords(words, path), count: words.length, answer: formatLastAnswer(answer, path), answered: answer !== null };
 }
 
 /** The rules of the document this session came from, or "". */
@@ -738,7 +746,7 @@ async function executeHandoff(
       await log({ ev: "user-words-missing", reason: logDetail(err) });
       return null;
     });
-    if (said) await log({ ev: "user-words", n: said.count, ms: (await $.clock.now()) - wordsAt });
+    if (said) await log({ ev: "user-words", n: said.count, answer: said.answered, ms: (await $.clock.now()) - wordsAt });
     const rules = await readInheritedRules($, fromId).catch(async (err) => {
       await log({ ev: "rules-missing", reason: logDetail(err) });
       return "";
@@ -773,7 +781,9 @@ async function executeHandoff(
       return;
     }
 
-    const semantic = parseSemanticSections(written.text);
+    // Before the title, the summary or any excerpt is cut from it.
+    const sections = scrub(written.text);
+    const semantic = parseSemanticSections(sections);
     const chain = chainTitle(semantic, kept, fresh);
     if (chain.changed) await log({ ev: "title-changed" });
     const heading = { ...handoffHeading(semantic), title: chain.title };
@@ -785,11 +795,12 @@ async function executeHandoff(
     workboard = corrected.plan;
     const doc = assembleHandoff(
       { created: iso, id: paths.id, localTime, session: fromId, reasons, project: root, branch: git.branch, head: git.head, title: heading.title },
-      written.text,
+      sections,
       [...touchedFiles],
       git.status,
       workboard,
       said?.section,
+      said?.answer,
     );
     const check = validateHandoffDoc(doc);
     if (!check.ok) {
@@ -809,8 +820,10 @@ async function executeHandoff(
       doc,
       session: fromId,
       id: paths.id,
-      title: redactSecrets(heading.title),
-      summary: redactSecrets(heading.summary),
+      title: scrub(heading.title),
+      summary: heading.summary,
+      stopped: semantic["Where work stopped"] ?? "",
+      next: semantic["Next step"] ?? "",
       localTime,
       reasons,
       hasOpenWorkboard: (workboard?.open ?? 0) > 0,

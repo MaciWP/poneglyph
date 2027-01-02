@@ -47,7 +47,7 @@ what nobody noticed deciding.
    permission or state rule), and each case the ticket leaves out, ask yourself what fails without it:
    - Nothing → leave it out.
    - The ticket or the repo settles it → cite the line.
-   - Two reasonable outcomes → ask. Who is left out, limits and states are never settled in silence.
+   - Two reasonable outcomes → mark it (step 4). Who is left out, limits and states are never settled in silence.
 3. If the project has its own design questions, test the sketch with them; do not recite them.
 4. Mark each question by the harm of a wrong answer, not by your doubt, and write that harm next to the mark, as the
    user would suffer it: "🔴 Grave: si nos equivocamos, el cliente pierde sus facturas". Worst first, five at
@@ -57,7 +57,7 @@ what nobody noticed deciding.
    |---|---|---|
    | 🔴 Grave | Loses data, money, access or security, or means redoing a format, API or model | That code waits. "Decide tú" or a hedge leaves it open |
    | 🟡 Media | Part of the work is redone | Same round. "Decide tú" → the smallest |
-   | ⚪ Leve | Changed in minutes | Not a question: "I will do X unless you say otherwise" |
+   | ⚪ Leve | Changed in minutes and nothing depends on it yet | Never stops the work: do what you recommend and ask at the end |
 
 5. The answers go in the plan, quoted and dated: the review will use them.
 
@@ -83,3 +83,7 @@ what nobody noticed deciding.
 - The user did not understand → the question failed. Show one result they would see under each option.
 - Stop when no open decision would change the plan. One that nobody can settle yet stays open and does not
   block the rest.
+- A doubt that is easy to undo never stops the work, before or after starting: take the recommended option, note it
+  and go on. With only doubts like that, start now. When you finish, ask those together: what you chose, the alternative and what changing it would cost.
+- Any other doubt waits, and always one on deleting, publishing, sending, spending, security, data, money or anything
+  🔴. Do the rest meanwhile.

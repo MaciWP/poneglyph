@@ -29,11 +29,15 @@ compaction events never reach an installed mod.
 
 1. A fork of the session writes the sections, in at most three minutes. The mod adds the files,
    Git state and plan, removes known secret formats and checks that no required section is empty.
-   It also copies what you said, word for word, from the transcript.
+   It also copies, word for word from the transcript, what you said and the agent's last answer.
 2. The document goes to `~/.cache/poneglyph/handoff/<project>/<time>-<session>.md` with mode
    `0600`, and is read back. The newest 50 per project stay.
 3. The session is renamed `<title> (traspasada)` and `/clear` runs. The new session gets the
-   chain's title, the open plan and a message that points to the document.
+   chain's title, the open plan and a message with where the work stopped and what is next. Over
+   1,200 characters each loses its middle and keeps its last 800, where the questions are; the message says so.
+4. Before it uses any tool, the new session shows how things were left: the state, a short table of
+   results, what waits for you and what it does now. Then it reads the document, checks the
+   repository, does the authorized work that does not depend on you and asks at the end.
 
 A chain keeps one title: your `/rename`, or the first writer's, until the task changes.
 
@@ -43,6 +47,10 @@ comment you leave when rejecting a tool or a plan, and the text you give to a sk
 settings commands and messages from other agents stay out. Limits: 250 words per message and
 1,200 in all, the first message and then the latest. The document gives the transcript's path for
 the rest.
+
+The last answer is the main agent's, never a helper's. Over 800 words it loses its middle. If the
+turn stopped on a question or a plan and you said nothing after it, the document says what was asked. With no
+answer, or a transcript that cannot be read, it says that instead.
 
 The rules of a document reach the writer of the next one, so they survive a chain of handoffs.
 
@@ -54,7 +62,7 @@ id and gets none.
 
 - **Writer or file:** the session stays open and the log says why. The next turn tries once more,
   except for a request you typed. A second failure waits for the pause.
-- **Your messages or the inherited rules cannot be read:** the handoff goes on without them, and
+- **Your messages, the last answer or the inherited rules cannot be read:** the handoff goes on without them, and
   the log has a `user-words-missing` or `rules-missing` row.
 - **`/clear`:** the session takes its name back, a notice gives the path, and your own `/clear`
   resumes. If another turn runs first, the document is out of date: it stays on disk and nothing

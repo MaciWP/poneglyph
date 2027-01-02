@@ -194,6 +194,8 @@ describe("getModifiedFiles (exported in-situ)", () => {
     const files = await getModifiedFiles(root).finally(() => delete process.env.GIT_TRACE2_EVENT);
     const onDisk = (list: Iterable<string>) => [...list].filter((f) => existsSync(join(root, f))).sort();
     expect(onDisk(files)).toEqual(onDisk(before));
+    // A rename record would bring its old name without the state, cut by the three letters.
+    expect(files.filter((f) => !existsSync(join(root, f))).sort()).toEqual(["gone.ts", "moved.ts"]);
     expect(onDisk(files)).toEqual(["both.ts", "con espacio y ñ.ts", "new/deep/a.ts", "renamed.ts", "staged.ts"]);
     expect(readFileSync(trace, "utf8").match(/"event":"start"/g)).toHaveLength(2);
   });

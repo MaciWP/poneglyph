@@ -8,6 +8,7 @@
 // expands it, and the script judges the result. So a command misread here costs one retry, not a
 // wrong deletion. A relative path after a `cd` is left to the prompt: judged from another folder, the
 // script could refuse what this hook asked for, and the agent would go back and forth between them.
+import { isAbsolute } from "node:path";
 import { tokenize } from "./lib/remote-git";
 import { readHookStdin } from "./lib/hook-stdin";
 import { inScratchpad, judge, sessionRoot } from "../scripts/scratch-rm";
@@ -60,7 +61,7 @@ export function recursiveTargets(command: string): string[] | null {
     if (!paths.length) return null;
     for (const path of paths) {
       const text = fill(path);
-      if (text === null || (moved && !text.startsWith("/"))) return null;
+      if (text === null || (moved && !isAbsolute(text))) return null;
       targets.push(text);
     }
   }

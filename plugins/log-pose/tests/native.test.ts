@@ -583,11 +583,14 @@ test("the slow-command note goes only when every slow command could only wait, a
   // A subagent's note is about its own commands, which are not counted here.
   expect(await note(SLOW, undefined, "a1")).toBe(SLOW);
   expect(await note(SLOW)).toBeNull();
+  await $.tool.call({ tool: "Bash", command: "python3 medir.py", agentId: "a1" } as never);
+  await run("sleep 20");
+  expect(await note(SLOW)).toBeNull();
   await run("sleep 20");
   await run("python3 medir.py");
   expect(await note(SLOW)).toBe(SLOW);
   const plan = "A plan file exists from plan mode at: /home/me/.claude/plans/a.md\n\nPlan contents:\n\n# A";
-  expect(await note(plan, "plan_file_reference")).toMatch(/^Log Pose: this plan was last saved 61 min ago and the user has written 1 message since[\s\S]*Plan contents:/);
+  expect(await note(plan, "plan_file_reference")).toMatch(/^Log Pose: this plan was last saved 62 min ago and the user has written 1 message since[\s\S]*Plan contents:/);
   // The commands of the conversation before this one do not count.
   await run("python3 medir.py");
   w.id.value = "s2";

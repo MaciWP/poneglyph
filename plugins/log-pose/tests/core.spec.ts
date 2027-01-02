@@ -371,6 +371,7 @@ describe("phase hints", () => {
       "F=$(mktemp -d)/out; bun test > $F; git commit -m x",
       // A temp file for the message, or the words in the text itself, are no throwaway repo.
       "gh pr create --body-file=/tmp/body.md",
+      'gh pr create --title t --body "explain --help and --dry-run"',
       "S=/private/tmp/claude-501/s/1/scratchpad; cat > $S/m <<'EOF'\nfix: it's done\nEOF\ngit commit -q -F $S/m",
       "f=$(mktemp); echo fix > $f; git commit -F $f",
       'git commit -m "docs: explain git init and --dry-run"',
@@ -394,6 +395,9 @@ describe("phase hints", () => {
       "git commit-tree abc",
       "git commit --fixup HEAD",
       "gh pr edit 3 --add-label bug",
+      "gh pr create --help",
+      "gh pr create --fill --dry-run",
+      "gh issue comment --help",
       "gh pr review 3 --approve",
       "cat >> notes.md <<'EOF'\ngit commit -m x\nEOF",
       'grep -rE "git push|gh pr create|git commit -n" .',

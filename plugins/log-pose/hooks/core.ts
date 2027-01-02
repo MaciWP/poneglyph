@@ -315,7 +315,8 @@ const GIT = String.raw`^git(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+`;
 const COMMIT = new RegExp(`${GIT}commit(?=\\s|$)`);
 const NO_NEW_TEXT = /\s(?:--(?:no-edit|dry-run|help|fixup|reuse-message)\b|-C\s)/; // `commit -C <ref>` reuses a message
 const GH_TEXT = /^gh\s+(?:(?:pr|issue)\s+(?:create|comment)(?=\s|$)|(?:pr|issue)\s+(?:edit|review)\s(?:.*\s)?(?:-[tbF]|--(?:title|body|body-file))(?=[\s=]|$))/;
-const writesText = (s: string) => GH_TEXT.test(s) || (COMMIT.test(s) && !NO_NEW_TEXT.test(s.replace(COMMIT, "")));
+const ONLY_SHOWS = /\s--(?:help|dry-run)\b/;
+const writesText = (s: string) => (GH_TEXT.test(s) && !ONLY_SHOWS.test(s)) || (COMMIT.test(s) && !NO_NEW_TEXT.test(s.replace(COMMIT, "")));
 // A throwaway repo, by the folder it works in: a message file in /tmp is still a real commit.
 const TEMP = /scratchpad|\/tmp\//;
 const NEW_REPO = new RegExp(`${GIT}init(?=\\s|$)`);

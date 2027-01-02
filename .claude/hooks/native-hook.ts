@@ -16,9 +16,8 @@ import { handoffNote } from "./lib/handoff-note";
 import { takeMemoryNote } from "./lib/memory-note";
 import { isSensitivePath } from "./lib/sensitive-paths";
 import { ownWords, readTranscriptTail } from "./lib/transcript";
-import { ENGLISH_NOTE, isEnglishNote } from "./turn-nudges";
 import { agyAnswerBefore, agyLastAnswer } from "../scripts/lib/host-turns";
-import { ROBIN, ROBIN_MISSING, ROBIN_NOTE } from "../../plugins/robin/hooks/core";
+import { ENGLISH_NOTE, isEnglishNote, ROBIN, ROBIN_MISSING, ROBIN_NOTE } from "../../plugins/robin/hooks/core";
 
 export type NativeHost = "codex" | "grok" | "agy" | "freehand";
 type Payload = Record<string, unknown>;
@@ -112,7 +111,7 @@ const TOP_TIER = "top-tier"; // he names an expensive model, so a subagent may r
 const TO_AGENT = "to-agent"; // another agent's message: its answer carries no house style
 type Order = RemoteAction | typeof TOP_TIER | typeof TO_AGENT;
 
-// What the house style asks of an answer he reads, as the `robin` mod and `turn-nudges.ts` do on Claude.
+// What the house style asks of an answer he reads, as the `robin` mod does on Claude.
 const styleNotes = (answer: string) => (answer.trim() ? [ROBIN.test(answer) ? "" : ROBIN_NOTE, isEnglishNote(answer) ? ENGLISH_NOTE : ""].filter(Boolean) : []);
 
 // Codex tells its answer only to Stop: the question that closes it, and what the style misses in

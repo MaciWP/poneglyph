@@ -1,6 +1,6 @@
 // Style checks on the text of a reply, for `scripts/compliance.ts`. Pure functions, no model calls.
 // Agentic OS ports them and its tests compare them with this text: change both together.
-import { stopwordCounts } from "../hooks/lib/language";
+import { stopwordCounts } from "../../plugins/robin/hooks/core";
 
 export interface GradeResult {
   pass: boolean;

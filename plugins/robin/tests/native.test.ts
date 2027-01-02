@@ -153,3 +153,43 @@ test("only the piece that opens the reply has the bullet's gutter to line up wit
   expect(await gutter(true)).toBe(true);
   expect(await gutter(false)).toBe(false);
 });
+
+test("a note in English is told to Claude once per turn, with the next result, and logged", async ($, on) => {
+  const ENGLISH = "The failure causes match and it is the same for all of the controls.";
+  const SPANISH = "Los fallos coinciden y es el mismo para todos los controles de la lista.";
+  const logged: string[] = [];
+  let answer = "";
+  let result: object = { result: "ok", context: ["de otro"] };
+  on("clock.now", () => ({ value: Date.parse("2027-01-02T10:00:00Z") }));
+  on("env.get", (_, e) => ({ value: e.name === "HOME" ? "/h" : undefined }) as never);
+  on("session.id", () => ({ value: "s1" }) as never);
+  on("process.run", (_, e) => {
+    logged.push(JSON.stringify(e));
+    return { value: { exitCode: 0, stdout: "", stderr: "" } } as never;
+  });
+  on("turn.step", async function* (_, e) {
+    return { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: "tool_use", usage: null } as never;
+  });
+  on("tool.call", () => result as never);
+  // What the calls of a step hand back to Claude after one note.
+  const told = async (turnId: string, text: string, extra: object = {}) => {
+    answer = text;
+    for await (const _ of $.turn.step({ turnId, index: 0, model: "m", messageCount: 1, ...extra } as never)) void _;
+    const r = (await $.tool.call({ tool: "Read", file_path: "/a", ...extra } as never)) as { context?: string[] };
+    return (r.context ?? []).filter((c) => c.includes("in English")).length;
+  };
+  expect(await told("t1", SPANISH)).toBe(0);
+  expect(await told("t1", ENGLISH, { agentId: "a1" })).toBe(0);
+  expect(await told("t1", ENGLISH)).toBe(1);
+  expect(await told("t1", ENGLISH)).toBe(0);
+  expect(await told("t2", "")).toBe(0); // the last note of the turn before does not count
+  expect(await told("t2", "This is the end of it.")).toBe(0); // under 8 words
+  expect(await told("t3", "Ejecuto `the test of the thing that is for the one with it`.")).toBe(0);
+  result = { deny: "no" };
+  expect(await told("t4", ENGLISH)).toBe(0);
+  result = { result: "ok", context: ["de otro"] };
+  expect(await told("t4", "")).toBe(1); // a refused call did not carry it, and a step with no words leaves the note standing
+  expect(logged).toHaveLength(2);
+  expect(logged[0]).toContain("/h/.claude/learned/hook-runs/");
+  expect(logged[0]).toContain('\\"nudges\\":[\\"english\\"]');
+});

@@ -77,7 +77,8 @@ post pasted into the session, unless it says `from user` (`ownWords` in `hooks/l
 `rm -r` without `-f` runs on Codex: the user's choice.
 On Claude every `rm -r` asks. `scripts/scratch-rm.ts` deletes without asking, and only below a session's scratchpad
 or build output Git ignores in the current repository, unless that repository denies `rm`. No rule names it: its
-own checks are the guard. It finds no scratchpad on Windows.
+own checks are the guard. It finds no scratchpad on Windows. When an agent types `rm -r` for one of those paths,
+`hooks/scratch-rm-hint.ts` stops the call before the prompt and names the script; Claude only.
 
 The headless guard covers its existing command patterns. It does not prove
 authorization or intercept every worker surface. Native hook failures can fail

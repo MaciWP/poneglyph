@@ -98,6 +98,17 @@
         ]
       },
       {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(rm *)",
+            "command": "bun \"$HOME/.claude/hooks/scratch-rm-hint.ts\"",
+            "timeout": 10
+          }
+        ]
+      },
+      {
         "matcher": "Bash|PowerShell|Monitor",
         "hooks": [
           {

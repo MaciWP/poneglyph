@@ -91,8 +91,8 @@ function object(value: unknown): Payload {
 }
 
 const modifiedFiles = async (cwd: string) => (await getModifiedFiles(cwd)).map((file) => resolve(cwd, file));
-// A turn in a folder without Git (a scratch one) has nothing to scan; `--check` still says so.
-const checkTurn = async (cwd: string, session: string | null) => ((await inGitRepo(cwd)) ? scanUnseen(await modifiedFiles(cwd), session) : []);
+// A turn in a folder without Git (a scratch one) has nothing to scan; `--check` fails there.
+const checkTurn = async (cwd: string, session: string | null) => scanUnseen(await modifiedFiles(cwd), session);
 
 const REMOVAL_REASON = "A recursive forced removal (`rm -rf`) is never run by an agent (CLAUDE.md §Hard rules, destructive operations). Do not retry it in another form. Tell the user what you would remove and why, and let them run it.";
 const REMOVAL_ASK = "Recursive removal: Poneglyph asks before each one, as Claude does.";
@@ -354,7 +354,9 @@ if (import.meta.main) {
       check: { type: "boolean" }, cwd: { type: "string" },
     } });
     if (values.check) {
-      const response = buildStopResponse(await scanUnseen(await modifiedFiles(resolve(values.cwd ?? process.cwd())), null));
+      const cwd = resolve(values.cwd ?? process.cwd());
+      if (!(await inGitRepo(cwd))) throw new Error("No repository to check.");
+      const response = buildStopResponse(await checkTurn(cwd, null));
       console.log(response?.systemMessage ?? "Modified-file secret check passed (heuristic scope; not a full-history scan).");
       process.exit(response ? 1 : 0);
     }

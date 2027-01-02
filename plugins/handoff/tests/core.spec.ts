@@ -104,7 +104,7 @@ test("newPlanTitle names new work that gets no handoff", () => {
   }
   // A feature title over the limit is cut at a word.
   const long = "Revisar el servidor de correo de la oficina y migrar los buzones antiguos al nuevo dominio corporativo";
-  expect(newPlanTitle({ ...held, workboard: board({ tasks: [{ id: "M", title: long, state: "pending" }] }) }, [])).toEndWith("al nuevo…");
+  expect(newPlanTitle({ ...held, workboard: board({ tasks: [{ id: "M", title: long, state: "pending" }] }) }, [])).toEndWith("de la oficina y…");
 });
 
 test("only standalone handoff requests are consumed", () => {
@@ -237,17 +237,17 @@ test("the heading keeps a concrete title and summary and replaces a generic or m
     expect(handoffHeading({ Title: title, Goal: goal }).title).toBe(title);
   for (const generic of ["Session Handoff", "Handoff", "Resumen de cambios realizados", "Sesión de trabajo", ""]) {
     expect(handoffHeading({ Title: generic, Goal: goal, "Where work stopped": stopped })).toEqual({
-      title: "Arreglar el parser de facturas de `src/billing.ts`.",
+      title: "Arreglar el parser de facturas de…",
       summary: "Arreglar el parser de facturas de `src/billing.ts`. Faltan los tests de redondeo.",
     });
   }
   const long = handoffHeading({ Title: "x".repeat(120), Goal: goal }).title;
-  expect(long.length).toBe(90);
+  expect(long.length).toBe(48);
   expect(long.endsWith("…")).toBe(true);
   // A title is cut between words, a summary between sentences.
   const words = handoffHeading({ Title: "palabra ".repeat(20), Goal: goal }).title;
   expect(words).toMatch(/palabra…$/);
-  expect(words.length).toBeLessThanOrEqual(90);
+  expect(words.length).toBeLessThanOrEqual(48);
   const sentence = "Una frase completa sobre el trabajo hecho. ";
   const summary = handoffHeading({ Summary: sentence.repeat(30), Goal: goal }).summary;
   expect(summary.endsWith("hecho.")).toBe(true);
@@ -275,7 +275,7 @@ test("the writer asks for a concrete title, a human summary and Spanish content 
   expect(writer).toContain("exact 8 `## ` sections");
   expect(writer.indexOf("## Title")).toBeLessThan(writer.indexOf("## Summary"));
   expect(writer.indexOf("## Summary")).toBeLessThan(writer.indexOf("## Goal"));
-  for (const phrase of ["Spanish from Spain (es-ES)", "headings exactly as listed, in English", "at most 90 characters", "Never a generic label", "2-4 plain sentences", "Never predict what the user will bring", "write that question", "open risks", "copy it verbatim", "name the repository"]) {
+  for (const phrase of ["Spanish from Spain (es-ES)", "headings exactly as listed, in English", "at most 48 characters", "No state or progress", "no repository or product name", "Never a generic label", "2-4 plain sentences", "Never predict what the user will bring", "write that question", "open risks", "copy it verbatim", "name the repository"]) {
     expect(writer).toContain(phrase);
   }
 });
@@ -289,10 +289,11 @@ test("the chain keeps its title unless the task moved on, and a plan switch alwa
   expect(chainTitle({ Title: "Handoff" }, kept, true)).toEqual({ title: kept, changed: false });
   expect(chainTitle({ Title: "Handoff", Goal: "Migrar los cobros a SEPA. Luego, el informe." }, kept, true)).toEqual({ title: "Migrar los cobros a SEPA.", changed: true });
   const long = "Publicar en workboard el plan R «Planificar la reforma de la cocina» con R1 y R2 pendientes y sin ejecutar nada más";
-  expect(chainTitle({ Title: long }, kept).title).toEndWith("R1 y R2…");
+  expect(chainTitle({ Title: long }, kept).title).toEndWith("«Planificar la…");
   // The writer is told to compare with Goal, and to complete a title an older version cut.
   expect(handoffWriterPrompt([], kept)).toContain("Compare it with your `## Goal`");
   expect(handoffWriterPrompt([], kept)).not.toContain("complete the words");
+  expect(handoffWriterPrompt([], kept)).toContain("No state or progress");
   expect(handoffWriterPrompt([], "Parser de fact…")).toContain("complete the words an older version cut");
 });
 

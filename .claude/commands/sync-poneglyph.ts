@@ -83,13 +83,47 @@ export function formatDetection(detected: DetectedHost[], selected: ReadonlySet<
   ].join("\n");
 }
 
+/**
+ * Why this checkout must not be installed, or null. Every session runs the hooks, skills and mods of
+ * the installed checkout, so only what was merged goes in: on `main`, with nothing unsaved and no
+ * commit that its remote lacks. `branch` null: not a Git checkout, nothing to compare with.
+ */
+type Checkout = { branch: string | null; dirty: string[]; ahead?: number };
+export function deployBlock({ branch, dirty, ahead = 0 }: Checkout): string | null {
+  if (branch === null) return null;
+  const reasons = [
+    ...(branch === "main" ? [] : [`it is on ${branch ? `branch ${branch}` : "no branch"}, not on main`]),
+    ...(dirty.length ? [`it has ${dirty.length} unsaved ${dirty.length === 1 ? "file" : "files"}:\n${dirty.map((f) => `     ${f}`).join("\n")}`] : []),
+    ...(ahead ? [`it has ${ahead} ${ahead === 1 ? "commit" : "commits"} that its remote does not have`] : []),
+  ];
+  if (!reasons.length) return null;
+  return (
+    `This checkout is not what was merged: ${reasons.join("\n   and ")}\n` +
+    "   Commit it in a worktree of its own, merge its pull request and run git pull --ff-only here.\n" +
+    "   In an emergency the user can add --allow-dirty. --force does not skip this check."
+  );
+}
+
+export function readCheckout(root: string): Checkout {
+  const git = (...args: string[]) => Bun.spawnSync(["git", "-C", root, ...args], { stdout: "pipe", stderr: "ignore" });
+  // Git failing in a repository is not a copy without Git: below, it stops the sync.
+  if (!fs.existsSync(path.join(root, ".git"))) return { branch: null, dirty: [] };
+  const status = git("-c", "core.quotePath=false", "status", "--porcelain", "--untracked-files=normal");
+  if (status.exitCode !== 0) throw new Error(`git status failed in ${root}: the sync cannot tell what it would install.`);
+  return {
+    branch: git("branch", "--show-current").stdout.toString().trim(),
+    dirty: status.stdout.toString().split("\n").filter(Boolean),
+    ahead: Number(git("rev-list", "--count", "@{upstream}..HEAD").stdout.toString()), // 0 without a remote
+  };
+}
+
 function usage(): void {
   console.log(`
 sync-poneglyph - sync Poneglyph into every installed harness (Claude Code, Codex, Grok Build,
 Antigravity, FreeHand)
 
 Usage:
-  bun .claude/commands/sync-poneglyph.ts [--status|--execute] [--backup] [--force] [--hosts LIST] [--no-validate]
+  bun .claude/commands/sync-poneglyph.ts [--status|--execute] [--backup] [--force] [--allow-dirty] [--hosts LIST] [--no-validate]
 
 Options:
   (none)          Preview: detect hosts and show what each engine would change
@@ -97,6 +131,7 @@ Options:
   --execute       Apply changes (asks once; add --force to skip the prompt)
   --backup        Save existing content before replacing (required when a target exists)
   --force         No confirmation prompt; required without an interactive terminal
+  --allow-dirty   Install a checkout that is not what was merged (--execute stops otherwise)
   --hosts LIST    Override detection: comma list of claude,codex,grok,agy,freehand, or "all"
   --no-validate   Skip the 'claude doctor' acceptance check of the generated settings.json (Claude only)
   -h, --help      Show this help
@@ -115,6 +150,7 @@ async function main(): Promise<void> {
       execute: { type: "boolean", default: false },
       backup: { type: "boolean", default: false },
       force: { type: "boolean", short: "f", default: false },
+      "allow-dirty": { type: "boolean", default: false },
       hosts: { type: "string" },
       "no-validate": { type: "boolean", default: false },
       help: { type: "boolean", short: "h", default: false },
@@ -139,6 +175,12 @@ async function main(): Promise<void> {
 
   // Resolve through the ~/.claude junction so the engines sync from the real checkout.
   const projectRoot = fs.realpathSync.native(path.resolve(import.meta.dir, "../.."));
+  const block = flags.status || values["allow-dirty"] ? null : deployBlock(readCheckout(projectRoot));
+  if (block && flags.execute) {
+    console.error(`\n❌ ${block}\n`);
+    process.exit(2);
+  }
+  if (block) console.log(`\n⚠️  --execute would stop here. ${block}`);
   const detected = detectHosts(realProbe());
   const { selected, notes } = selectHosts(detected, values.hosts);
 
@@ -158,6 +200,12 @@ async function main(): Promise<void> {
     if (!/^y(es)?$/i.test(answer.trim())) {
       console.log("❌ Cancelled");
       return;
+    }
+    // Another session may have saved a file while the question waited.
+    const late = values["allow-dirty"] ? null : deployBlock(readCheckout(projectRoot));
+    if (late) {
+      console.error(`\n❌ ${late}\n`);
+      process.exit(2);
     }
   }
 

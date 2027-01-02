@@ -92,7 +92,7 @@
           {
             "type": "command",
             "command": "bun \"$HOME/.claude/hooks/headless-model-gate.ts\"",
-            "timeout": 10,
+            "timeout": 60,
             "onFailure": "block"
           }
         ]
@@ -103,7 +103,7 @@
           {
             "type": "command",
             "command": "bun \"$HOME/.claude/hooks/remote-git-gate.ts\"",
-            "timeout": 15,
+            "timeout": 60,
             "onFailure": "block"
           }
         ]

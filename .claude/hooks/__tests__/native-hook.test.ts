@@ -48,6 +48,22 @@ describe("native hook contracts", () => {
     expect(await handleNativeHook("codex", "Stop", { stop_hook_active: true })).toBeNull();
   });
 
+  it("--check fails where there is no repository to scan, instead of reporting a pass", () => {
+    const root = mkdtempSync(join(tmpdir(), "native-check-"));
+    const repo = join(root, "repo");
+    const plain = join(root, "plain");
+    mkdirSync(plain);
+    expect(Bun.spawnSync(["git", "init", "--quiet", repo]).exitCode).toBe(0);
+    const check = (cwd: string) => Bun.spawnSync([process.execPath, resolve(import.meta.dir, "../native-hook.ts"), "--check", "--cwd", cwd]);
+    expect(check(repo).stdout.toString()).toContain("secret check passed");
+    for (const cwd of [plain, join(root, "missing")]) {
+      const run = check(cwd);
+      expect(run.exitCode).toBe(1);
+      expect(run.stdout.toString()).toBe("");
+      expect(run.stderr.toString()).toContain("verification is incomplete");
+    }
+  });
+
   it("a folder without Git ends its turn clean; a repo Git cannot read is still an error", async () => {
     const dir = mkdtempSync(join(tmpdir(), "native-nogit-"));
     expect(await handleNativeHook("codex", "Stop", { cwd: dir })).toBeNull();

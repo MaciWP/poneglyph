@@ -6,6 +6,7 @@ description: >-
   abierta, mezcla varios encargos, deja huecos o invita a preguntar antes de seguir. Úsala
   para "planea cómo incluir todo esto", "analiza si hay gaps", "pregúntame lo que falte",
   "valida el plan", o una respuesta que elige opciones ("1, 2 y 5") de un plan anterior.
+  Es la primera al empezar un ticket o una función nueva, antes de planificar o programar.
   No es para recomendar entre opciones ya claras.
 disable-model-invocation: false
 argument-hint: "[contexto o pregunta]"
@@ -36,6 +37,30 @@ Settle with the user the decisions that are theirs and would change the plan.
 2. For each doubt, complete to yourself: "if A, I would change ___; if B, ___". Same result → drop it.
    A fact → look it up. Only the rest are questions.
 
+### Starting a ticket or feature
+
+Before the plan and the first edit. Being sure is not a reason to skip a question: what gets rejected later is
+what nobody noticed deciding.
+
+1. Read the ticket, its comments and the closest code. Sketch to yourself the smallest change with what exists.
+2. For each thing in the sketch that the ticket does not ask for (a new piece, format, limit, exclusion,
+   permission or state rule), and each case the ticket leaves out, ask yourself what fails without it:
+   - Nothing → leave it out.
+   - The ticket or the repo settles it → cite the line.
+   - Two reasonable outcomes → ask. Who is left out, limits and states are never settled in silence.
+3. If the project has its own design questions, test the sketch with them; do not recite them.
+4. Mark each question by the harm of a wrong answer, not by your doubt, and write that harm next to the mark, as the
+   user would suffer it: "🔴 Grave: si nos equivocamos, el cliente pierde sus facturas". Worst first, five at
+   most per round:
+
+   | Mark | When | Then |
+   |---|---|---|
+   | 🔴 Grave | Loses data, money, access or security, or means redoing a format, API or model | That code waits. "Decide tú" or a hedge leaves it open |
+   | 🟡 Media | Part of the work is redone | Same round. "Decide tú" → the smallest |
+   | ⚪ Leve | Changed in minutes | Not a question: "I will do X unless you say otherwise" |
+
+5. The answers go in the plan, quoted and dated: the review will use them.
+
 ## Ask
 
 - One round holds the questions that depend on no other open answer. The rest wait for the next one.
@@ -46,8 +71,8 @@ Settle with the user the decisions that are theirs and would change the plan.
   > - Ninguna (recomendado si vas a corregir y subir el fichero entero).
   > - Las 98 buenas: las usas ya y vuelves a subir solo las 2 corregidas.
 
-- What you settle yourself and someone would notice later (who is left out, what happens when something
-  changes) goes in a short list after the questions, each as "I will do X unless you say otherwise".
+- What you settle yourself and someone would notice later goes in a short list after the questions, each as
+  "I will do X unless you say otherwise".
 
 ## Use the answers
 

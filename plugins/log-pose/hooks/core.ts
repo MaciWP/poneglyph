@@ -277,19 +277,100 @@ export function skillsInHistory(messages: readonly { toolUses?: readonly { tool:
   return messages.flatMap((m) => (m.toolUses ?? []).filter((u) => u.tool === "Skill" && typeof u.input.skill === "string").map((u) => u.input.skill as string));
 }
 
+type Input = Readonly<Record<string, unknown>>;
+type Phase = { skill: string; hint: string; when?: (input: Input, cwd: string) => boolean };
+// Read in one pass, so a quote inside a comment or a `<<` inside a quote opens nothing.
+const HEREDOC = String.raw`<<-?[ \t]*(["']?)(\w+)\N1([^\n]*)\n[\s\S]*?(?:\n[ \t]*\N2(?=\W|$)|$)`;
+const heredoc = (at: number) => HEREDOC.replace("N1", `${at}`).replace("N2", `${at + 1}`);
+const SHELL = new RegExp(
+  String.raw`\\(\r?\n|[\s\S])|<<<|${heredoc(2)}|(?<![^\s;&|()])#[^\n]*|"((?:\$\(cat ${heredoc(6)}|\\[\s\S]|[^"\\])*)"|'([^']*)'`,
+  "g",
+);
+// The statements of a shell command, so a word is read where it runs and not where it is only named:
+// comments and a heredoc's body go, and so does a quoted text, unless it is one word (a path, a
+// value). What a quoted text runs, `"$(make)"`, comes last.
+export function statements(command: string): string[] {
+  const inner: string[] = [];
+  const plain = (text: string): string =>
+    text.replace(SHELL, (all, escaped, _q, tag, line, double, _q2, _tag2, _line2, single) => {
+      if (escaped !== undefined) return /\n/.test(escaped) ? " " : all;
+      if (tag !== undefined) return `${plain(line)}\n`;
+      if (all === "<<<") return all;
+      if (all.startsWith("#")) return "";
+      const said: string = double ?? single ?? "";
+      if (/^[^\s;&|()]+$/.test(said)) return said;
+      if (double !== undefined) for (const m of said.replace(new RegExp(heredoc(1), "g"), "$3\n").matchAll(/(?<!\\)\$\(([^()]*)\)/g)) inner.push(m[1]!);
+      return "_";
+    });
+  const own = plain(command)
+    .split(/[;\n|()]|&&|(?<![<>])&(?!>)/)
+    .map((s) => s.trim().replace(/^(?:(?:then|do|else|if|while|until|time|!|\{)\s+|\w+=\S*\s+)+/, ""))
+    .filter(Boolean);
+  return [...own, ...inner.flatMap(statements)];
+}
+
+// A commit, a PR or a comment: text other people read. Over 21 days 8 of 30 sessions had the skill
+// at their first (2027-01-02).
+const GIT = String.raw`^git(?:\s+(?:-[cC]\s+\S+|--?[\w-]+(?:=\S+)?))*\s+`;
+const COMMIT = new RegExp(`${GIT}commit(?=\\s|$)`);
+const NO_NEW_TEXT = /\s(?:--(?:no-edit|dry-run|help|fixup|reuse-message)\b|-C\s)/; // `commit -C <ref>` reuses a message
+const GH_TEXT = /^gh\s+(?:(?:pr|issue)\s+(?:create|comment)(?=\s|$)|(?:pr|issue)\s+(?:edit|review)\s(?:.*\s)?(?:-[tbF]|--(?:title|body|body-file))(?=[\s=]|$))/;
+const ONLY_SHOWS = /\s--(?:help|dry-run)\b/;
+const writesText = (s: string) => (GH_TEXT.test(s) && !ONLY_SHOWS.test(s)) || (COMMIT.test(s) && !NO_NEW_TEXT.test(s.replace(COMMIT, "")));
+// A throwaway repo, by the folder it works in: a message file in /tmp is still a real commit.
+const TEMP = /scratchpad|\/tmp\//;
+const NEW_REPO = new RegExp(`${GIT}init(?=\\s|$)`);
+const NEW_FOLDER = /"?\$\(mktemp\s[^)]*-\w*d[^)]*\)"?/g;
+function isThrowaway(raw: string): boolean {
+  const command = raw.replace(NEW_FOLDER, "/tmp/new");
+  const vars = new Map([...command.matchAll(/(?:^|[\s;&(])(\w+)=["']?([^\s"';&]+)/g)].map((m) => [m[1]!, m[2]!]));
+  const known = (text: string) => text.replace(/\$\{?(\w+)\}?/g, (v, name: string) => vars.get(name) ?? v);
+  return statements(command).some((s) => {
+    const folder = /^cd\s+(\S+)/.exec(s)?.[1] ?? /^git(?:\s+-c\s+\S+)*\s+-C\s+(\S+)/.exec(s)?.[1] ?? "";
+    return NEW_REPO.test(s) || TEMP.test(`${known(known(folder))}/`);
+  });
+}
+const writing: Phase = {
+  skill: "natural-writing",
+  hint: "load it and write the text with it, then repeat this call; the repeat is not blocked.",
+  when: (input, cwd) => {
+    const command = typeof input.command === "string" ? input.command : "";
+    return statements(command).some(writesText) && !TEMP.test(`${cwd}/`) && !isThrowaway(command);
+  },
+};
+const HEADLESS_LAUNCH = /^bun\s+(?:run\s+)?\S*\bdelegate\.ts\s(?:.*\s)?--(?:role|batch|task)\b/;
+const headless: Phase = {
+  skill: "delegate",
+  hint: "load it and brief the headless agents with it, then repeat this command; the repeat is not blocked.",
+  when: (input) => typeof input.command === "string" && statements(input.command).some((s) => HEADLESS_LAUNCH.test(s)),
+};
+
 // Skills for a phase the prompt rarely names (plan 044 S4): over 7 days the Lead launched agents in
 // 50 sessions with the briefing skill loaded first in 5. A hint after the call was followed 3 times
 // in 13 (10-23), so the first call is refused once with the hint as its error; the repeated call passes.
-export const PHASE_SKILLS: Readonly<Record<string, { skill: string; hint: string }>> = {
-  Agent: { skill: "delegate", hint: "load it and brief the agent with it, then repeat this call; the repeat is not blocked." },
+// A tool may open several phases: `when` tells which calls open each one, and without it all do.
+export const PHASE_SKILLS: Readonly<Record<string, readonly Phase[]>> = {
+  Agent: [{ skill: "delegate", hint: "load it and brief the agent with it, then repeat this call; the repeat is not blocked." }],
+  Bash: [headless, writing],
+  PowerShell: [headless, writing],
 };
+// The phases a call opens: asked first, since most shell calls open none.
+export const phasesOf = (tool: string, input: Input, cwd: string): readonly Phase[] =>
+  (PHASE_SKILLS[tool] ?? []).filter((p) => p.when?.(input, cwd) ?? true);
+// Reading one page needs no brief: the session's first page readers pass, and from the next one on
+// it is a research to share out.
+export const FREE_PAGES = 2;
+export const isPageReader = (tool: string, input: Input): boolean => tool === "Agent" && input.subagent_type === "web-fetch";
+
+// A bare name, loaded with or without its plugin's prefix (`isLoaded` below takes the prefixed name).
+const hasSkill = (loaded: ReadonlySet<string>, skill: string) => [...loaded].some((n) => n.split(":").pop() === skill);
 
 // The block for a main-loop call, once per skill and session: none when the skill is loaded,
-// already hinted or not in the catalog.
-export function phaseHint(tool: string, input: Readonly<Record<string, unknown>>, loaded: ReadonlySet<string>, known: ReadonlySet<string>, hinted: ReadonlySet<string>): { skill: string; text: string } | null {
-  const p = PHASE_SKILLS[tool];
-  if (!p || hinted.has(p.skill) || !known.has(p.skill)) return null;
-  if ([...loaded].some((n) => n.split(":").pop() === p.skill)) return null;
+// already hinted or not in the catalog. `pages`: the page readers launched before this call.
+export function phaseHint(tool: string, input: Input, loaded: ReadonlySet<string>, known: ReadonlySet<string>, hinted: ReadonlySet<string>, cwd = "", pages = 0): { skill: string; text: string } | null {
+  if (isPageReader(tool, input) && pages < FREE_PAGES) return null;
+  const p = phasesOf(tool, input, cwd).find(({ skill }) => known.has(skill) && !hinted.has(skill) && !hasSkill(loaded, skill));
+  if (!p) return null;
   // The router takes a one-line task that Poneglyph's .claude/hooks/router/agent-hooks.ts already
   // writes (this assumes those hooks are installed); refusing it would only cost a step.
   if (tool === "Agent" && input.subagent_type === "prompt-router") return null;
@@ -318,6 +399,43 @@ const HEADLESS_BROWSER = /\b(?:chrome|chromium|browser|navegador)\s+(?:en\s+modo
 export function headlessBlock(input: Readonly<Record<string, unknown>>, asked: string): string | null {
   if (input.subagent_type === "prompt-router" || !/\bheadless\b/i.test(asked.replace(NO_HEADLESS, " ").replace(HEADLESS_BROWSER, " "))) return null;
   return "Log Pose: the user said headless. Launch it with delegate.ts (Skill(delegate) §Launch). If they were not asking for headless here, repeat this call; the repeat is not blocked.";
+}
+
+// The engine's note after a slow command: 356 in under a day (2026-12-31), many after a command that
+// could only wait. Its attachment type carries other reminders, so the text tells it apart.
+export const isSlowNote = (text: string): boolean => /^\s*One of your commands was slow\b/.test(text);
+export const SLOW_MS = 5_000;
+// Statements that last what someone else takes: a sleep, a queue of tests, another model.
+const WAITS = /^(?:timeout\s+\S+\s+)?(?:sleep\s+(?:[5-9]|\d{2})|bun\s+run\s+(?:check|e2e:isolated)(?![\w:-])|(?:\S*\/)?aos\s+(?:estudio\s+)?wait\b|gh\s+run\s+watch\b|gh\s+pr\s+checks\b.*--watch|node\s+\S*codex-companion\.mjs\s+task\b|(?:\S*\/)?agy\s+(?:-p|--print|--prompt)\b|(?:\S*\/)?claude\s+(?:.*\s)?(?:-p|--print)\b|bun\s+\S*delegate\.ts\b)/;
+// What goes along with a wait without being slow itself: reading what it left, mostly. `-ge 3 ]` is
+// what stays of a test once its `$(…)` is a statement of its own.
+const QUICK =
+  /^(?:(?:cd|echo|printf|tail|head|cat|ls|wc|cut|sort|uniq|tr|awk|sed|grep|rg|jq|stat|cp|mkdir|touch|date|ps|pgrep|sysctl|sleep|curl|kill|seq|export|unset|set|true|false|test|\[\[?|_|for|in|done|fi|break|exit|wait)(?=\s|$)|\w+=|\d*[<>]|-(?:ge|gt|le|lt|eq|ne|a|o)\s|\]|git\s+(?:status|log|diff|show|branch|rev-parse)\b|(?:\S*\/)?aos\s+(?:read|list|message|reservations)\b|gh\s+(?:auth|(?:run|pr)\s+(?:view|list|checks))\b)/;
+// In a loop a short sleep waits too, as long as the rest of it only looks.
+const POLL = /\b(?:until|while|for)\b[\s\S]*?\bdo\b[\s\S]*?\bsleep\b[\s\S]*?\bdone\b/;
+/** Whether the whole command could only wait: with work of its own in it, the note is deserved. */
+export function onlyWaits(command: string): boolean {
+  const all = statements(command);
+  const polls = POLL.test(command);
+  return all.some((s) => WAITS.test(s) || (polls && /^sleep\s/.test(s))) && all.every((s) => WAITS.test(s) || QUICK.test(s));
+}
+
+// A plan file comes back whole after a compaction, also when the work has moved past it: in 60 of
+// 250 reloads the user had written five or more messages since it was saved.
+export const planPath = (text: string): string | null => /A plan file exists from plan mode at: (\S+\.md)/.exec(text)?.[1] ?? null;
+export function stalePlanNote(savedAt: number, now: number, log: string): string | null {
+  const later = log.split("\n").filter((line) => {
+    try {
+      const row = JSON.parse(line) as { ev?: unknown; at?: unknown };
+      return row.ev === "submit" && typeof row.at === "number" && row.at > savedAt;
+    } catch {
+      return false;
+    }
+  }).length;
+  if (!later) return null;
+  const minutes = Math.round((now - savedAt) / 60_000);
+  const age = minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
+  return `Log Pose: this plan was last saved ${age} ago and the user has written ${later} ${later === 1 ? "message" : "messages"} since. Where they differ, what the user said later wins; do not go back to a step that was changed or finished.`;
 }
 
 // What the first presentation of a plan is refused with. In 3 weeks the user turned down 1 plan in 4,

@@ -5,6 +5,8 @@ root `CLAUDE.md`; Claude reads this file through `.claude/CLAUDE.md`.
 
 - The repo `.claude/` is the source of the global layer, linked from `~/.claude/` (Windows: junctions,
   file copies). What each host installs and how to check it: `.claude/docs/harness-adapters.md`.
+- A file saved in the installed checkout is live in every open session at once. Work in a worktree and
+  deploy as `.claude/commands/sync-poneglyph.md` says: pull request, green CI, merge, pull, sync.
 - Generated files (`~/.claude/settings.json`, Codex `AGENTS.md`, the style twin, the router agent) and Windows
   copies change only through a sync; never edit them by hand. The project `.claude/settings.json` is hand-edited.
 - Global Claude config goes in `.claude/settings.global.json`; the project `.claude/settings.json` stays hook-free.

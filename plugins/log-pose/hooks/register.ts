@@ -2,7 +2,7 @@ import type { EngineInterface, Register, RenderElement } from "claude-code";
 import {
   type Decision, type Effort, type LastTurn, LEVELS, type Outcome, type Reply,
   appendCapped, buildNote, extractRouter, classifierPrompt, decide, effortNote, extraCatalog, extraGlossary, floorOf, formatPast, fromPeer,
-  isContinuation, isManaged, learnedPath, markOf, unmarked, logLine, MAIN_MODELS, WORKER_SKIPS, mergeGlossaries, parseAgentFile, parseMemory, parseReply, pastFor, PHASE_SKILLS, phaseHint, PLAN_CHECK, purposeOf, tierBlock, headlessBlock, routable, settingsEffort, typedText, skillFrontmatter, skillsInHistory, withFloor,
+  isContinuation, isManaged, learnedPath, markOf, unmarked, logLine, MAIN_MODELS, WORKER_SKIPS, mergeGlossaries, parseAgentFile, parseMemory, parseReply, pastFor, isPageReader, isSlowNote, onlyWaits, PHASE_SKILLS, phaseHint, phasesOf, planPath, SLOW_MS, stalePlanNote, purposeOf, tierBlock, headlessBlock, routable, settingsEffort, typedText, skillFrontmatter, skillsInHistory, withFloor, PLAN_CHECK,
 } from "./core.ts";
 
 // One Sonnet call per typed prompt, before step 0: dictation fixes, skill candidates and
@@ -58,6 +58,9 @@ let decision: Decision | null = null;
 let override: { effort: Effort; reason: string } | null = null;
 let pending: Decision | null = null;
 const decisions = new Map<string, Decision>();
+// Page readers launched in this session, and whether each slow command since the last note only waited.
+let pages = 0;
+let slow: boolean[] = [];
 let mainTurn = "";
 let worker = false;
 let rewrote = false;
@@ -126,6 +129,8 @@ async function follow($: EngineInterface) {
   asked = "";
   headlessTold = false;
   planTold = false;
+  pages = 0;
+  slow = [];
   for (const name of skillsInHistory(await $.session.messages().catch(() => []))) loaded.add(name);
   previous = "";
   lastTurn = null;
@@ -256,6 +261,12 @@ async function bindProject($: EngineInterface, dir: string, root: string) {
   extra = await projectSkills($, cwd);
 }
 
+// The skills in the synced agent file.
+async function catalog($: EngineInterface): Promise<ReadonlySet<string>> {
+  const file = await $.fs.read(`${config}/agents/prompt-router.md`).catch(() => "");
+  return (typeof file === "string" ? parseAgentFile(file)?.known : null) ?? new Set<string>();
+}
+
 const isMain = (e: { agentId?: string; model: string; effort?: unknown }) => !e.agentId && MAIN_MODELS.includes(e.model) && typeof e.effort === "string";
 
 export const register: Register = (on) => {
@@ -325,11 +336,12 @@ export const register: Register = (on) => {
     return next(e);
   });
 
-  // A skill for the phase the call opens (an agent brief, a page for other people): the session's
+  // A skill for the phase the call opens (an agent brief, a text for other people): the session's
   // first such call is refused with the hint, and its repeat passes.
   for (const tool of Object.keys(PHASE_SKILLS)) {
     on("tool.call", { tool: tool as never }, async ($, e, next) => {
       const input = e as unknown as Record<string, unknown>;
+      if (!phasesOf(tool, input, cwd).length) return next(e);
       const tier = tool === "Agent" ? tierBlock(input, asked) : null;
       if (tier) {
         await record($, { ev: "guard", guard: "tier", agent: input.subagent_type ?? null, model: input.model ?? null });
@@ -343,15 +355,44 @@ export const register: Register = (on) => {
         await record($, { ev: "guard", guard: "headless", agent: input.subagent_type ?? null });
         return { deny: headless };
       }
-      const file = await $.fs.read(`${config}/agents/prompt-router.md`).catch(() => "");
-      const known = (typeof file === "string" ? parseAgentFile(file)?.known : null) ?? new Set<string>();
-      const hint = phaseHint(tool, input, loaded, known, hinted);
+      const hint = phaseHint(tool, input, loaded, await catalog($), hinted, cwd, pages);
+      if (isPageReader(tool, input)) pages++;
       if (!hint) return next(e);
       hinted.add(hint.skill);
       await record($, { ev: "hint", skill: hint.skill, tool, blocked: true });
       return { deny: hint.text };
     });
   }
+
+  on("tool.call", { tool: "Bash" }, async ($, e, next) => {
+    if (e.agentId) return next(e);
+    const started = await $.clock.now();
+    const r = await next(e);
+    if ((await $.clock.now()) - started >= SLOW_MS) slow.push(onlyWaits(e.command));
+    return r;
+  });
+
+  // The note that asks for faster commands is left out when every slow one could only wait; with
+  // no slow command seen here, or one that was the session's own work, it stays.
+  on("prompt.attachment", async ($, e, next) => {
+    if (e.agentId) return next(e);
+    if (e.type === "plan_file_reference") {
+      const path = planPath(e.text);
+      const saved = path ? await $.fs.stat(path).then((s) => s.mtimeMs, () => null) : null;
+      if (saved === null) return next(e);
+      await flush($);
+      const log = await $.fs.read(`${home}/.cache/poneglyph/log-pose/${session}.jsonl`).catch(() => "");
+      const note = stalePlanNote(saved, await $.clock.now(), String(log));
+      if (!note) return next(e);
+      await record($, { ev: "plan-note" });
+      return next({ ...e, text: `${note}\n\n${e.text}` });
+    }
+    if (!isSlowNote(e.text)) return next(e);
+    const waited = slow.length > 0 && slow.every(Boolean);
+    slow = [];
+    await record($, { ev: "slow-note", dropped: waited });
+    return waited ? { text: null } : next(e);
+  });
 
   // A plan is refused once with the check, before any settings hook sees it. The repeat passes, and so
   // does a new version of a plan the user turned down; once one is approved, the next is a new plan.

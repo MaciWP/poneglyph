@@ -1,7 +1,7 @@
 import { describe, test, expect, afterAll, setDefaultTimeout } from "bun:test";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { getModifiedFiles, hasTextExtension, isNaturalLabel, inGitRepo, isOrchestrationPath, isTranslationFile, scanFile, scanUnseen, translationLineHasSecret } from "../security-gate";
 import { SPAWN_TEST_TIMEOUT_MS } from "./spawn-timeout";
 
@@ -162,6 +162,49 @@ describe("getModifiedFiles (exported in-situ)", () => {
     const cwd = join(root, "a");
     const files = await getModifiedFiles(cwd);
     expect(files.map((f) => relative(root, join(cwd, f)).replaceAll("\\", "/")).sort()).toEqual(["a/in.ts", "new.ts", "top.ts"]);
+  });
+
+  test("one look at the repo finds what the three separate ones found, in two Git processes", async () => {
+    const root = mkdtempSync(join(tmpdir(), "modified-"));
+    const git = (...args: string[]) => {
+      const run = Bun.spawnSync(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: root });
+      expect(run.exitCode).toBe(0);
+      return run.stdout.toString().split("\0").filter(Boolean);
+    };
+    git("init", "-q");
+    const names = ["same.ts", "moved.ts", "gone.ts", "staged.ts", "both.ts", "con espacio y ñ.ts"];
+    for (const f of names) writeFileSync(join(root, f), `${f}\n`.repeat(20));
+    git("add", ".");
+    git("commit", "-qm", "base");
+    git("mv", "moved.ts", "renamed.ts");
+    git("rm", "-q", "gone.ts");
+    for (const f of ["staged.ts", "both.ts"]) writeFileSync(join(root, f), "two\n");
+    git("add", "staged.ts", "both.ts");
+    writeFileSync(join(root, "both.ts"), "three\n");
+    writeFileSync(join(root, "con espacio y ñ.ts"), "two\n");
+    mkdirSync(join(root, "new", "deep"), { recursive: true });
+    writeFileSync(join(root, "new", "deep", "a.ts"), "new\n");
+    const before = new Set([
+      ...git("diff", "--cached", "--name-only", "-z"),
+      ...git("diff", "--name-only", "-z"),
+      ...git("ls-files", "--others", "--exclude-standard", "-z"),
+    ]);
+    const trace = join(root, "trace.txt");
+    process.env.GIT_TRACE2_EVENT = trace;
+    const files = await getModifiedFiles(root).finally(() => delete process.env.GIT_TRACE2_EVENT);
+    const onDisk = (list: Iterable<string>) => [...list].filter((f) => existsSync(join(root, f))).sort();
+    expect(onDisk(files)).toEqual(onDisk(before));
+    // A rename record would bring its old name without the state, cut by the three letters.
+    expect(files.filter((f) => !existsSync(join(root, f))).sort()).toEqual(["gone.ts", "moved.ts"]);
+    expect(onDisk(files)).toEqual(["both.ts", "con espacio y ñ.ts", "new/deep/a.ts", "renamed.ts", "staged.ts"]);
+    expect(readFileSync(trace, "utf8").match(/"event":"start"/g)).toHaveLength(2);
+  });
+
+  test("a folder in no repository has none, and a broken repository is an error", async () => {
+    const plain = mkdtempSync(join(tmpdir(), "no-repo-"));
+    expect(await getModifiedFiles(plain)).toEqual([]);
+    mkdirSync(join(plain, ".git"));
+    expect(getModifiedFiles(plain)).rejects.toThrow("Cannot inspect");
   });
 
   test("returns an array of text-extension paths (no crash on real git state)", async () => {

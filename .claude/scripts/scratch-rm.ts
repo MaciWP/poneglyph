@@ -38,7 +38,7 @@ const isBelow = (parent: string, path: string) => {
 };
 
 // `<root>/<project>/<session>/scratchpad/<something>`; the scratchpad itself stays.
-function inScratchpad(root: string | null, path: string): boolean {
+export function inScratchpad(root: string | null, path: string): boolean {
   if (!root || !isBelow(root, path)) return false;
   const parts = relative(root, path).split(sep);
   return parts.length > 3 && parts[2] === "scratchpad";

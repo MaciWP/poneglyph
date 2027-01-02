@@ -1694,7 +1694,7 @@ test("a writer title over the limit is cut at a word", { plugins: SIBLINGS }, as
   await w.submitUser("/handoff");
   await w.clock.advance(300);
   await w.clock.settle();
-  expect(docOf(w)).toContain("\n# Publicar en workboard el plan R «Planificar la reforma de la cocina» con R1 y R2…\n");
+  expect(docOf(w)).toContain("\n# Publicar en workboard el plan R «Planificar la…\n");
 });
 
 test("a name the person gives the session becomes the title its handoffs keep", { plugins: SIBLINGS }, async ($, on) => {

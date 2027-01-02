@@ -3,6 +3,9 @@ import type { EngineInterface, Register } from "claude-code";
 import {
   agentLabel,
   bridgeSession,
+  CHECK_FRESH_MS,
+  checkDir,
+  checkName,
   drawProgress,
   initialState,
   isPlanCompleted,
@@ -38,6 +41,11 @@ let active = false;
 let working = false;
 let turnEndedAt = 0;
 let nudgedAt = 0;
+let isTold = false;
+// The code of each folder a check ran in, as the last turn left it, to tell a check of this code
+// from one of an older one.
+const trees = new Map<string, string>();
+const unreadable = new Set<string>();
 // What each progress call drew, frozen when the call runs: a later plan that reuses an id never
 // rewrites an old row in the chat.
 const calls = new Map<string, Drawn>();
@@ -146,6 +154,26 @@ const alert = async ($: EngineInterface, text: string) => {
   }
 };
 
+// The prompts a person writes: in the terminal, on the phone, or through the app or `claude -p`.
+const TYPED = new Set<string>(["composer", "bridge", "sdk"]);
+
+// One id for the content on disk, the same before and after committing it: the tree Git would
+// commit, written with an index and objects of its own, so the repository stays as it is (a clean
+// filter, such as Git LFS, may still write its own). Nothing where there is no Git or no shell: then
+// a check says only how it ended. A folder that failed once, mostly by taking too long on huge files,
+// is not read again: each try holds the command or the end of the turn.
+const TREE = `cd "$(git rev-parse --show-toplevel)" && T=$(mktemp -d) && trap 'rm -rf "$T"' EXIT && mkdir "$T/o" &&
+export GIT_ALTERNATE_OBJECT_DIRECTORIES="$(git rev-parse --path-format=absolute --git-path objects)" &&
+{ cp -p "$(git rev-parse --git-path index)" "$T/i" 2>/dev/null || true; } &&
+export GIT_INDEX_FILE="$T/i" GIT_OBJECT_DIRECTORY="$T/o" && git add -A && git write-tree`;
+async function treeNow($: EngineInterface, cwd: string): Promise<string | undefined> {
+  if (unreadable.has(cwd)) return undefined;
+  const r = await $.process.run(["/bin/sh", "-c", TREE], { cwd, timeoutMs: 5_000 }).catch(() => null);
+  const tree = r?.exitCode === 0 ? r.stdout.trim() : "";
+  if (!tree) unreadable.add(cwd);
+  return tree || undefined;
+}
+
 // This session's saved plan, or a fresh one.
 const adopt = async ($: EngineInterface, sessionId: string, cwd: string) => {
   const s = (await $.store.get(`session:${sessionId}`)) as Partial<State> | undefined;
@@ -156,6 +184,9 @@ const adopt = async ($: EngineInterface, sessionId: string, cwd: string) => {
   planSwitchSeq = 0;
   planCompletedSeq = 0;
   nudgedAt = 0;
+  isTold = false;
+  trees.clear();
+  unreadable.clear();
   if (s?.version !== 1 || s.sessionId !== sessionId || s.cwd !== cwd || !Array.isArray(s.tasks)) return;
   // An older build saved more per board and per task; only the plan is taken.
   state.tasks = s.tasks.map(({ id, title, state, parent }) => ({ id, title, state, ...(parent ? { parent } : {}) }));
@@ -261,7 +292,7 @@ function planOf(requestedSessionId?: string): WorkboardPlan {
     sessionId: state.sessionId,
     ticket: state.ticket,
     tasks: state.tasks.map((t) => ({ ...t })),
-    checks: checks.map((c) => ({ ...c })),
+    checks: checks.map(({ title, state, tool, at }) => ({ title, state, tool, at })),
     failure: null,
     planSwitchSeq,
     planCompletedSeq,
@@ -292,7 +323,7 @@ export const register: Register = (on) => {
   on("engine.create", async (_, e, next) => ({
     ...(await next(e)),
     workboard: {
-      summary: async ({ now }: { now: number }) => workSummary(state, working, checks, signalsOf(reading), now),
+      summary: async ({ now }: { now: number }) => workSummary(state, working, checks, signalsOf(reading), now, trees),
       plan: async (input?: { sessionId?: string }) => planOf(input?.sessionId),
       restore: async (input: WorkboardRestoreInput) => restorePlan(input),
     } satisfies Workboard,
@@ -337,12 +368,15 @@ export const register: Register = (on) => {
   }));
   on("prompt.submit", async ($, e, next) => {
     await follow($);
-    if (!active) return next(e);
+    // A finished task or another mod's message opens turns too: only the person's prompts carry a line.
+    if (!active || !TYPED.has(e.origin.kind)) return next(e);
     const now = await $.clock.now();
-    const line = promptLine(state, now, nudgedAt);
+    const line = promptLine(state, now, nudgedAt, isTold);
     if (!line) return next(e);
     if (line.isNudge) nudgedAt = now;
-    return next({ ...e, context: [...(e.context ?? []), line.text] });
+    const r = await next({ ...e, context: [...(e.context ?? []), line.text] });
+    if (!line.isNudge && !r?.drop) isTold = true;
+    return r;
   });
   on("turn.start", async ($, e, next) => {
     await follow($);
@@ -355,13 +389,23 @@ export const register: Register = (on) => {
     if (!active || e.agentId) return r;
     working = false;
     turnEndedAt = await $.clock.now();
+    for (const dir of new Set(checks.flatMap((c) => (c.tree && c.dir && turnEndedAt - c.at < CHECK_FRESH_MS ? c.dir : [])))) {
+      const tree = await treeNow($, dir);
+      if (tree) trees.set(dir, tree);
+      else trees.delete(dir);
+    }
     if (state.tasks.length) isPostDue = true;
     void post($);
     readSignals($, true);
     return r;
   });
   on("tool.call", { tool: "Bash" }, async ($, e, next) => {
+    // Read before the run: an edit made while it runs leaves the verdict on the older code.
+    // An earlier `cd` of the session may have moved its shell.
+    const dir = checkDir(e.command, await $.session.cwd().catch(() => state.cwd));
+    const ranOn = active && checkName(e.command) ? await treeNow($, dir) : undefined;
     const r = await next(e);
+    if (ranOn) trees.set(dir, ranOn);
     // A denied command did not run; one sent to the background has not finished.
     if (active && !r.deny)
       checks = recordCheck(checks, e.command, {
@@ -369,6 +413,8 @@ export const register: Register = (on) => {
         isError: r.isError === true,
         isUnknown: Boolean((r.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId),
         at: await $.clock.now(),
+        dir,
+        tree: ranOn,
       });
     return r;
   });

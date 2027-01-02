@@ -84,8 +84,12 @@ export function parseTurns(lines: Iterable<string>): Turn[] {
 
 // "¿Has terminado?", typos included. The judge calls it "sigue", yet it often means the answer hid how the
 // user's own request stands.
-export const asksIfDone = (next = "") =>
-  /\bte[rm]{1,2}inad|\btemrinad|\b(falta|faltan|queda) (algo|por|mas|más)\b|trabajo falta|qu[eé] falta\b|puedo cr?er+ar|por cerrado|\bsigue (trabajando|desarrollando)/i.test(next.slice(0, 120));
+// Taken out first: his own work, and what is left named as part of an order («pule lo que falta»,
+// but not «¿qué es lo que falta?» nor «dime lo que falta»).
+const NOT_ASKING = /\bya he te[rm]{1,2}inado|(?<!\b(?:es|dime|decidme|di|sabes) )\blo que falta(?= (?:del?|en)\b)|\b(?:haz|pule|arregla|completa|acaba|termina|añade|sigue con) lo que falta|\bes que falta(?! algo\b)|\bles faltan? algo del?\b|\b(una vez|cuando est[eé]n?) te[rm]{1,2}inad\w*|\bte[rm]{1,2}inad de\b/gi;
+export function asksIfDone(next = ""): boolean {
+  return /\bte[rm]{1,2}inad|\btemrinad|\b(falta|faltan|queda) (algo|por|mas|más)\b|trabajo falta|qu[eé] falta\b|puedo cr?er+ar|por cerrado|\bsigue (trabajando|desarrollando)/i.test(next.slice(0, 120).replace(NOT_ASKING, ""));
+}
 
 const SYSTEM = "You label how past turns of a coding agent ended for its user. Reply with JSON only.";
 const LABELS = ["sigue", "corrige", "repite", "duda", "no_se_sabe"];

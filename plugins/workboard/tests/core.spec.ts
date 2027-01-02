@@ -8,6 +8,7 @@ import {
   bridgeSession,
   checkExit,
   checkName,
+  checkDir,
   recordCheck,
   promptLine,
   CHECK_FRESH_MS,
@@ -151,8 +152,24 @@ test("a verdict replaces the tool's earlier one; a run that hides its status cle
   const run = (checks: Parameters<typeof recordCheck>[0], command: string, isError = false, isUnknown = false) =>
     recordCheck(checks, command, { title: command, isError, isUnknown, at: 1 });
   const passed = run([], "bun test a.spec.ts");
-  expect(passed).toEqual([{ title: "bun test a.spec.ts", state: "passed", tool: "bun test", at: 1 }]);
-  expect(run(passed, "bun test b.spec.ts", true).map((c) => c.state)).toEqual(["failed"]);
+  expect(passed).toMatchObject([{ title: "bun test a.spec.ts", state: "passed", tool: "bun test", at: 1 }]);
+  expect(run(passed, "bun test a.spec.ts", true).map((c) => c.state)).toEqual(["failed"]);
+  // A pass on one file leaves another file's failure; a run over both, or over everything, settles it.
+  const failed = run([], "bun test a.spec.ts", true);
+  expect(run(failed, "bun test b.spec.ts").map((c) => c.state)).toEqual(["failed", "passed"]);
+  expect(run(failed, "bun test a.spec.ts -t one").map((c) => c.state)).toEqual(["failed", "passed"]);
+  expect(run(failed, "bun test b.spec.ts a.spec.ts 2>&1").map((c) => c.state)).toEqual(["passed"]);
+  expect(run(failed, "bun test").map((c) => c.state)).toEqual(["passed"]);
+  expect(run([], "cd x && bun run e2e:isolated e2e/a.e2e.ts --project main", true)).toMatchObject([{ state: "failed", tool: "bun run e2e", scope: { files: ["e2e/a.e2e.ts"], filter: "--project main", script: ":isolated" } }]);
+  // Narrower or other runs never settle a failure over everything; one that only prints otherwise does.
+  for (const [red, green] of [["npx vitest run", "npx vitest run src/a.test.ts"], ["ruff check", "ruff check a.py"], ["bun run test", "bun run test:unit"], ["npx jest", "npx jest --shard=1/3"], ["pytest", "pytest -kfoo"], ["bun test", "bun test a.spec.ts | tail"], ["go test ./...", "go test ."], ["pytest", "pytest --lf"],
+    ["pytest", "pytest --deselect=x"], ["pytest", "pytest --ignore-glob=*slow*"], ["npx jest", "npx jest -o"], ["npx jest", "npx jest --changedSince=main"], ["cargo test", "cargo test --doc"], ["cargo test", "cargo test -- --ignored"], ["npm test", "npm test -w a"], ["go test ./...", "go test ./... -run TestA"], ["go test ./...", "go test -short ./..."], ["ruff check .", "ruff check --select E ."], ["npm test", "npm test --workspace=a"], ["go test ./...", "go test"], ["bun run test:e2e", "bun run test"]] as const)
+    expect([green, run(run([], red, true), green)[0]?.state]).toEqual([green, "failed"]);
+  for (const [red, green] of [["npx vitest run", "npx vitest run --reporter=dot"], ["pytest", "pytest -q"], ["ruff check", "ruff check . --fix"], ["pytest", "pytest --cov -x -n auto"], ["npx jest", "npx jest --ci"], ["npx vitest run", "npx vitest run --reporter dot --coverage"], ["tsc", "tsc --noEmit"],
+    ["pytest", "pytest --maxfail 1 --tb short -W error"], ["bun test", "bun test # all of them"], ["go test ./a", "go test ./..."], ["go test ./...", "go test -count 1 ./..."], ["pytest", "pytest -v"], ["npm test", "npm test --workspaces"]] as const)
+    expect([green, run(run([], red, true), green).map((c) => c.state)]).toEqual([green, ["passed"]]);
+  // Printing what there is to run checks nothing.
+  for (const command of ["pytest --collect-only", "pytest --version", "tsc --help", "npx tsc -v", "pytest -h", "pytest -V", "pytest --fixtures", "ruff check --show-settings", "npx jest --clearCache"]) expect(run(failed, command)).toBe(failed);
   // `bun test | tail` may have failed: the green before it says nothing any more.
   expect(run(passed, "bun test 2>&1 | tail -5")).toEqual([]);
   expect(run(passed, "bun test", false, true)).toEqual([]);
@@ -171,6 +188,10 @@ test("the loopback allowlists of hud, workboard, courier and courier-voice match
   });
   expect(sets[0]).toEqual(["127.0.0.1", "[::1]", "agentic-os.localhost", "localhost"]);
   for (const s of sets) expect(s).toEqual(sets[0]);
+});
+test("a check belongs to the folder its command opens with, or to the session's", () => {
+  expect(["bun test", "cd /b && bun test", 'cd "/b c" && bun test', "cd sub; bun test", "cd . && bun test", "cd /a/ && bun test", "cd ../b && bun test"].map((c) => checkDir(c, "/a"))).toEqual(["/a", "/b", "/b c", "/a/sub", "/a", "/a", "/b"]);
+  for (const c of ["(cd sub && bun test)", "export A=1 && cd sub && pytest", "cd x && cd y && bun test", 'cd "$D" && bun test', "cd ~/x && bun test"]) expect([c, checkDir(c, "/a").startsWith("/")]).toEqual([c, false]);
 });
 test("plan alerts fire on a new failure, block or finish, never on a resent state", () => {
   const plan = publish(initialState("s", "/repo"), {
@@ -292,6 +313,9 @@ test("the summary for the hud counts the plan and the local checks, and carries 
   const local = (...checks: ReturnType<typeof check>[]) => workSummary(s, false, checks, {}, now).local;
   expect(local(check("passed"))).toBe("passed");
   expect(local(check("passed"), check("failed", "npm run lint"))).toBe("failed");
+  // A pass on other code than the one on disk is not a pass; a failure still is one.
+  const on = (state: "passed" | "failed", tree: string) => workSummary(s, false, [{ ...check(state), dir: "/repo", tree }], {}, now, new Map([["/repo", "new"]])).local;
+  expect([on("passed", "new"), on("passed", "old"), on("failed", "old")]).toEqual(["passed", "stale", "failed"]);
   // A verdict older than an hour says nothing of the code as it is.
   expect(local(check("failed", "bun test", now - CHECK_FRESH_MS))).toBeUndefined();
   expect(checkName("cd x && FOO=1 bun test a.spec.ts 2>&1")).toBe("bun test");
@@ -304,6 +328,7 @@ test("a prompt carries how to publish without an open plan, nothing while one mo
   expect(promptLine(initialState("s", "/repo"), now, 0)?.text).toContain("mcp__workboard__progress");
   expect(promptLine({ ...s, tasks: board([{ id: "a", title: "A", state: "completed" }]) }, now, 0)?.isNudge).toBe(false);
   expect(promptLine(s, now, 0)).toBeNull();
+  expect(promptLine(initialState("s", "/repo"), now, 0, true)).toBeNull();
   const stalled = { ...s, changedAt: now - STALE_PLAN_MS - 1 };
   expect(promptLine(stalled, now, 0)).toEqual({ text: "Workboard: the plan still has 3 open tasks (f2, g, h1); update or close them if they changed.", isNudge: true });
   // Said once every ten minutes, not in every prompt.

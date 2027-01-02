@@ -44,7 +44,7 @@ change one. What runs, and in what order: `.claude/settings.global.json`. Other 
 
 | Event | Hook |
 |---|---|
-| PreToolUse | (1) `headless-model-gate.ts`: no headless run without a model, or on an expensive one. (2) `remote-git-gate.ts`: push and PRs only when the user asked this turn; never a skipped git hook. (3) `router/agent-hooks.ts`: router task, one line for Haiku and Sonnet agents, spawn cap |
+| PreToolUse | (1) `headless-model-gate.ts`: no headless run without a model, or on an expensive one. (2) `remote-git-gate.ts`: push and PRs only when the user asked this turn; never a skipped git hook. (3) `router/agent-hooks.ts`: router task, one line for Haiku and Sonnet agents, spawn cap. (4) `scratch-rm-hint.ts`: an `rm -r` that `scratch-rm.ts` would do goes back to the agent instead of asking |
 | PostToolUse | `turn-nudges.ts`: note in English |
 | UserPromptSubmit | `prompt-router.ts`, async: on Claude it stands in for the `log-pose` mod |
 | Stop | `security-gate.ts`: secrets in the files of the turn, once per line and session |

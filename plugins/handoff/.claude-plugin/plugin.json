@@ -1,6 +1,6 @@
 {
   "name": "handoff",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Writes a structured handoff document, clears the session and resumes on request, when a Workboard plan ends or changes, or before the second compaction.",
   "author": { "name": "Oriol Macias" },
   "types": "./types/index.d.ts"

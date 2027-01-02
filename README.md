@@ -1,5 +1,7 @@
 # Poneglyph
 
+![An agent asked to fix a typo tried to run git push, and Poneglyph stopped it](docs/images/cover.png)
+
 One set of working rules, skills and safety checks for the coding agents I use: Claude Code, Codex, Grok Build
 and Antigravity. I write a rule once and each of them gets it in its own format.
 
@@ -38,6 +40,9 @@ bun test ./.claude/hooks/   # 0 fail
 ```
 
 Then go to [Global installation](#global-installation), which changes the user configuration of your agents.
+
+The repositories before this one are private, and one had this same name: never merge, mirror or publish their
+Git history. Before pushing from an old copy, check that its remote is the private one.
 
 ---
 
@@ -129,7 +134,7 @@ The current bridge topology and verification commands live in
 |---------|-------|-----|
 | `bun: command not found` in Bash tool | `env.PATH` wrong, or no restart | On Windows, [step 4](docs/install-windows.md); then restart Claude Code |
 | Claude hook fires twice in Poneglyph | hook registered in both user and project settings | Keep hooks only in `settings.global.json`; rerun sync |
-| Codex lacks Poneglyph behavior | Codex adapter not installed | Run `sync-codex.ts --execute --backup --force` |
+| Codex lacks Poneglyph behavior | Codex adapter not installed | Run `bun .claude/commands/sync-poneglyph.ts --execute --backup --force --hosts codex` |
 | `bun test` fails to find files | wrong cwd | run from repo root |
 
 ## License

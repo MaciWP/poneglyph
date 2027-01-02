@@ -216,39 +216,38 @@ export function translationLineHasSecret(line: string): boolean {
   return lineHasSecret(rest);
 }
 
-// A folder in no repository has no modified files to scan. Any other Git failure still reads as a
-// repository, so the scan reports it instead of passing.
-export async function inGitRepo(cwd = process.cwd()): Promise<boolean> {
-  if (!existsSync(cwd)) return false; // a session whose folder was deleted
-  const proc = Bun.spawn(["git", "rev-parse", "--git-dir"], {
-    cwd, stdout: "ignore", stderr: "pipe", env: { ...process.env, LC_ALL: "C" },
-  });
-  const err = await new Response(proc.stderr).text();
-  if ((await proc.exited) === 0 || !err.includes("not a git repository")) return true;
+const gitIn = (cwd: string, args: string[]) => {
+  const proc = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, LC_ALL: "C" } });
+  return Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
+};
+
+// The way up to the root of the repository, or null in a folder of none: it has no modified files
+// to scan. Any other Git failure still reads as a repository, so the scan reports it instead of passing.
+async function wayToRoot(cwd: string): Promise<string | null> {
+  if (!existsSync(cwd)) return null; // a session whose folder was deleted
+  const [out, err, code] = await gitIn(cwd, ["rev-parse", "--show-cdup"]);
+  if (code === 0 || !err.includes("not a git repository")) return out.trim();
   // Git says the same of a broken repository (no `HEAD`): a `.git` here or above tells them apart.
   for (let dir = resolve(cwd); ; dir = dirname(dir)) {
-    if (existsSync(join(dir, ".git"))) return true;
-    if (dir === dirname(dir)) return false;
+    if (existsSync(join(dir, ".git"))) return "";
+    if (dir === dirname(dir)) return null;
   }
 }
 
+export const inGitRepo = async (cwd = process.cwd()): Promise<boolean> => (await wayToRoot(cwd)) !== null;
+
+// Staged, unstaged and untracked files of all of the repository, named from `cwd`; none outside one.
+// Two Git processes, not five: on a loaded Mac each start takes seconds, and this hook was cut at
+// its limit 88 times in two days (December 2026), so it scanned nothing.
 export async function getModifiedFiles(cwd = process.cwd()): Promise<string[]> {
-  // Separate staged and unstaged queries also work before the first commit.
-  // Asked from the root, for all of the repository, and named from `cwd`.
-  const top = Bun.spawn(["git", "rev-parse", "--show-cdup"], { cwd, stdout: "pipe", stderr: "ignore" });
-  const up = (await new Response(top.stdout).text()).trim();
-  // NUL delimiters preserve spaces, non-ASCII names, and Git's quoted paths.
-  const outputs = await Promise.all([
-    ["diff", "--cached", "--name-only", "-z"],
-    ["diff", "--name-only", "-z"],
-    ["ls-files", "--others", "--exclude-standard", "-z"],
-  ].map(async args => {
-    const proc = Bun.spawn(["git", ...args], { cwd: join(cwd, up), stdout: "pipe", stderr: "pipe" });
-    const [out] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
-    if (await proc.exited !== 0) throw new Error("Cannot inspect modified files in the selected Git worktree.");
-    return out.split("\0");
-  }));
-  return [...new Set(outputs.flat())]
+  const up = await wayToRoot(cwd);
+  if (up === null) return [];
+  // NUL delimiters preserve spaces, non-ASCII names, and Git's quoted paths. Without renames each
+  // record is two letters of state, a space and one path. It takes no lock another Git may want.
+  const [out, , code] = await gitIn(cwd, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]);
+  if (code !== 0) throw new Error("Cannot inspect modified files in the selected Git worktree.");
+  return out.split("\0")
+    .map(record => record.slice(3))
     .filter(f => f.length > 0 && hasTextExtension(f) && !isOrchestrationPath(f))
     .map(f => up + f);
 }
@@ -403,7 +402,7 @@ async function main(): Promise<void> {
     } catch {
       // best-effort, transcript unavailable/unreadable → full secret scan
     }
-    const files = (await inGitRepo()) ? await filesChangedSince(await getModifiedFiles(), turnStartedAt(text)) : [];
+    const files = await filesChangedSince(await getModifiedFiles(), turnStartedAt(text));
     const response = buildStopResponse(await scanUnseen(files, payload.session_id));
     if (response) process.stdout.write(JSON.stringify(response) + "\n");
   } catch {

@@ -1,5 +1,5 @@
 import type { Register, RenderElement } from "claude-code";
-import { ROBIN, ROBIN_MISSING, ROBIN_NOTE } from "./core.ts";
+import { ROBIN, ROBIN_MISSING, ROBIN_NOTE, waitsOnYou } from "./core.ts";
 
 // Tools whose work outlives the turn.
 const BACKGROUND = new Set(["Agent", "Task", "Monitor", "ScheduleWakeup", "Workflow"]);
@@ -44,13 +44,15 @@ export const register: Register = (on) => {
     if (!found) return next(e);
     const { Box, Text, Markdown } = $.ui.resolve(e);
     const line = found[1]!;
+    const yours = waitsOnYou(line);
+    const color = yours ? "warning" : "inactive";
     const frame = Box({
       flexDirection: "column",
       borderStyle: "round",
-      borderColor: "success",
+      borderColor: color,
       paddingX: 1,
       // Markdown keeps the line's links clickable.
-      children: [Text({ weight: "semibold", color: "success", children: "ROBIN ✓" }), Markdown ? Markdown({ text: line }) : Text({ wrap: "wrap", children: line })],
+      children: [Text({ weight: "semibold", color, children: yours ? "ROBIN · TE TOCA A TI" : "ROBIN" }), Markdown ? Markdown({ text: line }) : Text({ wrap: "wrap", children: line })],
     });
     // The terminal draws a reply's ⏺ in a 2-cell gutter; only the piece that opens it has one.
     const box = e.surface === "terminal" && isFirstOfReply ? Box({ paddingLeft: 2, children: frame }) : frame;

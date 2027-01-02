@@ -3,8 +3,10 @@
 Claude Code mod for the closing `ROBIN:` line, the output style's canary: a missing line means the
 context may have degraded. During a session it is the only piece that checks the line.
 
-- **Box.** A reply that ends with the line shows it in a green box, drawn as markdown so its links
-  open on a click. It is read from the drawn text, so it also shows after a resume.
+- **Box.** A reply that ends with the line shows it in a box, drawn as markdown so its links
+  open on a click. It is amber, «ROBIN · TE TOCA A TI», when the line asks the person for something,
+  and grey otherwise. It never says that the work is finished: the words alone do not tell.
+  It is read from the drawn text, so it also shows after a resume.
 - **Missing line.** When a main-loop answer ends without it, the chat gets one line («Falta la línea
   ROBIN…») and Claude reads one line of context with the next prompt of that session. Subagents,
   interrupted turns and «No response requested.» do not count, nor does an answer given after

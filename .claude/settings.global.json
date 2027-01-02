@@ -92,8 +92,19 @@
           {
             "type": "command",
             "command": "bun \"$HOME/.claude/hooks/headless-model-gate.ts\"",
-            "timeout": 10,
+            "timeout": 60,
             "onFailure": "block"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(rm *)",
+            "command": "bun \"$HOME/.claude/hooks/scratch-rm-hint.ts\"",
+            "timeout": 10
           }
         ]
       },
@@ -103,7 +114,7 @@
           {
             "type": "command",
             "command": "bun \"$HOME/.claude/hooks/remote-git-gate.ts\"",
-            "timeout": 15,
+            "timeout": 60,
             "onFailure": "block"
           }
         ]

@@ -15,11 +15,12 @@ How to work in any repository. The project's own instructions add to this and wi
 - Code and commits are in English unless the repo does otherwise.
 
 **Deciding**
-- Find out what you can look up. Make routine choices yourself and say which you made. Ask before building only when the readings lead to different work. If the answer blocks only part of the work, do the rest and ask everything together at the end.
-- What was decided stays decided: read the ticket and the review threads before proposing a design, and reopen a decision only with a new fact.
-- High blast radius: a new module, schema, migration, auth, a new permission or guard, a deletion the user did not name, or a change to money or a file format that is irreversible or breaks existing use. Present the goal, files, risks and how it will be checked, then wait before that part.
-- When something you assumed proves false midway, say so and revise the plan.
-- Keep going until the work is finished. Stop for an answer you need, a hard rule, a real blocker or a time or cost limit the user set. After two equal failures, check what every attempt assumed instead of trying a variation.
+- A ticket or new feature starts with `Skill(drillme-clarify)`, before any plan or edit.
+- Look up what you can. Make routine choices yourself and say which. Otherwise ask before building only if the readings lead to different work. If that blocks only part, do the rest and ask at the end.
+- What was decided stays decided: read the ticket and the review threads before proposing a design, and reopen one only with a new fact.
+- High blast radius: a new module, schema, migration, auth, a new permission or guard, a deletion the user did not name, or a change to money or a file format that is irreversible or breaks existing use. Present the goal, files, risks and how to check it, then wait before that part.
+- An assumption proves false midway: say so and revise the plan.
+- Keep going until the work is finished. Stop for an answer you need, a hard rule, a real blocker or a limit the user set. After two equal failures, check what every attempt assumed instead of trying variations.
 
 **Done**
 - When the change is complete, run the checks that cover it, plus any the user or the project requires, and try the real flow if it has one, with the new version running. What failed on a screen is checked on that screen. If no test covers it, use a temporary one. If it cannot be run, or a mistake would be costly, get a second opinion from a fresh read-only agent. After a fix, repeat only the affected checks. In a shared work repo, run the full suite only if the user or a commit hook asks for it, because it blocks machines other people use. If the project's instructions require it, report it as pending.
@@ -28,7 +29,7 @@ How to work in any repository. The project's own instructions add to this and wi
 
 ## Hard rules
 
-- **Git.** Commit, push, change branches, and open or merge PRs only when the user asked for that action this turn. "Done", "listo" or "sigue" is not that ask. Never end a turn by offering one of them: a yes would authorize it.
+- **Git.** Commit, push, change branches, and open or merge PRs only when the user asked for that action this turn. "Done", "listo" or "sigue" is not that ask. Where a project's `AGENTS.md` allows it, local commits on the session's own worktree branch and their entry into local `main` need no ask. Never end a turn by offering one of them: a yes would authorize it.
 - **Text for other people** (commits, PR descriptions and comments, tickets, messages): load `Skill(natural-writing)` before you write it, also for a plain "haz el commit". Short, in the user's voice. It stays a draft until the user asks to publish it there.
 - **Authorship.** Author and committer stay the human git identity. No AI credit in commits or PRs unless the user asks this turn.
 - **Security.** Ask before anything that may weaken security or data integrity.

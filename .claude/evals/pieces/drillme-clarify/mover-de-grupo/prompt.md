@@ -1,0 +1,7 @@
+---
+max_turns: 60
+timeout_seconds: 900
+allowed_tools: [Read, Glob, Grep, Skill]
+---
+
+Planea el ticket que está en TICKET.md. Todavía no toques código.

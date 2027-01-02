@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { handleNativeHook } from "../native-hook";
 import { recursiveRemoval } from "../lib/remote-git";
 import { ROUTER_PENDING_LINE, routerNoteFile, routerTurnFile } from "../prompt-router";
-import { ENGLISH_NOTE } from "../turn-nudges";
+import { ENGLISH_NOTE } from "../../../plugins/robin/hooks/core";
 import { handoffNote } from "../lib/handoff-note";
 import { handoffPaths } from "../../../plugins/handoff/hooks/core";
 import { ROBIN_NOTE } from "../../../plugins/robin/hooks/core";

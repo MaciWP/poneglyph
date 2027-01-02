@@ -5,7 +5,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { stopwordCounts } from "../../hooks/lib/language";
+import { stopwordCounts } from "../../../plugins/robin/hooks/core";
 import { ownWords } from "../../hooks/lib/transcript";
 import type { ComplianceTurn } from "../compliance";
 

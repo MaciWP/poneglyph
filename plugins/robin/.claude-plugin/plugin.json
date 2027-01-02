@@ -1,6 +1,6 @@
 {
   "name": "robin",
-  "version": "0.4.0",
-  "description": "Draws each answer's closing ROBIN line as a box in the chat; when the line is missing, says so there and tells Claude on the next prompt.",
+  "version": "0.5.0",
+  "description": "Draws each answer's closing ROBIN line as a box in the chat; when the line is missing, says so there and tells Claude on the next prompt. Reminds Claude once per turn when a note is in English.",
   "author": { "name": "Oriol Macias" }
 }

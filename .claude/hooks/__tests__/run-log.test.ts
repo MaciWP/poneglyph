@@ -106,7 +106,7 @@ describe("outcome and context", () => {
 
   test("the context comes from the payload's head only: a key inside a tool's output does not count", () => {
     const raw = JSON.stringify({ session_id: "s", hook_event_name: "PostToolUse", tool_name: "Read", tool_response: "x".repeat(4000) + '"session_id":"other"' });
-    expect(runContext(raw, ["bun", "/h/turn-nudges.ts"])).toEqual({ host: "claude", session: "s", hook: "turn-nudges.ts", event: "PostToolUse", tool: "Read" });
+    expect(runContext(raw, ["bun", "/h/security-gate.ts"])).toEqual({ host: "claude", session: "s", hook: "security-gate.ts", event: "PostToolUse", tool: "Read" });
     expect(runContext("{}", ["bun", "/h/x.ts"]).session).toBeUndefined();
   });
 });

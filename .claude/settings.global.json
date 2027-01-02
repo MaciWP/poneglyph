@@ -141,17 +141,6 @@
         ]
       }
     ],
-    "PostToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "bun \"$HOME/.claude/hooks/turn-nudges.ts\"",
-            "timeout": 5
-          }
-        ]
-      }
-    ],
     "SubagentStop": [
       {
         "matcher": "prompt-router",

@@ -67,7 +67,7 @@ reuse command judgement, skill matching, the prompt router and secret detection.
 | The project's own Claude files | Native | CLAUDE.md where there is no AGENTS.md (`project_doc_fallback_filenames`); its rules, skills and commands are named by path in the memory note (`hooks/lib/project-note.ts`), as on agy and FreeHand | Existing Claude compatibility |
 | Expensive subagent | The `log-pose` mod | PreToolUse on `spawn_agent` denies the top tier unless the message names the model; `agents.default_subagent_model` makes an unnamed one cheap | Not wired |
 | Handoff offer | The `handoff` mod | One line with the first message: the project's handoff under 24 h old (`hooks/lib/handoff-note.ts`), as on agy | Same line, with the first PreToolUse |
-| `ROBIN:` line and es-ES reminder | The `robin` mod; PostToolUse context from `turn-nudges.ts`; never blocks | Stop reads the last answer: the user sees the warning, the model reads it with the next message | Not wired; duties stay in the doctrine |
+| `ROBIN:` line and es-ES reminder | The `robin` mod; never blocks | Stop reads the last answer: the user sees the warning, the model reads it with the next message | Not wired; duties stay in the doctrine |
 | Git-intent transcript warning | Existing Claude parser | No guessed transcript parser; shared approval doctrine | No guessed transcript parser; shared approval doctrine |
 
 Codex needs those guards because it runs here with approval `never` and full access. A bare «sí»

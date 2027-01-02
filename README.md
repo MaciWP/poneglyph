@@ -1,5 +1,7 @@
 # Poneglyph
 
+![An agent asked to fix a typo tried to run git push, and Poneglyph stopped it](docs/images/cover.png)
+
 One set of working rules, skills and safety checks for the coding agents I use: Claude Code, Codex, Grok Build
 and Antigravity. I write a rule once and each of them gets it in its own format.
 

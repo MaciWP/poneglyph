@@ -11,6 +11,9 @@ a message from another agent never reads as the user's words.
 - Each message, oldest first: `claim`, a turn once the session is idle, `ack`. If the host drops it
   (after Esc it does, until the user writes), `release` with the reason and another try when a turn
   ends, or after 5 minutes.
+- A message sent with `aos message send --fyi` opens no turn. It goes as context of the next prompt,
+  whoever writes it, or inside the next message that asks for something. Each wait says courier knows
+  them; a server that does not know them ignores it.
 - Another agent's message ends asking the session to open its answer with how the user's own request
   stands. In 9 trials on Opus 5.6 the answer told him so 9 times, and 0 times without the line. Room
   posts and his own messages do not carry it.

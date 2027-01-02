@@ -161,6 +161,8 @@ test("the work in hand follows the context: the plan, each quality signal with i
   expect(seg(work, "ci")).toMatchObject({ label: "CI", mark: "●", value: "7/7", tone: "success", strong: false });
   expect(seg(work, "coverage")).toMatchObject({ label: "COBERTURA", mark: "●", value: "82 %", tone: "success" });
   expect(seg(work, "tests")).toMatchObject({ label: "TESTS", mark: "●", value: "✓", tone: "success" });
+  expect(seg({ local: "stale" }, "tests")).toMatchObject({ mark: "◌", value: "antes del cambio", tone: "warning" });
+  expect(asWork({ local: "stale" })?.local).toBe("stale");
   // A plan left open shows how many tasks, never a position.
   expect(seg({ plan: { done: 4, total: 12, open: 8, isStale: true } }, "plan")).toMatchObject({ value: "8 sin cerrar", pips: 0, tone: "warning" });
   expect(seg({ ci: { passed: 5, total: 7, failed: 2, isDoubtful: false } }, "ci")).toMatchObject({ label: "CI", mark: "✗", value: "2 fallos", tone: "error", strong: true });

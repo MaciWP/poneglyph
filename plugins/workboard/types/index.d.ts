@@ -9,8 +9,9 @@ export type WorkboardSummary = {
   /** The figure of the repository's coverage.xml for the changed lines. In doubt when the changes are newer than the
    *  report or it does not measure all of them: nothing here runs the coverage to settle it. */
   coverage?: { percent: number; isDoubtful: boolean };
-  /** The newest verdict of each local check run in the last hour: any failure wins. */
-  local?: "passed" | "failed";
+  /** The verdicts of the local checks run in the last hour: any failure wins, and `stale` is a
+   *  pass on other code than the one on disk. */
+  local?: "passed" | "failed" | "stale";
   /** gh failed where it should answer: not for a repository without a GitHub remote, nor for
    *  a machine without gh. */
   isGithubDown?: boolean;

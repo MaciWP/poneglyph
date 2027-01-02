@@ -8,8 +8,8 @@ export type Task = {
   parent?: string;
 };
 // A test, type or lint run with a verdict. `tool` is the check as its command spells it
-// (`bun test`): two runs of one tool are one check.
-export type Check = { title: string; state: "passed" | "failed"; tool: string; at: number };
+// (`bun test`) and `scope` what it was pointed at. `tree` identifies the code in `dir` it ran on.
+export type Check = { title: string; state: "passed" | "failed"; tool: string; at: number; scope?: Scope; dir?: string; tree?: string };
 export type State = {
   version: 1;
   sessionId: string;
@@ -61,9 +61,10 @@ export const identifier = (v: unknown) => {
 // `.venv/bin/pytest`), never a word inside another one (`grep test`, `git diff --check`).
 // A bare `test` is the shell builtin, so it counts only after a runner.
 const RUNNER = String.raw`(?:bunx?|npx|pnpm|yarn|npm|uv|poetry|python3?\s+-m|cargo|go|make|claude\s+plugin)\s+(?:run\s+)?`;
+const SUITE = String.raw`(?:tests?|e2e)`;
 const TOOL = String.raw`(?:pytest|vitest|jest|tsc|eslint|ruff|mypy|biome|playwright|lint|check|typecheck|coverage)`;
 const CHECK = new RegExp(
-  String.raw`(?:^|[;&|(]\s*)(?:[A-Za-z_]\w*=\S*\s+)*(?:${RUNNER}(?:\S*\/)?(?:tests?|${TOOL})|(?:\S*\/)?${TOOL})(?=[\s:;&|)]|$)`,
+  String.raw`(?:^|[;&|(]\s*)(?:[A-Za-z_]\w*=\S*\s+)*(?:${RUNNER}(?:\S*\/)?(?:${SUITE}|${TOOL})|(?:\S*\/)?${TOOL})(?=[\s:;&|)]|$)`,
 );
 // Whether a command runs a check, and whether its exit status is the check's own: a pipe
 // (without pipefail), `||`, `;` or `&` after the check hands the status to another command.
@@ -73,20 +74,77 @@ export function checkExit(command: string): "own" | "hidden" | null {
   const m = CHECK.exec(command);
   if (!m) return null;
   const rest = command.slice(m.index + m[0].length).replace(/\d*>&\d*-?/g, "");
+  if (PRINTS.test(rest) || PRINTS_VERSION.test(m[0].replace(/^[;&|(]/, "") + rest)) return null;
   const hidden =
     /\|\||;|(?:^|[^&])&(?!&)/.test(rest) || (/\|/.test(rest) && !/pipefail/.test(command));
   return hidden ? "hidden" : "own";
 }
-/** The checks after a shell command ran. A verdict replaces the tool's earlier one; a run whose
- *  exit status is not the check's own (`isUnknown`, or a pipe after it) only clears it, since the
- *  earlier verdict no longer speaks of the code as it is. */
-export function recordCheck(checks: Check[], command: string, run: { title: string; isError: boolean; isUnknown: boolean; at: number }): Check[] {
+/** What a check was pointed at: its files (none is everything), the flags that may narrow it and the
+ *  rest of its script's name (`:unit` of `test:unit`, which is another script than `test`). */
+export type Scope = { files: string[]; filter: string; script: string };
+// The flags that narrow what a run covers; any other only changes how it runs or prints.
+const NARROWS =
+  /^(?:-[tkmgpo]\S*|-(?:run|short|skip|bench)(?:=.*)?|--(?:select|ignored|exact|skip|grep|test-?name-?pattern|testPath(?:Ignore)?Patterns?|(?:selectP|p)rojects?|filter|shard|(?:only-?)?changed|changedSince|lf|last-failed|ff|related|deselect|ignore(?:-glob|-pattern)?|exclude|workspace|package|doc|lib|bins?)(?:=.*)?)$/i;
+const TAKES_VALUE =
+  /^(?:-[tkmgpcnwj]|-(?:run|skip|bench|count|timeout)|--(?:select|skip|grep|test-?name-?pattern|testPath(?:Ignore)?Patterns?|(?:selectP|p)rojects?|filter|shard|changedSince|deselect|ignore(?:-glob|-pattern)?|exclude|workspace|package|config|reporter|timeout|max-warnings|maxfail|maxWorkers|workers|retries|tb|rootdir|ext|format|path-ignore-patterns|output-format))$/i;
+// `npm test -w a`; pytest's -W is about warnings.
+const WORKSPACE = /^-w(?:=.*)?$/;
+// These only print something: nothing was checked. A -v is the version in two tools and more detail in the rest.
+const PRINTS =
+  /^[^;&|\n]*\s(?:-[hV]|-list|--(?:version|help|collect-only|co|list|listTests|showConfig|show-config|show-settings|show-files|fixtures|markers|clearCache))(?=[\s=;&|)]|$)/;
+const PRINTS_VERSION = /^[^;&|\n]*(?:tsc|jest)\s+-v(?=[\s;&|)]|$)/;
+// `vitest run`, `ruff check`: the first word is the tool's own command.
+const OWN_COMMAND = /(?:vitest|playwright|ruff|biome)\s+(?:run|test|check)(?=\s|$)/;
+function scopeOf(command: string): Scope {
+  const m = CHECK.exec(command);
+  const after = m ? command.slice(m.index + m[0].length) : "";
+  const rest = m && OWN_COMMAND.test(m[0] + after) ? after.replace(/^\s+\S+/, "") : after;
+  const script = /^:[^\s;&|)]*/.exec(rest)?.[0] ?? "";
+  const words = rest.slice(script.length).split(/[;&|\n]|\s\d*>|\s#/)[0]!.split(/\s+/).filter(Boolean);
+  const files: string[] = [];
+  const filter: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    if (!words[i]!.startsWith("-")) files.push(words[i]!);
+    else {
+      const flag = TAKES_VALUE.test(words[i]!) ? [words[i]!, words[++i] ?? ""] : [words[i]!];
+      if (NARROWS.test(flag[0]!) || WORKSPACE.test(flag[0]!)) filter.push(...flag);
+    }
+  }
+  // In Go a dot, or nothing, is one package; everywhere else it is everything.
+  const isGo = /\bgo\s+test$/.test(m?.[0] ?? "");
+  const all = isGo ? files.includes("./...") : files.some((f) => /^\.\/?$/.test(f));
+  return { files: all ? [] : isGo && !files.length ? ["."] : files, filter: filter.join(" "), script };
+}
+const EVERYTHING: Scope = { files: [], filter: "", script: "" };
+// A run speaks for an earlier one only if it covered at least the same.
+const covers = (now: Scope, before: Scope) =>
+  now.script === before.script && (!now.filter || now.filter === before.filter) && (!now.files.length || (before.files.length > 0 && before.files.every((f) => now.files.includes(f))));
+/** The checks after a shell command ran. A verdict replaces the tool's earlier ones in its folder
+ *  over the same files or fewer, so a partial pass never hides another file's failure. A run whose exit status is
+ *  not the check's own (`isUnknown`, or a pipe after it) only clears those, since they no longer
+ *  speak of the code as it is. */
+export function recordCheck(checks: Check[], command: string, run: { title: string; isError: boolean; isUnknown: boolean; at: number; dir?: string; tree?: string }): Check[] {
   const exit = checkExit(command);
   const tool = checkName(command);
   if (!exit || !tool) return checks;
-  const rest = checks.filter((c) => c.tool !== tool);
+  const scope = scopeOf(command);
+  const rest = checks.filter((c) => c.tool !== tool || c.dir !== run.dir || !covers(scope, c.scope ?? EVERYTHING));
   if (exit === "hidden" || run.isUnknown) return rest;
-  return [...rest, { title: run.title, state: run.isError ? ("failed" as const) : ("passed" as const), tool, at: run.at }].slice(-30);
+  return [...rest, { title: run.title, state: run.isError ? ("failed" as const) : ("passed" as const), tool, at: run.at, scope, dir: run.dir, ...(run.tree ? { tree: run.tree } : {}) }].slice(-30);
+}
+/** The folder a command runs its check in: the one of its opening `cd`, or the session's. Another
+ *  `cd` or a variable before the check leaves it as written, so it never speaks for a known folder. */
+export function checkDir(command: string, cwd: string): string {
+  const before = command.slice(0, CHECK.exec(command)?.index ?? 0);
+  const m = /^\s*cd\s+(?:"([^"$]+)"|'([^']+)'|([^\s;&|$"'~]+))\s*(?:&&?|;|\n|$)/.exec(before);
+  const rest = m ? before.slice(m[0].length) : before;
+  if (/\b(?:cd|pushd)\s/.test(rest)) return before.trim();
+  const dir = m?.[1] ?? m?.[2] ?? m?.[3] ?? "";
+  const out: string[] = [];
+  for (const part of (dir.startsWith("/") ? dir : `${cwd}/${dir}`).split("/"))
+    if (part === "..") out.pop();
+    else if (part && part !== ".") out.push(part);
+  return /^[A-Za-z]:/.test(out[0] ?? "") ? out.join("/") : `/${out.join("/")}`;
 }
 export function publish(state: State, raw: unknown): State {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw Error("Expected update object");
@@ -293,24 +351,27 @@ export const STALE_PLAN_MS = 10 * 60 * 1000;
 // A local verdict older than this says nothing of the code as it is now.
 export const CHECK_FRESH_MS = 60 * 60 * 1000;
 /** What the hud's row shows of this session, already counted: it draws, it decides nothing. */
-export function workSummary(s: State, working: boolean, checks: Check[], signals: Signals, now: number): WorkboardSummary {
+export function workSummary(s: State, working: boolean, checks: Check[], signals: Signals, now: number, trees: ReadonlyMap<string, string> = new Map()): WorkboardSummary {
   const out: WorkboardSummary = { ...signals };
   const plan = planSummary(s.tasks);
   const isIdle = !working && now - s.changedAt > STALE_PLAN_MS;
   if (plan.total && (plan.open || !isIdle)) out.plan = { done: plan.done, total: plan.total, open: plan.open, isStale: isIdle };
   const fresh = checks.filter((c) => now - c.at < CHECK_FRESH_MS);
-  if (fresh.length) out.local = fresh.some((c) => c.state === "failed") ? "failed" : "passed";
+  // A pass on other code than the one on disk proves nothing of it: `stale`, never a tick.
+  const isStale = fresh.some((c) => c.tree && trees.has(c.dir ?? "") && c.tree !== trees.get(c.dir ?? ""));
+  if (fresh.length) out.local = fresh.some((c) => c.state === "failed") ? "failed" : isStale ? "stale" : "passed";
   return out;
 }
 
 const PUBLISH_LINE =
   "Workboard: for multi-step file edits, publish the plan with mcp__workboard__progress (loaded, no ToolSearch) once the steps are known; not for questions, reads, reviews or one-file edits.";
 const NAMED = 8;
-/** The line a prompt carries: how to publish while no plan is open, nothing while one moves, and
- *  the tasks still open once it has gone ten minutes unchanged, at most every ten minutes. */
-export function promptLine(s: State, now: number, nudgedAt: number): { text: string; isNudge: boolean } | null {
+/** The line a prompt carries: how to publish, once per session (`isTold`) and while no plan is
+ *  open, since the tool's own description stays in context; nothing while a plan moves, and the
+ *  tasks still open once it has gone ten minutes unchanged, at most every ten minutes. */
+export function promptLine(s: State, now: number, nudgedAt: number, isTold = false): { text: string; isNudge: boolean } | null {
   const open = s.tasks.filter((t) => t.state !== "completed" && !s.tasks.some((x) => x.parent === t.id));
-  if (!open.length) return { text: PUBLISH_LINE, isNudge: false };
+  if (!open.length) return isTold ? null : { text: PUBLISH_LINE, isNudge: false };
   if (now - Math.max(s.changedAt, nudgedAt) <= STALE_PLAN_MS) return null;
   const ids = open.slice(0, NAMED).map((t) => t.id).join(", ") + (open.length > NAMED ? "…" : "");
   return { text: `Workboard: the plan still has ${open.length} open tasks (${ids}); update or close them if they changed.`, isNudge: true };

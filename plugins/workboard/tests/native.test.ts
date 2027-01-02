@@ -66,6 +66,8 @@ function world(
   });
   // Every process the mod starts, by its first two words and how it answers.
   const runs: string[] = [];
+  // The folders the code was read in.
+  const dirs: string[] = [];
   const answers: Record<string, string> = {
     "git rev-parse": "/work/project\n",
     "git status": "# branch.oid abc\0# branch.head main\0",
@@ -74,6 +76,7 @@ function world(
   on("process.run", (_, e) => {
     const name = e.argv.includes("diff") ? "git diff" : e.argv.slice(0, 2).join(" ");
     runs.push(name);
+    if (name === "/bin/sh -c") dirs.push(String((e as { init?: { cwd?: string }; cwd?: string }).init?.cwd ?? (e as { cwd?: string }).cwd));
     const stdout = answers[name];
     return { value: { exitCode: stdout === undefined ? 1 : 0, stdout: stdout ?? "", stderr: "no pull requests found", isStdoutTruncated: false, isStderrTruncated: false } };
   });
@@ -103,6 +106,7 @@ function world(
   });
   on("prompt.submit", (_, e) => ({ text: e.text, context: e.context }));
   return {
+    dirs,
     // A resume or a /clear: the process goes on under another id, with no session.start.
     resume: (id: string) => {
       sessionId = id;
@@ -519,6 +523,48 @@ test("a piped test run takes back the green before it", probe, async ($, on) => 
   expect(await local()).toBe("failed");
 });
 
+test("a pass from before the last edit is stale once the turn ends, and a new run settles it", probe, async ($, on) => {
+  const w = world(on);
+  await $.session.start(start);
+  await w.clock.settle();
+  const local = async () => JSON.parse(String((await $.command.run({ command: "probe", args: "" } as never)).text)).local;
+  w.answers["/bin/sh -c"] = "one\n";
+  await $.tool.call({ tool: "Bash", command: "bun test", tool_use_id: "c1" });
+  await $.turn.complete({ ...turn, turnId: "t1" });
+  expect(await local()).toBe("passed");
+  w.answers["/bin/sh -c"] = "two\n";
+  await $.turn.complete({ ...turn, turnId: "t2" });
+  expect(await local()).toBe("stale");
+  await $.tool.call({ tool: "Bash", command: "bun test", tool_use_id: "c2" });
+  expect(await local()).toBe("passed");
+  // A check in another copy is compared with the code of that copy.
+  await $.tool.call({ tool: "Bash", command: "cd /work/copy && bun test", tool_use_id: "c3" });
+  expect(w.dirs.slice(-1)).toEqual(["/work/copy"]);
+  await $.turn.complete({ ...turn, turnId: "t3" });
+  expect(w.dirs.slice(-2)).toEqual(["/work/project", "/work/copy"]);
+  // A run that changed the code of its own copy settles it at once, before the turn ends.
+  w.answers["/bin/sh -c"] = "three\n";
+  await $.turn.complete({ ...turn, turnId: "t4" });
+  expect(await local()).toBe("stale");
+  await $.tool.call({ tool: "Bash", command: "cd /work/project && bun test && true", tool_use_id: "c4" });
+  await $.tool.call({ tool: "Bash", command: "cd /work/copy && bun test", tool_use_id: "c5" });
+  expect(await local()).toBe("passed");
+  // After an hour a check says nothing, so its folder is not read again.
+  const read = w.dirs.length;
+  await w.clock.advance(61 * 60_000);
+  await $.turn.complete({ ...turn, turnId: "t5" });
+  expect(w.dirs.length).toBe(read);
+});
+
+test("a folder whose code could not be read is not tried again", probe, async ($, on) => {
+  const w = world(on);
+  await $.session.start(start);
+  await w.clock.settle();
+  for (const id of ["c1", "c2"]) await $.tool.call({ tool: "Bash", command: "bun test", tool_use_id: id });
+  await $.turn.complete({ ...turn, turnId: "t1" });
+  expect(w.dirs).toEqual(["/work/project"]);
+});
+
 test("Agentic OS gets the plan when it changes and at the end of a turn, and again until it takes it", async ($, on) => {
   const w = world(on, undefined, { AOS_AGENT_ID: "agent-1" });
   await $.session.start(start);
@@ -560,8 +606,11 @@ test("outside an Agentic OS terminal nothing is posted", async ($, on) => {
 test("the prompt line: how to publish, then nothing while the plan moves, then the tasks left open once", async ($, on) => {
   const w = world(on);
   await $.session.start(start);
-  const line = async () => ((await $.prompt.submit({ text: "x", origin: { kind: "composer" } } as never)) as { context?: string[] }).context ?? [];
-  expect((await line())[0]).toContain("publish the plan with mcp__workboard__progress");
+  const line = async (kind = "composer") => ((await $.prompt.submit({ text: "x", origin: { kind } } as never)) as { context?: string[] }).context ?? [];
+  // A finished task or another agent's message is not the person's prompt.
+  for (const kind of ["task-notification", "plugin"]) expect(await line(kind)).toEqual([]);
+  expect((await line("sdk"))[0]).toContain("publish the plan with mcp__workboard__progress");
+  expect(await line()).toEqual([]);
   await $.tool.call({ tool: TOOL, update: { tasks: [task] } });
   expect(await line()).toEqual([]);
   await w.clock.advance(601_000);

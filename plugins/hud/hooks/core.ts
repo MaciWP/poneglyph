@@ -52,7 +52,7 @@ export type Work = {
   plan?: { done: number; total: number; open: number; isStale: boolean };
   ci?: { passed: number; total: number; failed: number; isDoubtful: boolean };
   coverage?: { percent: number; isDoubtful: boolean };
-  local?: "passed" | "failed";
+  local?: "passed" | "failed" | "stale";
   isGithubDown?: boolean;
 };
 // One figure of the bar, before it is fitted: `short` names it on the one row (empty: dropped
@@ -165,7 +165,7 @@ export function asWork(raw: unknown): Work | undefined {
   if (passed !== undefined && checks && failed !== undefined) work.ci = { passed, total: checks, failed, isDoubtful: ci.isDoubtful === true };
   const percent = count(coverage.percent);
   if (percent !== undefined) work.coverage = { percent, isDoubtful: coverage.isDoubtful === true };
-  if (r.local === "passed" || r.local === "failed") work.local = r.local;
+  if (r.local === "passed" || r.local === "failed" || r.local === "stale") work.local = r.local;
   if (r.isGithubDown === true) work.isGithubDown = true;
   return Object.keys(work).length ? work : undefined;
 }
@@ -174,6 +174,7 @@ export function asWork(raw: unknown): Work | undefined {
 // signal as the bar's other figures are, a grey label and a value in its verdict's tone, then
 // the agents running. `mark` is what is left of a signal when the row is short of room. Nothing
 // is drawn for a signal without data, nor for CI that is pending or ran on another head.
+const LOCAL = { passed: { value: "✓", verdict: "ok" }, failed: { value: "✗", verdict: "bad" }, stale: { value: "antes del cambio", verdict: "doubt" } } as const;
 function workSegments(work: Work | undefined, agents: number | undefined): Segment[] {
   const segs: Segment[] = [];
   const signal = (id: Segment["id"], label: string, value: string, verdict: "ok" | "doubt" | "bad") =>
@@ -186,7 +187,7 @@ function workSegments(work: Work | undefined, agents: number | undefined): Segme
   if (ci?.failed) signal("ci", "CI", `${ci.failed} ${ci.failed === 1 ? "fallo" : "fallos"}`, "bad");
   else if (ci && !ci.isDoubtful && ci.passed === ci.total) signal("ci", "CI", `${ci.passed}/${ci.total}`, "ok");
   if (work?.coverage) signal("coverage", "COBERTURA", `${work.coverage.percent} %`, work.coverage.isDoubtful ? "doubt" : "ok");
-  if (work?.local) signal("tests", "TESTS", work.local === "passed" ? "✓" : "✗", work.local === "passed" ? "ok" : "bad");
+  if (work?.local) signal("tests", "TESTS", LOCAL[work.local].value, LOCAL[work.local].verdict);
   if (work?.isGithubDown) signal("github", "GITHUB", "✗", "bad");
   if (agents) segs.push({ id: "agents", label: "", short: "", value: String(agents), mark: "◔", tone: "autoAccept" });
   return segs;

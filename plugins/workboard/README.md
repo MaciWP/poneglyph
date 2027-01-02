@@ -74,7 +74,7 @@ must spell the call literally and wrap it in `try`.
 | `plan` | Leaf tasks. `isStale`: open tasks, no turn running and nothing published for 10 minutes | There is no plan, or it finished 10 minutes ago |
 | `ci` | The checks of the branch's pull request. `isDoubtful`: the tree has edits or its commit is not the one they ran on | There is no pull request or it has no checks |
 | `coverage` | `coverage.xml` (Cobertura) in the repository's root, over the lines changed since the base branch. `isDoubtful`: a changed file is newer than the report, or of a kind it measures and missing from it | There is no report, or no changed line is executable |
-| `local` | The last verdict of each test, type or lint tool run through Bash in the last hour | None gave a verdict |
+| `local` | The verdicts of the test, type and lint tools run through Bash in the last hour. A partial pass never hides another file's failure, and `stale` is a pass on other code than the one on disk when the last turn ended | None gave a verdict |
 | `isGithubDown` | `gh` failed where it should answer | It answered, or there is no pull request, no GitHub remote or no `gh` |
 
 A run whose status another command decides (`bun test | tail`) gives no verdict and takes back the

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { extractRouter } from "../hooks/core.ts";
 import {
   MATRIX, appendCapped, buildNote, classifierPrompt, clipDescription, decide, effortNote, floorOf, fromPeer, isContinuation, isManaged, isVariant,
-  extraGlossary, logLine, mergeGlossaries, parseAgentFile, parseMemory, parseReply, pastFor, phaseHint, prose, purposeOf, tierBlock, headlessBlock, routable, settingsEffort, typedText, skillFrontmatter, skillsInHistory, soundsLike,
+  extraGlossary, logLine, mergeGlossaries, parseAgentFile, parseMemory, parseReply, pastFor, isSlowNote, onlyWaits, phaseHint, planPath, prose, purposeOf, tierBlock, headlessBlock, routable, settingsEffort, typedText, skillFrontmatter, skillsInHistory, soundsLike, stalePlanNote,
 } from "../hooks/core.ts";
 
 const AGENT = `---
@@ -352,6 +352,110 @@ describe("phase hints", () => {
     expect(phaseHint("Artifact", {}, none, known, none)).toBeNull();
     expect(phaseHint("Agent", { subagent_type: "prompt-router" }, none, known, none)).toBeNull();
     expect(phaseHint("Agent", { subagent_type: "Explore" }, none, known, none)?.skill).toBe("delegate");
+  });
+
+  const hint = (command: string, cwd = "/work/project", tool = "Bash") => phaseHint(tool, { command }, none, known, none, cwd)?.skill ?? null;
+  test("text for other people gets the writing hint", () => {
+    for (const command of [
+      'git commit -m "fix: x"',
+      'git add a.ts && git commit -q -F - <<\'EOF\'\nfix: x\nEOF',
+      'cd /work/project; git -C "/work/my repo" -c user.name=me commit -m "init the store"',
+      "git commit -F /tmp/message.txt",
+      "GH_TOKEN=x gh pr create --draft --title x",
+      "git status\ngh pr comment 4 --body x",
+      "gh pr review 4 --comment -b x",
+      "gh issue create -t x",
+      "gh issue edit 3 --body x",
+      "git log --oneline # it's\ngit commit -am 'y'",
+      "read a <<<abc\ngit commit -m x",
+      "F=$(mktemp -d)/out; bun test > $F; git commit -m x",
+      // A temp file for the message, or the words in the text itself, are no throwaway repo.
+      "gh pr create --body-file=/tmp/body.md",
+      "S=/private/tmp/claude-501/s/1/scratchpad; cat > $S/m <<'EOF'\nfix: it's done\nEOF\ngit commit -q -F $S/m",
+      "f=$(mktemp); echo fix > $f; git commit -F $f",
+      'git commit -m "docs: explain git init and --dry-run"',
+      'git commit -m "$(cat <<\'EOF\'\nfix: the \"x\" case; don\'t stop\nEOF\n)"',
+      // Anywhere in the command, whatever comes before.
+      "git commit --no-edit && gh pr create --title t --body b",
+      "echo msg | git commit -F -",
+      'GIT_AUTHOR_NAME="A B" git --no-pager -c user.name="A B" commit -m x',
+      "if git diff --quiet; then git commit -m x; fi",
+      "GH_TOKEN=$(gh auth token --user x) gh pr edit 3 --title x",
+    ]) expect([command, hint(command)]).toEqual([command, "natural-writing"]);
+    expect(hint('git commit -m "x"', "C:\\work", "PowerShell")).toBe("natural-writing");
+  });
+
+  test("no writing hint for a reader, a commit without new text or a throwaway repo", () => {
+    for (const command of [
+      "git log --oneline",
+      "git commit --amend --no-edit",
+      "git commit --dry-run",
+      "git commit -q -C 8b74b63",
+      "git commit-tree abc",
+      "git commit --fixup HEAD",
+      "gh pr edit 3 --add-label bug",
+      "gh pr review 3 --approve",
+      "cat >> notes.md <<'EOF'\ngit commit -m x\nEOF",
+      'grep -rE "git push|gh pr create|git commit -n" .',
+      'echo "git commit"',
+      "gh pr view 4 --comments",
+      "git init -q r && cd r && git commit -m x",
+      "d=$(mktemp -d); cd $d; git commit -m x",
+      'd="$(mktemp -d)"; cd "$d" && git commit -m x',
+      "S=/tmp/x; C=$S/clone; cd $C && git commit -m x",
+      "cd /private/tmp/claude-501/s/1/scratchpad/r && git commit -m x",
+      "W=/tmp/r; git -C $W commit -m x",
+      "git -C /tmp/r commit -m x",
+    ]) expect([command, hint(command)]).toEqual([command, null]);
+    expect(hint('git commit -m "x"', "/private/tmp/claude-501/s/1/scratchpad/r")).toBeNull();
+  });
+});
+
+describe("phaseHint by number of agents", () => {
+  const known = new Set(["delegate"]), none = new Set<string>();
+  const page = { subagent_type: "web-fetch" };
+  test("two page readers pass and the third needs the brief; any other agent needs it at once", () => {
+    expect([0, 1, 2].map((n) => phaseHint("Agent", page, none, known, none, "", n)?.skill)).toEqual([undefined, undefined, "delegate"]);
+    expect(phaseHint("Agent", { subagent_type: "general-purpose" }, none, known, none, "", 0)?.skill).toBe("delegate");
+  });
+  test("a headless launch counts as an agent, its help or a look at the script does not", () => {
+    const bash = (command: string) => phaseHint("Bash", { command }, none, known, none)?.skill;
+    expect(bash('bun ~/.claude/scripts/delegate.ts --role web-researcher --task "x"')).toBe("delegate");
+    expect(bash("bun ~/.claude/scripts/delegate.ts --batch tasks.json --json > out.json")).toBe("delegate");
+    expect(bash("bun ~/.claude/scripts/delegate.ts \\\n  --role code-explorer --task x")).toBe("delegate");
+    expect([bash("bun ~/.claude/scripts/delegate.ts --help"), bash("cat scripts/delegate.ts | grep -- --role"), bash("ls")]).toEqual([undefined, undefined, undefined]);
+  });
+});
+
+describe("several skills for one tool", () => {
+  const known = new Set(["delegate", "natural-writing"]), none = new Set<string>();
+  const skill = (command: string, loaded = none, hinted = none) => phaseHint("Bash", { command }, loaded, known, hinted)?.skill;
+  test("each command gets the skill of its own condition", () => {
+    expect([skill("bun delegate.ts --role x --task y"), skill("git commit -m x"), skill("ls")]).toEqual(["delegate", "natural-writing", undefined]);
+  });
+  test("one skill loaded or hinted leaves the other one's hint alone", () => {
+    expect([skill("git commit -m x", new Set(["delegate"])), skill("git commit -m x", none, new Set(["delegate"]))]).toEqual(["natural-writing", "natural-writing"]);
+    expect(skill("git commit -m x", none, new Set(["natural-writing"]))).toBeUndefined();
+  });
+});
+
+describe("the engine's reminders", () => {
+  test("the slow-command note is told apart by its text", () => {
+    expect(isSlowNote("One of your commands was slow. From now on, make slow commands finish sooner.")).toBe(true);
+    expect(isSlowNote("Before your next step, check it against what the user corrected.")).toBe(false);
+  });
+  test("only commands that last what someone else takes count as waiting", () => {
+    for (const c of ["sleep 45", "cd x && sleep 20; tail log", "until curl -s x; do sleep 5; done", "bun run e2e:isolated e2e/a.e2e.ts", "bun run check", "sleep 9 # it's up soon\ntail log", "until curl -s x; do sleep 2; done", "for i in {1..9}; do [[ $(grep -c a log) -ge 2 ]] && break; sleep 10; done; cat log", 'sleep 10; echo "$(date)"', "bin/aos estudio wait", "gh run watch 12", 'node "$R/scripts/codex-companion.mjs" task --fresh "x"', "agy -p hola", 'for i in $(seq 1 9); do grep -q "^exit" $S/e.log && break; sleep 5; done; [ -s $S/e.log ] && tail -4 $S/e.log | cut -c1-90']) expect([c, onlyWaits(c)]).toEqual([c, true]);
+    for (const c of ["bun test ./.claude", "python3 medir.py", "bun run check:config", "grep -rn sleep src", "bunx playwright test", "echo 'sleep 5'", "bun run build && sleep 1", "bun run build && sleep 10", "sleep 10; python3 medir.py", "rg delegate.ts -n /", "cat notes | grep e2e:isolated", "echo listo",
+      "for f in *.ts; do bun test $f; sleep 5; done", "while read f; do convert $f o.png; sleep 1; done < l", "sleep 10 # let's wait\nnpm run build -- --env 'p'", 'echo "see <<EOF"; sleep 10\nmake', 'sleep 10; echo "$(npm run build)"']) expect([c, onlyWaits(c)]).toEqual([c, false]);
+  });
+  test("a reloaded plan says how old it is only when the user wrote after it", () => {
+    const row = (at: number, ev = "submit") => JSON.stringify({ at, ev });
+    const log = [row(1), row(100 * 60_000), row(110 * 60_000), row(111 * 60_000, "step"), "{broken"].join("\n");
+    expect(stalePlanNote(0.5, 120 * 60_000, log)).toContain("2 h ago and the user has written 3 messages");
+    expect(stalePlanNote(105 * 60_000, 120 * 60_000, log)).toContain("15 min ago and the user has written 1 message since");
+    expect(stalePlanNote(112 * 60_000, 120 * 60_000, log)).toBeNull();
+    expect(planPath("A plan file exists from plan mode at: /h/.claude/plans/a-b.md\n\nPlan contents:")).toBe("/h/.claude/plans/a-b.md");
   });
 });
 

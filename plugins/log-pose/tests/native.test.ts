@@ -3,7 +3,7 @@ import type { On } from "claude-code";
 
 const start = { cwd: "/work/project", surface: "terminal" as const, isInteractive: true };
 const OPUS = "claude-opus-5-6";
-const AGENT = "---\nname: prompt-router\n---\nRouter body.\n\nGlossary (term: heard variants):\n(none)\n\nCatalog (name: description):\n- dev-workflow: Loop.\n- pr-review: Reviews.\n- delegate: Briefs.\n";
+const AGENT = "---\nname: prompt-router\n---\nRouter body.\n\nGlossary (term: heard variants):\n(none)\n\nCatalog (name: description):\n- dev-workflow: Loop.\n- pr-review: Reviews.\n- delegate: Briefs.\n- drillme-clarify: Asks first.\n- natural-writing: Prose.\n";
 const HARD = JSON.stringify({ fixes: [], process: { "dev-workflow": "build the mod" }, skills: [{ why: "review", name: "pr-review" }], difficulty: "hard", uncertainty: "some-doubt", continuity: "new" });
 const EASY_SAME = JSON.stringify({ fixes: [], process: {}, skills: [], difficulty: "easy", uncertainty: "clear", continuity: "same" });
 const PROMPT = "revisa la PR de esta rama y monta el mod nuevo";
@@ -65,7 +65,10 @@ function world(on: On, replies: Reply[] = [HARD], shell = true, settings: Record
     return { turnId: e.turnId, index: e.index, answer: "", toolUses: [], stopReason: "end_turn" as const, usage: null };
   });
   on("turn.complete", (_, e) => ({ text: "" }) as never);
-  return { writes, asks, efforts, contexts, toasts, id, texts };
+  const pass = (ms: number) => {
+    now += ms;
+  };
+  return { writes, asks, efforts, contexts, toasts, id, texts, pass };
 }
 
 async function step($: Engine, input: object) {
@@ -539,6 +542,60 @@ test("the first agent launch without delegate is refused once with the hint; its
   expect(rows(w).filter((r) => r.ev === "hint")).toMatchObject([{ skill: "delegate", tool: "Agent", blocked: true }]);
 });
 
+test("two page readers pass without delegate, and the third or a headless launch is refused once", async ($, on) => {
+  const w = world(on);
+  on("tool.call", { tool: "Agent" }, () => ({ result: "done" }) as never);
+  on("tool.call", { tool: "Bash" }, () => ({ result: "done" }) as never);
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  const page = { tool: "Agent", subagent_type: "web-fetch", model: "haiku", prompt: "x" };
+  for (let i = 0; i < 2; i++) expect(await $.tool.call(page as never)).toMatchObject({ result: "done" });
+  expect(await $.tool.call(page as never)).toMatchObject({ deny: expect.stringContaining("Skill(delegate)") });
+  expect(await $.tool.call(page as never)).toMatchObject({ result: "done" });
+  w.id.value = "s2";
+  await prompt($, PROMPT, "t2");
+  // Another conversation counts its own page readers.
+  for (let i = 0; i < 2; i++) expect(await $.tool.call(page as never)).toMatchObject({ result: "done" });
+  const headless = { tool: "Bash", command: "bun scripts/delegate.ts --role web-researcher --task x" };
+  expect(await $.tool.call({ tool: "Bash", command: "ls" } as never)).toMatchObject({ result: "done" });
+  expect(await $.tool.call(headless as never)).toMatchObject({ deny: expect.stringContaining("Skill(delegate)") });
+  expect(await $.tool.call(headless as never)).toMatchObject({ result: "done" });
+});
+
+test("the slow-command note goes only when every slow command could only wait, and a reloaded plan says its age", async ($, on) => {
+  const w = world(on);
+  const planAt = Date.parse("2026-10-15T09:00:00Z");
+  on("fs.stat", () => ({ value: { kind: "file", size: 1, mtimeMs: planAt, isLink: false } }) as never);
+  on("tool.call", { tool: "Bash" }, (_, e) => {
+    w.pass(e.command.startsWith("echo") ? 10 : 20_000);
+    return { result: "done" } as never;
+  });
+  on("prompt.attachment", (_, e) => ({ text: e.text }));
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  const note = async (text: string, type = "critical_system_reminder", agentId?: string) => ((await $.prompt.attachment({ type, text, origin: { kind: "engine" }, ...(agentId ? { agentId } : {}) } as never)) as { text: string | null }).text;
+  const SLOW = "One of your commands was slow. From now on, make slow commands finish sooner.";
+  const run = (command: string) => $.tool.call({ tool: "Bash", command } as never);
+  expect(await note(SLOW)).toBe(SLOW);
+  await run("sleep 20");
+  await run("echo hola");
+  expect(await note("Before your next step, check it.")).toBe("Before your next step, check it.");
+  // A subagent's note is about its own commands, which are not counted here.
+  expect(await note(SLOW, undefined, "a1")).toBe(SLOW);
+  expect(await note(SLOW)).toBeNull();
+  await run("sleep 20");
+  await run("python3 medir.py");
+  expect(await note(SLOW)).toBe(SLOW);
+  const plan = "A plan file exists from plan mode at: /home/me/.claude/plans/a.md\n\nPlan contents:\n\n# A";
+  expect(await note(plan, "plan_file_reference")).toMatch(/^Log Pose: this plan was last saved 61 min ago and the user has written 1 message since[\s\S]*Plan contents:/);
+  // The commands of the conversation before this one do not count.
+  await run("python3 medir.py");
+  w.id.value = "s2";
+  await prompt($, PROMPT, "t2");
+  await run("sleep 20");
+  expect(await note(SLOW)).toBeNull();
+});
+
 test("an Opus agent is refused until the user names the model, also from a subagent and after a continuation", async ($, on) => {
   const w = world(on, [HARD, HARD]);
   on("tool.call", { tool: "Agent" }, () => ({ result: "done" }) as never);
@@ -624,6 +681,30 @@ test("a plan is sent back once for its check; a turned-down plan is not, and the
   expect(await $.tool.call(plan as never)).toMatchObject(back);
   await complete($, "t1");
   expect(rows(w).filter((r) => r.guard === "plan")).toHaveLength(2);
+});
+
+test("the first commit without natural-writing is refused once; its repeat, a subagent's and other commands pass", async ($, on) => {
+  const w = world(on);
+  on("tool.call", { tool: "Bash" }, () => ({ result: "ran" }) as never);
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  const commit = { tool: "Bash", command: 'git commit -m "fix: x"' };
+  expect(await $.tool.call({ tool: "Bash", command: "git log" } as never)).toMatchObject({ result: "ran" });
+  expect(await $.tool.call({ ...commit, agentId: "a1" } as never)).toMatchObject({ result: "ran" });
+  expect(await $.tool.call(commit as never)).toMatchObject({ deny: expect.stringContaining("Log Pose: Skill(natural-writing) is not loaded") });
+  expect(await $.tool.call(commit as never)).toMatchObject({ result: "ran" });
+  await complete($, "t1");
+  expect(rows(w).filter((r) => r.ev === "hint")).toMatchObject([{ skill: "natural-writing", tool: "Bash", blocked: true }]);
+});
+
+test("a commit with natural-writing loaded passes at once", async ($, on) => {
+  world(on);
+  on("tool.call", { tool: "Bash" }, () => ({ result: "ran" }) as never);
+  on("tool.call", { tool: "Skill" }, () => ({ result: "loaded" }) as never);
+  await $.session.start(start);
+  await prompt($, PROMPT, "t1");
+  await $.tool.call({ tool: "Skill", skill: "natural-writing" } as never);
+  expect(await $.tool.call({ tool: "Bash", command: 'git commit -m "fix: x"' } as never)).toMatchObject({ result: "ran" });
 });
 
 test("after /clear the new conversation's first plan is checked too", async ($, on) => {

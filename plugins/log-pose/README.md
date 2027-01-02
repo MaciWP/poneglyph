@@ -89,10 +89,19 @@ failed (`modFailing`). Disable the mod in the overlay and sync to return to the 
   excluded, `_1` a mark), so Log Pose skips only the turns that mod moves: a desktop `_`, behind
   its reminders, is classified. Typed while a turn runs, a mark
   is ignored. A `_` turn gets no level from Log Pose.
-- **Phase hints.** The first main-loop `Agent` call of a session without `delegate` loaded
+- **Slow-command note.** Claude Code asks for faster commands after a slow one. The note is left out
+  when every slow Bash command since the last one could only wait: a wait and, at most, quick reads
+  of what it left (`onlyWaits`). With work of its own in the command it stays.
+- **Reloaded plan.** A plan file that comes back after a compaction opens with its age and the
+  prompts written since it was saved (`stalePlanNote`).
+- **Phase hints.** The session's first two `web-fetch` agents pass. The next one, any other
+  main-loop `Agent` call and a `delegate.ts` launch, in a session without `delegate` loaded,
   is refused once with a line naming the skill (`phaseHint`); the repeated call passes. A `prompt-router` launch is exempt. Hints
   were followed 3 times in 13 before the block (0.3.5). The doctor's Skills row counts the refusals
-  from the transcripts.
+  from the transcripts. The same hint names `natural-writing` at the first `git commit`, `gh pr
+  create|comment|review|edit` or `gh issue create|comment|edit` of a session (`writesText`), read statement by
+  statement, so a text that only names them does not count (`statements`). A commit that writes no new text, a throwaway repo (one in a temp folder or just made with `git init`) and a subagent's call pass. Replayed
+  over 21 days: 26 refusals in 107,416 shell calls, 2 of them in throwaway repos.
 - **Agent guards.** An `Agent` call on Opus or Fable is refused unless the user's prompt names one of
   them ("no uses Opus" does not), and so is `Explore` or `Plan` without a model, which would run on Opus (`tierBlock`). When the
   prompt asks for headless agents (not "sin headless" nor a headless browser), the first in-process

@@ -1,6 +1,6 @@
 {
   "name": "log-pose",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "One Sonnet call per typed prompt, before the model starts: dictation fixes, skill candidates and the reasoning effort for the turn.",
   "author": {
     "name": "Oriol Macias"

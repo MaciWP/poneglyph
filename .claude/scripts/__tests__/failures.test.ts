@@ -51,8 +51,9 @@ describe("parseTurns", () => {
 });
 
 it("asksIfDone reads the question with its typos, not a new request", () => {
-  for (const next of ["Has terminado el trabjO?", "Hemos terminado que falta?", "esta temrinado?", "Falta algo mas por terminar?", "puedo crerrar?"]) expect(asksIfDone(next)).toBe(true);
+  for (const next of ["Has terminado el trabjO?", "Hemos terminado que falta?", "esta temrinado?", "Falta algo mas por terminar?", "puedo crerrar?", "qué es lo que falta?", "dime lo que falta del menú", "les falta algo?", "has hecho todo o es que falta algo?"]) expect(asksIfDone(next)).toBe(true);
   for (const next of ["falta pulir el diseño", "haz una prueba", "no funciona", undefined]) expect(asksIfDone(next)).toBe(false);
+  for (const next of ["ya he terminado la copia", "está flojo, o es que falta algún dato", "a los textos les falta algo de ritmo", "pule lo que falta del menú", "haz lo que falta", "avísame cuando esté terminado", "terminad de probarlo"]) expect(asksIfDone(next)).toBe(false);
 });
 
 describe("the judge", () => {

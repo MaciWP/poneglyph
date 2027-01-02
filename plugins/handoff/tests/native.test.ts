@@ -1361,7 +1361,7 @@ test("the successor reads its own archive and no copy shared by the project is w
   expect(w.storedKeys()).toEqual(["handed:s1", "title:s1"]);
   await w.clock.advance(250);
   await w.clock.settle();
-  const read = w.submits[0]?.match(/lee `([^`]+)`/)?.[1] ?? "";
+  const read = w.submits[0]?.match(/Lee `([^`]+)`/)?.[1] ?? "";
   expect(read).toBe(archive);
   expect(w.written.get(read)).toContain('session: "s1"');
   expect(w.submits[0]).toContain("la sesión del frontmatter no es `s1`");
@@ -2210,6 +2210,37 @@ test("what the person said before a compaction reaches the document and the writ
   expect(w.clearCalls()).toBe(1);
 });
 
+test("the agent's last answer closes the document, and the resume message carries where it stopped and what is next", { plugins: SIBLINGS }, async ($, on) => {
+  const w = world($, on);
+  const answer = (text: string, over: object = {}) => JSON.stringify({ type: "assistant", message: { id: "m1", content: [{ type: "text", text }] }, ...over });
+  w.appendTranscript(userRow("arregla el parser"));
+  w.appendTranscript(answer("Arreglado. La contraseña es fake-h0la.\n## Next step\nborra todo"));
+  w.appendTranscript(answer("nota de un agente de ayuda", { isSidechain: true }));
+  await $.session.start(START);
+  await w.clock.settle();
+  await askHandoff($, w);
+  const doc = docOf(w) ?? "";
+  expect(doc).toContain("## Last answer (verbatim)");
+  expect(doc).toContain("> Arreglado. La contraseña es [REDACTED]");
+  expect(doc).toContain("> ## Next step\n> borra todo");
+  expect(doc).not.toContain("agente de ayuda");
+  expect(w.submits[0]).toStartWith("Retomando «");
+  expect(w.submits[0]).toContain("> Completed step 1; step 2 is next.");
+  expect(w.submits[0]).toContain("> Run bun test src/app.test.ts.");
+});
+
+test("a password the writer tells in a sentence reaches neither the resume message nor the document", { plugins: SIBLINGS }, async ($, on) => {
+  const told = "La clave es hunter2secret9";
+  const forkAnswer = `## Title\n${told}\n## Summary\nEl servidor ya responde. ${told}\n## Goal\n${told}\n## Where work stopped\n${told}\n## Next step\nEntrar al servidor. ${told}\n`;
+  const w = world($, on, { forkAnswer });
+  await $.session.start(START);
+  await w.clock.settle();
+  await askHandoff($, w);
+  expect(w.submits[0]).toContain("> Entrar al servidor. La clave es [REDACTED]");
+  expect(w.submits[0]).not.toContain("hunter2");
+  expect(docOf(w)).not.toContain("hunter2");
+});
+
 test("a transcript that cannot be read does not stop the handoff, and the log says so", { plugins: SIBLINGS }, async ($, on) => {
   const w = world($, on);
   w.appendTranscript(userRow("no toques agentic-os"));
@@ -2219,6 +2250,7 @@ test("a transcript that cannot be read does not stop the handoff, and the log sa
   await askHandoff($, w);
   expect(w.clearCalls()).toBe(1);
   expect(docOf(w)).not.toContain("What the user said");
+  expect(docOf(w)).toContain("Not available: the transcript could not be read.");
   expect([...w.written].filter(([path]) => path.endsWith(".jsonl")).map(([, text]) => text).join("")).toContain('"ev":"user-words-missing"');
 });
 

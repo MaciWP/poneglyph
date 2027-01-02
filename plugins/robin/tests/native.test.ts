@@ -13,7 +13,7 @@ for (const [name, close] of [["plain", "ROBIN: Hecho; mira [a.ts:3](file:///w/a.
   test(`the ${name} closing line moves into the box, its link kept`, async ($, on) => {
     engine(on);
     const chat = await $.ui.mount(message(`${BODY}\n\n${close}`));
-    expect(await chat.find({ text: "ROBIN ✓" })).toBeDefined();
+    expect(await chat.find({ type: "Box" })).toBeDefined();
     expect(await chat.find({ type: "Markdown", text: "Hecho; mira [a.ts:3](file:///w/a.ts#L3)." })).toBeDefined();
     expect(await chat.find({ text: `MD:${BODY}` })).toBeDefined();
     expect(await chat.find({ text: "ROBIN:" })).toBeUndefined();
@@ -22,7 +22,7 @@ for (const [name, close] of [["plain", "ROBIN: Hecho; mira [a.ts:3](file:///w/a.
 test("a piece that is only the line draws the box alone", async ($, on) => {
   engine(on);
   const chat = await $.ui.mount(message("ROBIN: Hecho."));
-  expect(await chat.find({ text: "ROBIN ✓" })).toBeDefined();
+  expect(await chat.find({ type: "Box" })).toBeDefined();
   expect(await chat.find({ text: "MD:" })).toBeUndefined();
 });
 
@@ -37,8 +37,53 @@ for (const [name, text, extra] of [
   test(`${name}: drawn as it came`, async ($, on) => {
     engine(on);
     const chat = await $.ui.mount(message(text, extra));
-    expect(await chat.find({ text: "ROBIN ✓" })).toBeUndefined();
+    expect(await chat.find({ type: "Box" })).toBeUndefined();
     expect(await chat.find({ text: `MD:${text}` })).toBeDefined();
+  });
+
+for (const [line, yours] of [
+  ["Listo; te toca elegir el color.", true],
+  ["Página publicada; falta que la revises.", true],
+  ["Dime si la borro.", true],
+  ["Plan listo; espero tu visto bueno.", true],
+  ["Todo en verde; falta tu sí para fusionar.", true],
+  ["Necesito que apruebes el plan.", true],
+  ["¿Subo la PR?", true],
+  ["Bloqueado; antes de seguir, confirma si borro la carpeta.", true],
+  ["Commit creado; confirma la versión antes de subirlo.", true],
+  ["El código sigue esperando a que apruebes el plan.", true],
+  ["Lo siguiente: dime si publico.", true],
+  ["Queda tu decisión sobre la fusión.", true],
+  ["Luego tienes que reiniciar.", true],
+  ["Falta que los revises en el móvil.", true],
+  ["Necesito que me pases el fichero.", true],
+  ["Pendiente de tu aprobación.", true],
+  ["Tienes que reiniciar la app.", true],
+  ["Quedan dos decisiones tuyas.", true],
+  ["No hay nada roto, pero falta que reinicies.", true],
+  ["Pruebas en verde; sigue pendiente tu decisión sobre el nombre.", true],
+  ["Hecho y probado.", false],
+  ["Falta que las pruebas pasen.", false],
+  ["Respuesta directa; no hay nada pendiente de tu decisión.", false],
+  ["Terminado; no queda ninguna decisión tuya.", false],
+  ["No necesito tu respuesta y no te queda nada por hacer.", false],
+  ["Siguen dos equipos en marcha y nada espera tu respuesta.", false],
+  ["La copia sigue en marcha; no tienes que hacer nada, tu decisión llega con el plan.", false],
+  ["Terminado; falta que las otras sesiones acaben.", false],
+  ["Guardo el aviso «te toca a ti» y `dime`.", false],
+  ["El lote sigue en marcha y no hace falta que hagas nada.", false],
+  ["Esperando a que los agentes terminen.", false],
+  ["Falta que las sesiones del fondo acaben.", false],
+  ["El colega confirma los valores propuestos.", false],
+  ['El botón dice "te toca a ti".', false],
+  ["Primero la copia; después te toca probarla.", false],
+] as const)
+  test(`the box ${yours ? "asks for the person" : "stays quiet"}: ${line}`, async ($, on) => {
+    engine(on);
+    const drawn = JSON.stringify(await (await $.ui.mount(message(`ROBIN: ${line}`))).find({ type: "Box" }));
+    expect(drawn.includes("ROBIN · TE TOCA A TI")).toBe(yours);
+    expect(drawn.includes('"borderColor":"warning"')).toBe(yours);
+    expect(drawn.includes("success")).toBe(false);
   });
 
 const answer = (text: string, extra: object = {}) =>
